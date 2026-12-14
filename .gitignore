@@ -1,0 +1,34 @@
+# Python / uv
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.pyright/
+.coverage
+htmlcov/
+.hypothesis/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Internal notes and Phase 0 artifacts (not part of the repo)
+/fase0/
+/docs/HANDOFF.md
+/docs/plan.md
+/docs/fase0.md
+/docs/correos-oficinas.md
+
+# Bench artifacts
+bench/corpus/pdfs/
+bench/work/
+
+# PDFs are never committed, except explicit test fixtures
+*.pdf
+!tests/fixtures/**
