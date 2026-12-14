@@ -35,11 +35,11 @@ uv run python -m bench manifest build --from <phase0 manifest.csv>   # already c
 uv run python -m bench corpus download            # fetch PDFs listed in bench/corpus/manifest.csv
 uv run python -m bench corpus link --from <dir>   # or reuse local copies, sha256-verified
 uv run python -m bench run --passes none --jobs 6 [--dpi 150] [--limit N]
-uv run python -m bench compare-fase0 bench/results/<run>.json
+uv run python -m bench compare-phase0 bench/results/<run>.json
 uv run python -m bench diff A.json B.json         # markdown diff of two runs
 ```
 
-The corpus PDFs are not committed. Needs `pdftoppm`, `pdftotext`, `qpdf` and veraPDF on `PATH`.
+The corpus PDFs are not committed. Needs `pdftoppm`, `pdftotext`, `pdfinfo`, `qpdf` and veraPDF on `PATH`.
 `bench run` exits nonzero on any regression or error. CI runs it over generated fixtures
 (`python -m bench.fixtures.make <dir>`); a separate weekly workflow runs the full corpus.
 

@@ -115,16 +115,16 @@ def run(
     raise typer.Exit(code)
 
 
-@app.command("compare-fase0")
-def compare_fase0(
+@app.command("compare-phase0")
+def compare_phase0(
     results: Path = typer.Argument(..., help="Run results JSON"),
-    fase0: Path = typer.Option(paths.ROOT / "fase0", "--fase0"),
+    phase0_dir: Path = typer.Option(paths.ROOT / "fase0", "--phase0-dir"),
     manifest: Path = typer.Option(paths.MANIFEST, "--manifest"),
 ) -> None:
     """Check a run against the Phase 0 numbers (the Phase 1 acceptance test)."""
-    from bench import compare_fase0 as cf
+    from bench import compare_phase0 as cf
 
-    mism = cf.run_compare(results, read_manifest(manifest), fase0)
+    mism = cf.run_compare(results, read_manifest(manifest), phase0_dir)
     for m in mism:
         typer.echo(f"MISMATCH: {m}")
     typer.echo(f"{len(mism)} mismatch(es)")
