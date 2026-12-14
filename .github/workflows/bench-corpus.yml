@@ -32,7 +32,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bench/corpus/pdfs
-          key: corpus-${{ hashFiles('bench/corpus/manifest.csv') }}
+          key: v2-corpus-${{ hashFiles('bench/corpus/manifest.csv') }}
       # Only on a cache miss. Every file is checked against its sha256; a changed file is
       # never accepted. The step fails if any file is missing or changed.
       - name: Download corpus
@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bench/corpus/pdfs
-          key: corpus-${{ hashFiles('bench/corpus/manifest.csv') }}
+          key: v2-corpus-${{ hashFiles('bench/corpus/manifest.csv') }}
       # Fails if more than 5% of the manifest is unavailable (URLs rot).
       - name: Run the bench
         run: >
