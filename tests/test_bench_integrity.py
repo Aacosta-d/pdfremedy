@@ -386,3 +386,106 @@ def test_pdftotext_trailing_form_feed_is_not_an_extra_page(monkeypatch: Any) -> 
         monkeypatch.setattr(text, "run", lambda *_a, _o=out, **_k: R(_o))
         monkeypatch.setattr(text, "which", lambda n: n)
         assert text.pdftotext_page_texts(Path("x.pdf")) == expect
+
+
+# --- coupling between worker output and unverified_reasons -----------------------------------
+
+
+@pytest.mark.needs_pdftoppm
+@pytest.mark.needs_qpdf
+def test_worker_output_has_every_field_unverified_reasons_needs(tmp_path: Path) -> None:
+    src = make_text_pdf(tmp_path / "in.pdf", ["hello world"])
+    res = process(_job(tmp_path, src, []))
+    assert set(res["page_counts"]) == {"in", "out"}
+    for side in ("in", "out"):
+        assert set(res["page_counts"][side]) == {"pikepdf", "poppler"}
+        assert isinstance(res["render"][f"failed_pages_{side}"], list)
+        for ex in ("pdfminer", "pdftotext"):
+            assert isinstance(res["text"][ex][f"error_pages_{side}"], list)
+    for side in ("before", "after"):
+        assert isinstance(res["qpdf"][side]["messages"], list)
+    assert unverified_reasons(res) == []
+
+
+@pytest.mark.needs_pdftoppm
+@pytest.mark.needs_qpdf
+def test_pdfminer_failing_on_both_sides_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bench import text
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(text, "PDFDocument", boom)
+    src = make_text_pdf(tmp_path / "in.pdf", ["hello world"])
+    done = _finish(process(_job(tmp_path, src, [])))
+    assert done["category"] == "error"
+    assert "pdfminer failed on input" in done["error"]
+    assert "pdfminer failed on output" in done["error"]
+
+
+@pytest.mark.needs_pdftoppm
+@pytest.mark.needs_qpdf
+def test_pdftotext_failing_on_both_sides_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bench import text
+
+    real_which = text.which
+    monkeypatch.setattr(
+        text,
+        "which",
+        lambda n: (shutil.which("false") or "false") if n == "pdftotext" else real_which(n),
+    )
+    src = make_text_pdf(tmp_path / "in.pdf", ["hello world"])
+    done = _finish(process(_job(tmp_path, src, [])))
+    assert done["category"] == "error"
+    assert "pdftotext failed on input" in done["error"]
+    assert "pdftotext failed on output" in done["error"]
+
+
+@pytest.mark.needs_pdftoppm
+@pytest.mark.needs_qpdf
+def test_text_page_count_mismatch_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bench import worker
+
+    monkeypatch.setattr(worker, "pdfminer_page_texts", lambda _p: [])
+    src = make_text_pdf(tmp_path / "in.pdf", ["hello world"])
+    done = _finish(process(_job(tmp_path, src, [])))
+    assert done["category"] == "error"
+    assert "pdfminer returned 0 pages, document has 1" in done["error"]
+
+
+def test_every_external_tool_call_site_sets_the_memory_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    from bench import qpdfcheck, text, tools
+
+    calls: dict[str, Any] = {}
+
+    def make_fake(label: str) -> Any:
+        def fake(args: list[str], *_a: Any, **kw: Any) -> Any:
+            calls[label] = kw.get("limit_as")
+            return subprocess.CompletedProcess(args, 0, b"Pages: 1\n", b"")
+
+        return fake
+
+    for label, mod in (
+        ("pdftoppm", render),
+        ("pdftotext", text),
+        ("qpdf", qpdfcheck),
+        ("pdfinfo", tools),
+    ):
+        monkeypatch.setattr(mod, "run", make_fake(label))
+        monkeypatch.setattr(mod, "which", lambda n: n)
+    pdf = tmp_path / "a.pdf"
+    render.compare_renders(pdf, pdf, 1, 1, 72)
+    text.pdftotext_page_texts(pdf)
+    qpdfcheck.qpdf_check(pdf)
+    tools.poppler_page_count(pdf)
+    assert calls == dict.fromkeys(("pdftoppm", "pdftotext", "qpdf", "pdfinfo"), EXTERNAL_TOOL_AS)
