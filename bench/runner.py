@@ -25,7 +25,9 @@ from bench.text import laparams_dict
 from bench.tools import tool_versions
 
 SCHEMA_VERSION = 1
-DEFAULT_TIMEOUT = 1500.0
+# Guards against hung tools only. The largest corpus files (~2,300 pages) need ~25 min of
+# pdfminer time on one core, so the limit must sit well above that.
+DEFAULT_TIMEOUT = 3600.0
 RLIMIT_AS = 2 * 1024**3
 
 

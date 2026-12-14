@@ -9,6 +9,7 @@ import typer
 
 from bench import paths
 from bench.manifest import build_from_phase0, read_manifest, write_manifest
+from bench.runner import DEFAULT_TIMEOUT
 
 app = typer.Typer(add_completion=False, no_args_is_help=True, help="pdfremedy measurement bench")
 manifest_app = typer.Typer(no_args_is_help=True, help="Corpus manifest")
@@ -77,7 +78,9 @@ def run(
     out: Path = typer.Option(paths.RESULTS_DIR, "--out"),
     manifest: Path = typer.Option(paths.MANIFEST, "--manifest"),
     pdf_dir: Path = typer.Option(paths.PDF_DIR, "--pdf-dir"),
-    timeout: float = typer.Option(1500.0, "--timeout", help="Per-file worker timeout, seconds"),
+    timeout: float = typer.Option(
+        DEFAULT_TIMEOUT, "--timeout", help="Per-file worker timeout, seconds"
+    ),
     keep_outputs: bool = typer.Option(False, "--keep-outputs"),
     max_unavailable: float = typer.Option(
         0.0,
