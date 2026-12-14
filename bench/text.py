@@ -17,12 +17,15 @@ from bench.compare import PageComparison, compare_hashes, sha256_hex
 from bench.tools import EXTERNAL_TOOL_AS, run, which
 
 PDFTOTEXT_TIMEOUT = 600.0
+# boxes_flow=None turns off pdfminer's hierarchical box grouping. That grouping breaks
+# distance ties by id() (memory address), so identical bytes could yield a different text
+# order between runs. The bench only needs equality, not a good reading order.
 LAPARAMS = LAParams(
     line_overlap=0.5,
     char_margin=2.0,
     line_margin=0.5,
     word_margin=0.1,
-    boxes_flow=0.5,
+    boxes_flow=None,
     detect_vertical=False,
     all_texts=False,
 )
