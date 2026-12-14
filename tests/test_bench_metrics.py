@@ -56,8 +56,8 @@ def _file(before: dict[str, int], after: dict[str, int], **over: Any) -> dict[st
             "after": {"orphans": 0, "dangling": 0, "tagged": False},
         },
         "qpdf": {
-            "before": {"exit_code": 0, "status": "ok", "warnings": 0},
-            "after": {"exit_code": 0, "status": "ok", "warnings": 0},
+            "before": {"exit_code": 0, "status": "ok", "warnings": 0, "messages": []},
+            "after": {"exit_code": 0, "status": "ok", "warnings": 0, "messages": []},
         },
         "vera": {
             "before": {"compliant": not before, "rules": before},

@@ -40,3 +40,23 @@ def test_more_warnings_is_a_regression_even_at_same_status() -> None:
     assert is_regression(w1, w3)
     assert not is_regression(w3, w1)
     assert is_regression(QpdfCheck(0, "ok", 0), QpdfCheck(0, "ok", 1))
+
+
+def test_different_warning_at_same_count_is_a_regression() -> None:
+    before = parse_check(3, "", "WARNING: in.pdf (offset 10): bad xref")
+    after = parse_check(3, "", "WARNING: out.pdf (offset 10): bad stream length")
+    assert before.warnings == after.warnings == 1
+    assert is_regression(before, after)
+
+
+def test_same_warnings_with_other_path_are_not_a_regression() -> None:
+    before = parse_check(3, "", "WARNING: /tmp/a/in.pdf (offset 10): bad xref")
+    after = parse_check(3, "", "WARNING: /work/out.pdf (offset 10): bad xref")
+    assert not is_regression(before, after)
+
+
+def test_repeated_warning_counts_as_multiset() -> None:
+    one = parse_check(3, "", "WARNING: a.pdf: x")
+    two = parse_check(3, "", "WARNING: a.pdf: x\nWARNING: a.pdf: x")
+    assert is_regression(one, two)
+    assert not is_regression(two, one)

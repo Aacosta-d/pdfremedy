@@ -86,8 +86,8 @@ def detect_regressions(f: dict[str, Any]) -> dict[str, Any]:
     )
     qb, qa = f["qpdf"]["before"], f["qpdf"]["after"]
     qpdf_reg = qpdf_regression(
-        QpdfCheck(qb["exit_code"], qb["status"], qb["warnings"]),
-        QpdfCheck(qa["exit_code"], qa["status"], qa["warnings"]),
+        QpdfCheck(qb["exit_code"], qb["status"], qb["warnings"], tuple(qb["messages"])),
+        QpdfCheck(qa["exit_code"], qa["status"], qa["warnings"], tuple(qa["messages"])),
     )
     rules = increased_rules(f["vera"]["before"]["rules"], f["vera"]["after"]["rules"])
     return {
