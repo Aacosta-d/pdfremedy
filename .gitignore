@@ -33,3 +33,6 @@ bench/results-ci/
 # PDFs are never committed, except explicit test fixtures
 *.pdf
 !tests/fixtures/**
+
+# Local agent worktrees
+/.claude/
