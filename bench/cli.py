@@ -1,0 +1,138 @@
+"""Command line for the bench: ``python -m bench <command>``."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import typer
+
+from bench import paths
+from bench.manifest import build_from_phase0, read_manifest, write_manifest
+
+app = typer.Typer(add_completion=False, no_args_is_help=True, help="pdfremedy measurement bench")
+manifest_app = typer.Typer(no_args_is_help=True, help="Corpus manifest")
+corpus_app = typer.Typer(no_args_is_help=True, help="Corpus files")
+app.add_typer(manifest_app, name="manifest")
+app.add_typer(corpus_app, name="corpus")
+
+
+@manifest_app.command("build")
+def manifest_build(
+    from_: Path = typer.Option(..., "--from", help="Phase 0 manifest.csv"),
+    out: Path = typer.Option(paths.MANIFEST, "--out"),
+) -> None:
+    """Write the committed manifest from a Phase 0 manifest."""
+    entries = build_from_phase0(from_)
+    write_manifest(out, entries)
+    typer.echo(f"wrote {len(entries)} entries to {out}")
+
+
+def _report(
+    name: str, rep_ok: int, total: int, missing: dict[str, str], mismatch: dict[str, str]
+) -> None:
+    typer.echo(f"{name}: {rep_ok}/{total} verified")
+    for k, v in sorted(missing.items()):
+        typer.echo(f"  missing {k}: {v}")
+    for k, v in sorted(mismatch.items()):
+        typer.echo(f"  HASH MISMATCH {k}: {v}")
+    if missing or mismatch:
+        raise typer.Exit(1)
+
+
+@corpus_app.command("download")
+def corpus_download(
+    manifest: Path = typer.Option(paths.MANIFEST, "--manifest"),
+    pdf_dir: Path = typer.Option(paths.PDF_DIR, "--pdf-dir"),
+    timeout: float = typer.Option(60.0, "--timeout"),
+) -> None:
+    """Download manifest URLs into the corpus directory, verifying sha256."""
+    from bench import corpus
+
+    entries = read_manifest(manifest)
+    rep = corpus.download(entries, pdf_dir, timeout)
+    _report("download", rep.verified, len(entries), rep.missing, rep.mismatch)
+
+
+@corpus_app.command("link")
+def corpus_link(
+    from_: Path = typer.Option(..., "--from", help="Directory with local Phase 0 files"),
+    manifest: Path = typer.Option(paths.MANIFEST, "--manifest"),
+    pdf_dir: Path = typer.Option(paths.PDF_DIR, "--pdf-dir"),
+) -> None:
+    """Hardlink or copy already-downloaded files, verifying each sha256."""
+    from bench import corpus
+
+    entries = read_manifest(manifest)
+    rep = corpus.link(entries, from_, pdf_dir)
+    _report("link", rep.verified, len(entries), rep.missing, rep.mismatch)
+
+
+@app.command("run")
+def run(
+    passes: str = typer.Option("none", "--passes", help="none or a comma list"),
+    limit: int | None = typer.Option(None, "--limit"),
+    jobs: int = typer.Option(4, "--jobs"),
+    dpi: int = typer.Option(72, "--dpi", help="Render resolution (150 for release runs)"),
+    out: Path = typer.Option(paths.RESULTS_DIR, "--out"),
+    manifest: Path = typer.Option(paths.MANIFEST, "--manifest"),
+    pdf_dir: Path = typer.Option(paths.PDF_DIR, "--pdf-dir"),
+    timeout: float = typer.Option(1500.0, "--timeout", help="Per-file worker timeout, seconds"),
+    keep_outputs: bool = typer.Option(False, "--keep-outputs"),
+) -> None:
+    """Run the pipeline on each corpus PDF and measure what changed."""
+    from bench import report, runner
+
+    cfg = runner.RunConfig(
+        passes=passes,
+        limit=limit,
+        jobs=jobs,
+        dpi=dpi,
+        out_dir=out,
+        manifest=manifest,
+        pdf_dir=pdf_dir,
+        timeout=timeout,
+        keep_outputs=keep_outputs,
+    )
+    try:
+        result, path = runner.run_bench(cfg, log=typer.echo)
+    except ValueError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(report.summary(result))
+    typer.echo(f"results: {path}")
+    code = runner.exit_code(result)
+    if code:
+        bad = runner.regression_files(result)
+        if bad:
+            typer.echo("files with regressions: " + ", ".join(bad[:50]))
+    raise typer.Exit(code)
+
+
+@app.command("compare-fase0")
+def compare_fase0(
+    results: Path = typer.Argument(..., help="Run results JSON"),
+    fase0: Path = typer.Option(paths.ROOT / "fase0", "--fase0"),
+    manifest: Path = typer.Option(paths.MANIFEST, "--manifest"),
+) -> None:
+    """Check a run against the Phase 0 numbers (the Phase 1 acceptance test)."""
+    from bench import compare_fase0 as cf
+
+    mism = cf.run_compare(results, read_manifest(manifest), fase0)
+    for m in mism:
+        typer.echo(f"MISMATCH: {m}")
+    typer.echo(f"{len(mism)} mismatch(es)")
+    raise typer.Exit(1 if mism else 0)
+
+
+@app.command("diff")
+def diff(a: Path, b: Path) -> None:
+    """Markdown diff of two result files."""
+    from bench.diffcmd import diff_markdown
+
+    typer.echo(
+        diff_markdown(
+            json.loads(a.read_text(encoding="utf-8")), json.loads(b.read_text(encoding="utf-8"))
+        ),
+        nl=False,
+    )
