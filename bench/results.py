@@ -8,14 +8,64 @@ from bench.qpdfcheck import QpdfCheck
 from bench.qpdfcheck import is_regression as qpdf_regression
 from bench.structure import StructureCounts
 from bench.structure import is_regression as structure_regression
+from bench.structure import is_unreliable as structure_unreliable
 
 KINDS = ["visual", "text", "structure", "qpdf", "rules"]
 CATEGORIES = ["unchanged", "improved", "fixed", "regressed", "error", "unavailable"]
 
 
-def new_rules(before: dict[str, int], after: dict[str, int]) -> list[str]:
-    """Rules that fail after but did not fail before."""
-    return sorted(set(after) - set(before))
+def increased_rules(before: dict[str, int], after: dict[str, int]) -> list[str]:
+    """Rules whose failed checks went up, including rules that newly fail."""
+    return sorted(r for r, n in after.items() if n > before.get(r, 0))
+
+
+def _structure(d: dict[str, Any]) -> StructureCounts:
+    return StructureCounts(
+        d["orphans"],
+        d["dangling"],
+        d["tagged"],
+        d.get("content_parse_errors", 0),
+        d.get("depth_cap_hits", 0),
+    )
+
+
+def _pages(pages: list[int]) -> str:
+    shown = ", ".join(f"p.{p}" for p in pages[:5])
+    return shown + (f" and {len(pages) - 5} more" if len(pages) > 5 else "")
+
+
+def unverified_reasons(f: dict[str, Any]) -> list[str]:
+    """Reasons the comparison cannot be trusted. Any reason makes the file an ``error``.
+
+    A tool that fails the same way on both sides would otherwise look like "no change".
+    """
+    why: list[str] = []
+    render = f["render"]
+    for side, name in (("in", "input"), ("out", "output")):
+        pages = render.get(f"failed_pages_{side}", [])
+        if pages:
+            why.append(f"render failed on {name} {_pages(pages)}")
+        for ex in ("pdfminer", "pdftotext"):
+            pages = f["text"][ex].get(f"error_pages_{side}", [])
+            if pages:
+                why.append(f"{ex} failed on {name} {_pages(pages)}")
+    for side, name in (("before", "input"), ("after", "output")):
+        q = f["qpdf"][side]
+        if q["status"] == "error":
+            why.append(f"qpdf --check failed on {name} (exit {q['exit_code']})")
+        if structure_unreliable(_structure(f["structure"][side])):
+            why.append(f"structure counts unreliable on {name} (parse error or depth cap)")
+    pc = f.get("page_counts")
+    if pc:
+        for side, name in (("in", "input"), ("out", "output")):
+            if pc[side]["poppler"] is None:
+                why.append(f"poppler could not count pages of {name}")
+            elif pc[side]["pikepdf"] != pc[side]["poppler"]:
+                why.append(
+                    f"page count mismatch on {name}: pikepdf {pc[side]['pikepdf']}, "
+                    f"poppler {pc[side]['poppler']}"
+                )
+    return why
 
 
 def detect_regressions(f: dict[str, Any]) -> dict[str, Any]:
@@ -31,17 +81,15 @@ def detect_regressions(f: dict[str, Any]) -> dict[str, Any]:
         text[k]["pages_differing"] > 0 or text[k]["pages_in"] != text[k]["pages_out"]
         for k in ("pdfminer", "pdftotext")
     )
-    sb, sa = f["structure"]["before"], f["structure"]["after"]
     struct_reg = structure_regression(
-        StructureCounts(sb["orphans"], sb["dangling"], sb["tagged"]),
-        StructureCounts(sa["orphans"], sa["dangling"], sa["tagged"]),
+        _structure(f["structure"]["before"]), _structure(f["structure"]["after"])
     )
     qb, qa = f["qpdf"]["before"], f["qpdf"]["after"]
     qpdf_reg = qpdf_regression(
         QpdfCheck(qb["exit_code"], qb["status"], qb["warnings"]),
         QpdfCheck(qa["exit_code"], qa["status"], qa["warnings"]),
     )
-    rules = new_rules(f["vera"]["before"]["rules"], f["vera"]["after"]["rules"])
+    rules = increased_rules(f["vera"]["before"]["rules"], f["vera"]["after"]["rules"])
     return {
         "visual": visual,
         "text": text_reg,
@@ -56,7 +104,7 @@ def has_regression(reg: dict[str, Any]) -> bool:
 
 
 def categorize(f: dict[str, Any]) -> str:
-    """Category of a fully evaluated file (not error/unavailable)."""
+    """Category of a fully evaluated file: regressed, fixed, improved or unchanged."""
     if has_regression(f["regressions"]):
         return "regressed"
     before, after = f["vera"]["before"], f["vera"]["after"]
@@ -65,3 +113,18 @@ def categorize(f: dict[str, Any]) -> str:
     if sum(after["rules"].values()) < sum(before["rules"].values()):
         return "improved"
     return "unchanged"
+
+
+def finalize_file(
+    f: dict[str, Any], vera_before: dict[str, Any], vera_after: dict[str, Any]
+) -> dict[str, Any]:
+    """Attach veraPDF results, then regressions and the category (``error`` if unverified)."""
+    f["vera"] = {"before": vera_before, "after": vera_after}
+    f["regressions"] = detect_regressions(f)
+    reasons = unverified_reasons(f)
+    if reasons:
+        f["category"] = "error"
+        f["error"] = "unverified: " + "; ".join(reasons)
+    else:
+        f["category"] = categorize(f)
+    return f

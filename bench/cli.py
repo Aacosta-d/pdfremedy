@@ -79,6 +79,11 @@ def run(
     pdf_dir: Path = typer.Option(paths.PDF_DIR, "--pdf-dir"),
     timeout: float = typer.Option(1500.0, "--timeout", help="Per-file worker timeout, seconds"),
     keep_outputs: bool = typer.Option(False, "--keep-outputs"),
+    max_unavailable: float = typer.Option(
+        0.0,
+        "--max-unavailable",
+        help="Fail if more than this fraction of the manifest is missing or changed (0.05 = 5%)",
+    ),
 ) -> None:
     """Run the pipeline on each corpus PDF and measure what changed."""
     from bench import report, runner
@@ -93,6 +98,7 @@ def run(
         pdf_dir=pdf_dir,
         timeout=timeout,
         keep_outputs=keep_outputs,
+        max_unavailable=max_unavailable,
     )
     try:
         result, path = runner.run_bench(cfg, log=typer.echo)

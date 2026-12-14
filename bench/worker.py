@@ -20,7 +20,8 @@ from bench.manifest import sha256_file
 from bench.qpdfcheck import qpdf_check
 from bench.render import compare_renders
 from bench.structure import inspect_pdf
-from bench.text import compare_texts, pdfminer_page_texts, pdftotext_page_texts
+from bench.text import compare_texts, error_pages, pdfminer_page_texts, pdftotext_page_texts
+from bench.tools import poppler_page_count
 from pdfremedy.core.pipeline import run_pipeline
 
 
@@ -29,7 +30,9 @@ def _set_limits(rlimit_as: int) -> None:
         import resource
     except ImportError:  # Windows
         return
-    resource.setrlimit(resource.RLIMIT_AS, (rlimit_as, rlimit_as))
+    # Soft limit only: children set their own explicit limit (bench.tools.EXTERNAL_TOOL_AS).
+    _, hard = resource.getrlimit(resource.RLIMIT_AS)
+    resource.setrlimit(resource.RLIMIT_AS, (rlimit_as, hard))
 
 
 class _Timer:
@@ -64,7 +67,16 @@ def process(job: dict[str, Any]) -> dict[str, Any]:
 
     (pages_in, st_in) = timer.run("structure_in", lambda: inspect_pdf(src))
     (pages_out, st_out) = timer.run("structure_out", lambda: inspect_pdf(dst))
+    pop_in = timer.run("pdfinfo_in", lambda: poppler_page_count(src))
+    pop_out = timer.run("pdfinfo_out", lambda: poppler_page_count(dst))
     out["pages"] = pages_in
+    out["page_counts"] = {
+        "in": {"pikepdf": pages_in, "poppler": pop_in},
+        "out": {"pikepdf": pages_out, "poppler": pop_out},
+    }
+    # Render up to the larger of the two counts so a disagreement cannot hide pages.
+    render_in = max(pages_in, pop_in or 0)
+    render_out = max(pages_out, pop_out or 0)
     out["structure"] = {"before": st_in.to_json(), "after": st_out.to_json()}
 
     out["qpdf"] = {
@@ -77,12 +89,12 @@ def process(job: dict[str, Any]) -> dict[str, Any]:
     diffs = Path(job["diffs_dir"]) if job.get("diffs_dir") else None
     comp, counters = timer.run(
         "render",
-        lambda: compare_renders(src, dst, pages_in, pages_out, dpi, diffs, scratch),
+        lambda: compare_renders(src, dst, render_in, render_out, dpi, diffs, scratch),
     )
     render = comp.to_json()
     render["size_mismatch_pages"] = counters["size_mismatch"]
-    render["render_failures_in"] = counters["failures_in"]
-    render["render_failures_out"] = counters["failures_out"]
+    render["failed_pages_in"] = counters["failed_pages_in"]
+    render["failed_pages_out"] = counters["failed_pages_out"]
     render["dpi"] = dpi
     out["render"] = render
 
@@ -95,6 +107,8 @@ def process(job: dict[str, Any]) -> dict[str, Any]:
         a: list[str] = timer.run(f"text_{name}_in", partial(fn, src))
         b: list[str] = timer.run(f"text_{name}_out", partial(fn, dst))
         text[name] = compare_texts(a, b).to_json()
+        text[name]["error_pages_in"] = error_pages(a)
+        text[name]["error_pages_out"] = error_pages(b)
     out["text"] = text
 
     out["times"] = {

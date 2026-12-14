@@ -5,10 +5,12 @@ from __future__ import annotations
 import re
 import shutil
 import tempfile
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from bench.compare import PageComparison, compare_hashes, sha256_hex
-from bench.tools import run, which
+from bench.tools import EXTERNAL_TOOL_AS, run, which
 
 CHUNK_PAGES = 10
 CHUNK_TIMEOUT = 300.0
@@ -52,6 +54,7 @@ def _render_chunk(pdf: Path, first: int, last: int, dpi: int, out_dir: Path) -> 
             str(prefix),
         ],
         timeout=CHUNK_TIMEOUT,
+        limit_as=EXTERNAL_TOOL_AS,
     )
     pages: dict[int, Path] = {}
     for p in out_dir.glob("p-*.ppm"):
@@ -99,7 +102,7 @@ def compare_renders(
     diffs_dir: Path | None = None,
     scratch: Path | None = None,
     chunk: int = CHUNK_PAGES,
-) -> tuple[PageComparison, dict[str, int]]:
+) -> tuple[PageComparison, dict[str, Any]]:
     """Render every page of both files and compare decoded pixels exactly.
 
     Returns the comparison and a dict of counters (``size_mismatch``, ``failures_in``,
@@ -110,7 +113,7 @@ def compare_renders(
     in_hashes: list[str] = []
     out_hashes: list[str] = []
     size_mismatch = 0
-    failures = {"in": 0, "out": 0}
+    failed_pages: dict[str, list[int]] = {"in": [], "out": []}
     tmp_root = Path(tempfile.mkdtemp(prefix="render-", dir=scratch))
     try:
         for first in range(1, n + 1, chunk):
@@ -132,7 +135,7 @@ def compare_renders(
                         continue
                     path = sides[side].get(page)
                     if path is None:
-                        failures[side] += 1
+                        failed_pages[side].append(page)
                         imgs[side], hashes[side] = None, FAILED
                     else:
                         t = read_ppm(path)
@@ -153,8 +156,13 @@ def compare_renders(
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
     comp = compare_hashes(in_hashes, out_hashes)
+    # A page that failed to render on either side was not compared.
+    ok = sum(
+        1 for i in range(comp.pages_compared) if in_hashes[i] != FAILED and out_hashes[i] != FAILED
+    )
+    comp = replace(comp, pages_compared=ok)
     return comp, {
         "size_mismatch": size_mismatch,
-        "failures_in": failures["in"],
-        "failures_out": failures["out"],
+        "failed_pages_in": failed_pages["in"],
+        "failed_pages_out": failed_pages["out"],
     }

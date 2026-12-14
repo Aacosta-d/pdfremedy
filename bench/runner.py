@@ -20,7 +20,7 @@ from bench import paths, verapdf
 from bench.manifest import Entry, manifest_sha256, read_manifest, read_quarantine, verify_entries
 from bench.metrics import aggregate
 from bench.passes import parse_passes, passes_label
-from bench.results import categorize, detect_regressions, has_regression
+from bench.results import finalize_file, has_regression
 from bench.text import laparams_dict
 from bench.tools import tool_versions
 
@@ -42,6 +42,7 @@ class RunConfig:
     quarantine: Path = paths.QUARANTINE
     timeout: float = DEFAULT_TIMEOUT
     keep_outputs: bool = False
+    max_unavailable: float = 0.0
 
 
 def git_info() -> dict[str, Any]:
@@ -197,11 +198,8 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
                 "times": r["times"],
             }
             continue
-        r["vera"] = {"before": vin.to_json(), "after": vout.to_json()}
-        r["regressions"] = detect_regressions(r)
-        r["category"] = categorize(r)
         del r["id"]
-        files[e.id] = r
+        files[e.id] = finalize_file(r, vin.to_json(), vout.to_json())
 
     wall = time.perf_counter() - t_wall
     metrics = aggregate(files, len(entries), unavailable, quarantined, wall)
@@ -218,6 +216,7 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
             "dpi": cfg.dpi,
             "jobs": cfg.jobs,
             "limit": cfg.limit,
+            "max_unavailable": cfg.max_unavailable,
             "veraPDF": {"flavour": verapdf.FLAVOUR, "xmx": verapdf.DEFAULT_XMX},
             "pdfminer_laparams": laparams_dict(),
             "pdftotext": "-raw -enc UTF-8, pages split on form feed, line endings normalized",
@@ -259,6 +258,14 @@ def sanity_checks(files: dict[str, dict[str, Any]], names: list[str], n_todo: in
         bad = [k for k, f in files.items() if "bytes_identical" in f and not f["bytes_identical"]]
         if bad:
             problems.append(f"zero-pass output differs from input for {len(bad)} file(s)")
+    short = [
+        k
+        for k, f in files.items()
+        if f["category"] not in ("error", "unavailable")
+        and f["render"]["pages_compared"] != min(f["render"]["pages_in"], f["render"]["pages_out"])
+    ]
+    if short:
+        problems.append(f"{len(short)} file(s) compared fewer pages than they have")
     if any(f["render"]["pages_compared"] == 0 and f["pages"] > 0 for f in evaluated):
         problems.append("some file with pages compared zero rendered pages")
     return problems
@@ -268,7 +275,10 @@ def exit_code(result: dict[str, Any]) -> int:
     m = result["metrics"]
     if result["sanity"]:
         return 2
-    if m["denominators"]["errors"] or any(m["regressions"].values()):
+    d = m["denominators"]
+    if d["errors"] or any(m["regressions"].values()):
+        return 1
+    if d["unavailable"] > result["settings"].get("max_unavailable", 0.0) * d["manifest_total"]:
         return 1
     return 0
 

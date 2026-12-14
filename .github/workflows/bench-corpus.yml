@@ -29,18 +29,30 @@ jobs:
       - run: uv sync --locked
       - name: Restore corpus cache
         id: corpus
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bench/corpus/pdfs
           key: corpus-${{ hashFiles('bench/corpus/manifest.csv') }}
-      # Only on a cache miss. Files that moved or changed are reported and become
-      # "unavailable" in the run; a hash mismatch is never accepted.
+      # Only on a cache miss. Every file is checked against its sha256; a changed file is
+      # never accepted. The step fails if any file is missing or changed.
       - name: Download corpus
+        id: download
         if: steps.corpus.outputs.cache-hit != 'true'
         continue-on-error: true
         run: uv run python -m bench corpus download
+      # Save the cache even if the bench run below fails, but only after a complete,
+      # fully verified download.
+      - name: Save corpus cache
+        if: steps.corpus.outputs.cache-hit != 'true' && steps.download.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bench/corpus/pdfs
+          key: corpus-${{ hashFiles('bench/corpus/manifest.csv') }}
+      # Fails if more than 5% of the manifest is unavailable (URLs rot).
       - name: Run the bench
-        run: uv run python -m bench run --passes none --jobs 4 --out bench/results-ci
+        run: >
+          uv run python -m bench run --passes none --jobs 4
+          --max-unavailable 0.05 --out bench/results-ci
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

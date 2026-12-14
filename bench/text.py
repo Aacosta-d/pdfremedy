@@ -14,7 +14,7 @@ from pdfminer.pdfpage import PDFPage
 from pdfminer.pdfparser import PDFParser
 
 from bench.compare import PageComparison, compare_hashes, sha256_hex
-from bench.tools import run, which
+from bench.tools import EXTERNAL_TOOL_AS, run, which
 
 PDFTOTEXT_TIMEOUT = 600.0
 LAPARAMS = LAParams(
@@ -82,6 +82,7 @@ def pdftotext_page_texts(path: Path) -> list[str]:
     r = run(
         [which("pdftotext"), "-raw", "-enc", "UTF-8", str(path), "-"],
         timeout=PDFTOTEXT_TIMEOUT,
+        limit_as=EXTERNAL_TOOL_AS,
     )
     if r.returncode != 0:
         return [f"\x00pdftotext-error:exit{r.returncode}"]
@@ -97,3 +98,8 @@ def compare_texts(in_texts: list[str], out_texts: list[str]) -> PageComparison:
         [sha256_hex(t.encode("utf-8")) for t in in_texts],
         [sha256_hex(t.encode("utf-8")) for t in out_texts],
     )
+
+
+def error_pages(texts: list[str]) -> list[int]:
+    """1-based pages whose extraction failed (they hold an error marker, not text)."""
+    return [i + 1 for i, t in enumerate(texts) if t.startswith("\x00")]
