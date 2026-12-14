@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from bench.tools import run, which
+from bench.tools import EXTERNAL_TOOL_AS, run, which
 
 TIMEOUT = 300.0
 RANK = {"ok": 0, "warnings": 1, "error": 2}
@@ -34,11 +34,11 @@ def parse_check(returncode: int, stdout: str, stderr: str) -> QpdfCheck:
 
 
 def qpdf_check(path: Path) -> QpdfCheck:
-    r = run([which("qpdf"), "--check", "--", str(path)], timeout=TIMEOUT)
+    r = run([which("qpdf"), "--check", "--", str(path)], timeout=TIMEOUT, limit_as=EXTERNAL_TOOL_AS)
     return parse_check(
         r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
     )
 
 
 def is_regression(before: QpdfCheck, after: QpdfCheck) -> bool:
-    return RANK[after.status] > RANK[before.status]
+    return RANK[after.status] > RANK[before.status] or after.warnings > before.warnings

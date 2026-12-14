@@ -39,7 +39,16 @@ class StructureCounts:
 
 
 def is_regression(before: StructureCounts, after: StructureCounts) -> bool:
-    return after.orphans > before.orphans or after.dangling > before.dangling
+    return (
+        after.orphans > before.orphans
+        or after.dangling > before.dangling
+        or (before.tagged and not after.tagged)
+    )
+
+
+def is_unreliable(c: StructureCounts) -> bool:
+    """Counts are not trustworthy when parsing failed or the tree walk hit the depth cap."""
+    return c.content_parse_errors > 0 or c.depth_cap_hits > 0
 
 
 def _page_mcids(page: pikepdf.Page) -> tuple[set[int], bool]:

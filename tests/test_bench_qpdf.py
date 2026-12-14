@@ -33,3 +33,10 @@ def test_qpdf_check_real(tiny_pdf: Path, tmp_path: Path) -> None:
     bad = tmp_path / "bad.pdf"
     bad.write_bytes(b"this is not a pdf at all")
     assert qpdf_check(bad).status == "error"
+
+
+def test_more_warnings_is_a_regression_even_at_same_status() -> None:
+    w1, w3 = QpdfCheck(3, "warnings", 1), QpdfCheck(3, "warnings", 3)
+    assert is_regression(w1, w3)
+    assert not is_regression(w3, w1)
+    assert is_regression(QpdfCheck(0, "ok", 0), QpdfCheck(0, "ok", 1))
