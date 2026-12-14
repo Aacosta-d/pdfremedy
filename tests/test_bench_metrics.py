@@ -46,10 +46,33 @@ def _file(before: dict[str, int], after: dict[str, int], **over: Any) -> dict[st
     f: dict[str, Any] = {
         "pages": 2,
         "times": {"total_s": 1.0, "steps": {"render": 0.5}},
-        "render": {"pages_differing": 0, "pages_in": 2, "pages_out": 2, "size_mismatch_pages": 0},
+        "page_counts": {
+            "in": {"pikepdf": 2, "poppler": 2},
+            "out": {"pikepdf": 2, "poppler": 2},
+        },
+        "render": {
+            "pages_differing": 0,
+            "pages_in": 2,
+            "pages_out": 2,
+            "size_mismatch_pages": 0,
+            "failed_pages_in": [],
+            "failed_pages_out": [],
+        },
         "text": {
-            "pdfminer": {"pages_differing": 0, "pages_in": 2, "pages_out": 2},
-            "pdftotext": {"pages_differing": 0, "pages_in": 2, "pages_out": 2},
+            "pdfminer": {
+                "pages_differing": 0,
+                "pages_in": 2,
+                "pages_out": 2,
+                "error_pages_in": [],
+                "error_pages_out": [],
+            },
+            "pdftotext": {
+                "pages_differing": 0,
+                "pages_in": 2,
+                "pages_out": 2,
+                "error_pages_in": [],
+                "error_pages_out": [],
+            },
         },
         "structure": {
             "before": {"orphans": 0, "dangling": 0, "tagged": False},

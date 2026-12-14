@@ -22,12 +22,7 @@ from pdfremedy.core.pipeline import PassResult
 
 
 def _clean() -> dict[str, Any]:
-    f = _file({"5-1": 1}, {"5-1": 1})
-    f["page_counts"] = {
-        "in": {"pikepdf": 2, "poppler": 2},
-        "out": {"pikepdf": 2, "poppler": 2},
-    }
-    return f
+    return _file({"5-1": 1}, {"5-1": 1})
 
 
 def _final(f: dict[str, Any]) -> dict[str, Any]:
@@ -68,6 +63,22 @@ def test_clean_file_has_no_unverified_reasons() -> None:
         ),
         (lambda f: f["page_counts"]["in"].update(poppler=3), "page count mismatch on input"),
         (lambda f: f["page_counts"]["out"].update(poppler=None), "poppler could not count"),
+        (
+            lambda f: f["text"]["pdfminer"].update(pages_in=1),
+            "pdfminer returned 1 pages, document has 2",
+        ),
+        (
+            lambda f: f["text"]["pdfminer"].update(pages_out=3),
+            "pdfminer returned 3 pages, document has 2",
+        ),
+        (
+            lambda f: f["text"]["pdftotext"].update(pages_in=3),
+            "pdftotext returned 3 pages, document has 2",
+        ),
+        (
+            lambda f: f["text"]["pdftotext"].update(pages_out=1),
+            "pdftotext returned 1 pages, document has 2",
+        ),
     ],
 )
 def test_any_tool_failure_makes_the_file_an_error(mutate: Any, expect: str) -> None:
@@ -77,6 +88,25 @@ def test_any_tool_failure_makes_the_file_an_error(mutate: Any, expect: str) -> N
     assert done["category"] == "error"
     assert done["error"].startswith("unverified: ")
     assert expect in done["error"]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda f: f.pop("page_counts"),
+        lambda f: f["render"].pop("failed_pages_in"),
+        lambda f: f["render"].pop("failed_pages_out"),
+        lambda f: f["text"]["pdfminer"].pop("error_pages_in"),
+        lambda f: f["text"]["pdfminer"].pop("error_pages_out"),
+        lambda f: f["text"]["pdftotext"].pop("error_pages_in"),
+        lambda f: f["text"]["pdftotext"].pop("error_pages_out"),
+    ],
+)
+def test_missing_verification_field_raises(mutate: Any) -> None:
+    f = _clean()
+    mutate(f)
+    with pytest.raises(KeyError):
+        unverified_reasons(f)
 
 
 def test_same_failure_on_both_sides_is_still_an_error() -> None:
@@ -337,3 +367,22 @@ def test_nonzero_pdftoppm_exit_fails_the_chunk_even_with_files(
     _comp, counters = render.compare_renders(pdf, pdf, 2, 2, 72)
     assert counters["failed_pages_in"] == [1, 2]
     assert counters["failed_pages_out"] == [1, 2]
+
+
+def test_pdftotext_trailing_form_feed_is_not_an_extra_page(monkeypatch: Any) -> None:
+    from bench import text
+
+    class R:
+        returncode = 0
+
+        def __init__(self, out: bytes) -> None:
+            self.stdout = out
+
+    for out, expect in (
+        (b"a\fb\f", ["a", "b"]),
+        (b"a\f\f", ["a", ""]),  # a blank last page is still a page
+        (b"", []),
+    ):
+        monkeypatch.setattr(text, "run", lambda *_a, _o=out, **_k: R(_o))
+        monkeypatch.setattr(text, "which", lambda n: n)
+        assert text.pdftotext_page_texts(Path("x.pdf")) == expect

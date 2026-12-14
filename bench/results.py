@@ -42,11 +42,11 @@ def unverified_reasons(f: dict[str, Any]) -> list[str]:
     why: list[str] = []
     render = f["render"]
     for side, name in (("in", "input"), ("out", "output")):
-        pages = render.get(f"failed_pages_{side}", [])
+        pages = render[f"failed_pages_{side}"]
         if pages:
             why.append(f"render failed on {name} {_pages(pages)}")
         for ex in ("pdfminer", "pdftotext"):
-            pages = f["text"][ex].get(f"error_pages_{side}", [])
+            pages = f["text"][ex][f"error_pages_{side}"]
             if pages:
                 why.append(f"{ex} failed on {name} {_pages(pages)}")
     for side, name in (("before", "input"), ("after", "output")):
@@ -55,15 +55,23 @@ def unverified_reasons(f: dict[str, Any]) -> list[str]:
             why.append(f"qpdf --check failed on {name} (exit {q['exit_code']})")
         if structure_unreliable(_structure(f["structure"][side])):
             why.append(f"structure counts unreliable on {name} (parse error or depth cap)")
-    pc = f.get("page_counts")
-    if pc:
-        for side, name in (("in", "input"), ("out", "output")):
-            if pc[side]["poppler"] is None:
-                why.append(f"poppler could not count pages of {name}")
-            elif pc[side]["pikepdf"] != pc[side]["poppler"]:
+    pc = f["page_counts"]
+    for side, name in (("in", "input"), ("out", "output")):
+        if pc[side]["poppler"] is None:
+            why.append(f"poppler could not count pages of {name}")
+        elif pc[side]["pikepdf"] != pc[side]["poppler"]:
+            why.append(
+                f"page count mismatch on {name}: pikepdf {pc[side]['pikepdf']}, "
+                f"poppler {pc[side]['poppler']}"
+            )
+        for ex in ("pdfminer", "pdftotext"):
+            t = f["text"][ex]
+            # An extractor that failed holds one marker string, not a page list: already reported.
+            if t[f"error_pages_{side}"]:
+                continue
+            if t[f"pages_{side}"] != pc[side]["pikepdf"]:
                 why.append(
-                    f"page count mismatch on {name}: pikepdf {pc[side]['pikepdf']}, "
-                    f"poppler {pc[side]['poppler']}"
+                    f"{ex} returned {t[f'pages_{side}']} pages, document has {pc[side]['pikepdf']}"
                 )
     return why
 
