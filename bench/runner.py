@@ -157,7 +157,9 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
 
     raw: dict[str, dict[str, Any]] = {}
     with ThreadPoolExecutor(max_workers=max(1, cfg.jobs)) as pool:
-        for i, (eid, res) in enumerate(pool.map(one, todo), 1):
+        # Largest files first so the long tail does not leave workers idle at the end.
+        by_size = sorted(todo, key=lambda e: e.size_bytes, reverse=True)
+        for i, (eid, res) in enumerate(pool.map(one, by_size), 1):
             raw[eid] = res
             if i % 20 == 0 or i == len(todo):
                 log(f"  workers: {i}/{len(todo)} done")
