@@ -18,12 +18,17 @@ FAILED = "render-failed"
 
 
 def read_ppm(path: Path) -> tuple[int, int, bytes]:
-    """Decode a binary PNM (P4/P5/P6) file to (width, height, raw pixel bytes)."""
+    """Decode a binary PNM (P4/P5/P6) file to (width, height, raw pixel bytes).
+
+    Raises ``ValueError`` if the header is malformed or the pixel data is not exactly the size
+    the header promises (a truncated file must never be hashed as if it were a page).
+    """
     data = path.read_bytes()
     pos = 0
     tokens: list[bytes] = []
-    while len(tokens) < 4:
-        while data[pos : pos + 1].isspace():
+    want = 3 if data[:2] == b"P4" else 4
+    while len(tokens) < want:
+        while pos < len(data) and data[pos : pos + 1].isspace():
             pos += 1
         if data[pos : pos + 1] == b"#":
             while data[pos : pos + 1] not in (b"\n", b""):
@@ -32,16 +37,33 @@ def read_ppm(path: Path) -> tuple[int, int, bytes]:
         start = pos
         while pos < len(data) and not data[pos : pos + 1].isspace():
             pos += 1
+        if start == pos:
+            raise ValueError("PNM header is incomplete")
         tokens.append(data[start:pos])
-        if tokens[0] == b"P4" and len(tokens) == 3:
-            break
     pos += 1  # single whitespace byte after the header
-    return int(tokens[1]), int(tokens[2]), data[pos:]
+    magic = tokens[0]
+    if magic not in (b"P4", b"P5", b"P6"):
+        raise ValueError(f"not a binary PNM: {magic!r}")
+    try:
+        width, height = int(tokens[1]), int(tokens[2])
+        maxval = int(tokens[3]) if magic != b"P4" else 1
+    except ValueError as exc:
+        raise ValueError("PNM header has a non-numeric field") from exc
+    if width <= 0 or height <= 0 or not 0 < maxval < 65536:
+        raise ValueError("PNM header has an invalid size or maxval")
+    if magic == b"P4":
+        expected = ((width + 7) // 8) * height
+    else:
+        expected = width * height * (3 if magic == b"P6" else 1) * (2 if maxval > 255 else 1)
+    raw = data[pos:]
+    if len(raw) != expected:
+        raise ValueError(f"PNM pixel data is {len(raw)} bytes, header promises {expected}")
+    return width, height, raw
 
 
 def _render_chunk(pdf: Path, first: int, last: int, dpi: int, out_dir: Path) -> dict[int, Path]:
     prefix = out_dir / "p"
-    run(
+    r = run(
         [
             which("pdftoppm"),
             "-r",
@@ -57,6 +79,8 @@ def _render_chunk(pdf: Path, first: int, last: int, dpi: int, out_dir: Path) -> 
         limit_as=EXTERNAL_TOOL_AS,
     )
     pages: dict[int, Path] = {}
+    if r.returncode != 0:
+        return pages  # whatever it wrote cannot be trusted: every page of the chunk fails
     for p in out_dir.glob("p-*.ppm"):
         m = re.fullmatch(r"p-(\d+)\.ppm", p.name)
         if m:
@@ -134,11 +158,16 @@ def compare_renders(
                         imgs[side], hashes[side] = None, None
                         continue
                     path = sides[side].get(page)
-                    if path is None:
+                    t: tuple[int, int, bytes] | None = None
+                    if path is not None:
+                        try:
+                            t = read_ppm(path)
+                        except ValueError:
+                            t = None
+                    if t is None:
                         failed_pages[side].append(page)
                         imgs[side], hashes[side] = None, FAILED
                     else:
-                        t = read_ppm(path)
                         imgs[side] = t
                         hashes[side] = sha256_hex(f"{t[0]}x{t[1]}:".encode() + t[2])
                 a, b = imgs["in"], imgs["out"]

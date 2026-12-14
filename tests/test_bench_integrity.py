@@ -266,3 +266,74 @@ def test_max_unavailable_threshold() -> None:
     assert exit_code(_summary_result(1, 100, 0.0)) == 1
     assert exit_code(_summary_result(5, 100, 0.05)) == 0
     assert exit_code(_summary_result(6, 100, 0.05)) == 1
+
+
+# --- render integrity -----------------------------------------------------------------------
+
+
+def _ppm(tmp: Path, data: bytes) -> Path:
+    p = tmp / "x.ppm"
+    p.write_bytes(data)
+    return p
+
+
+def test_read_ppm_accepts_a_complete_p6(tmp_path: Path) -> None:
+    w, h, raw = render.read_ppm(_ppm(tmp_path, b"P6\n2 1\n255\n" + b"\x01" * 6))
+    assert (w, h, len(raw)) == (2, 1, 6)
+
+
+def test_read_ppm_accepts_16_bit_samples(tmp_path: Path) -> None:
+    w, h, raw = render.read_ppm(_ppm(tmp_path, b"P6\n1 1\n65535\n" + b"\x01" * 6))
+    assert (w, h, len(raw)) == (1, 1, 6)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"P6\n2 1\n255\n" + b"\x01" * 5,  # truncated
+        b"P6\n2 1\n255\n" + b"\x01" * 7,  # trailing garbage
+        b"P6\n2 1\n",  # header cut short
+        b"",
+        b"XX\n2 1\n255\n" + b"\x01" * 6,  # not a PNM
+        b"P6\nab 1\n255\n",  # non-numeric size
+        b"P6\n0 1\n255\n",
+    ],
+)
+def test_read_ppm_rejects_malformed_files(tmp_path: Path, data: bytes) -> None:
+    with pytest.raises(ValueError):
+        render.read_ppm(_ppm(tmp_path, data))
+
+
+@pytest.mark.needs_pdftoppm
+def test_truncated_ppm_is_a_failed_page_not_a_hash(tmp_path: Path, monkeypatch: Any) -> None:
+    pdf = make_text_pdf(tmp_path / "a.pdf", ["x", "y"])
+    real = render.run
+
+    def truncating(args: list[str], *a: Any, **kw: Any) -> Any:
+        r = real(args, *a, **kw)
+        for p in Path(args[-1]).parent.glob("p-*.ppm"):
+            p.write_bytes(p.read_bytes()[:-1])
+        return r
+
+    monkeypatch.setattr(render, "run", truncating)
+    comp, counters = render.compare_renders(pdf, pdf, 2, 2, 72)
+    assert counters["failed_pages_in"] == [1, 2]
+    assert comp.pages_compared == 0
+
+
+@pytest.mark.needs_pdftoppm
+def test_nonzero_pdftoppm_exit_fails_the_chunk_even_with_files(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    pdf = make_text_pdf(tmp_path / "a.pdf", ["x", "y"])
+    real = render.run
+
+    def failing(args: list[str], *a: Any, **kw: Any) -> Any:
+        r = real(args, *a, **kw)
+        r.returncode = 1
+        return r
+
+    monkeypatch.setattr(render, "run", failing)
+    _comp, counters = render.compare_renders(pdf, pdf, 2, 2, 72)
+    assert counters["failed_pages_in"] == [1, 2]
+    assert counters["failed_pages_out"] == [1, 2]
