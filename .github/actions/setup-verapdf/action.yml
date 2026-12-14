@@ -1,0 +1,42 @@
+name: Set up veraPDF
+description: Install Java 21 and veraPDF (cached) and put verapdf on PATH.
+inputs:
+  version:
+    description: veraPDF version
+    default: "1.30.4"
+  sha256:
+    description: sha256 of the greenfield installer zip
+    default: "04415ef3f149526a3048b9889723e81320ddf013bd891bcc7f0f297f3eadcc23"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: "21"
+    - name: Cache veraPDF install
+      id: cache-verapdf
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/verapdf
+        key: verapdf-${{ inputs.version }}-${{ inputs.sha256 }}
+    - name: Install veraPDF
+      if: steps.cache-verapdf.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERAPDF_VERSION: ${{ inputs.version }}
+        VERAPDF_SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        url="https://software.verapdf.org/releases/1.30/verapdf-greenfield-${VERAPDF_VERSION}-installer.zip"
+        curl -fsSL -o "$RUNNER_TEMP/verapdf.zip" "$url"
+        echo "${VERAPDF_SHA256}  $RUNNER_TEMP/verapdf.zip" | sha256sum -c -
+        unzip -q "$RUNNER_TEMP/verapdf.zip" -d "$RUNNER_TEMP/verapdf-installer"
+        sed "s#INSTALL_DIR#$HOME/verapdf#" .github/verapdf/auto-install.xml > "$RUNNER_TEMP/auto-install.xml"
+        java -jar "$RUNNER_TEMP"/verapdf-installer/*/verapdf-izpack-installer-*.jar "$RUNNER_TEMP/auto-install.xml"
+    - name: Add veraPDF to PATH
+      shell: bash
+      run: echo "$HOME/verapdf" >> "$GITHUB_PATH"
+    - name: Show version
+      shell: bash
+      run: verapdf --version

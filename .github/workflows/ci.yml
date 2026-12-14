@@ -12,10 +12,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  VERAPDF_VERSION: "1.30.4"
-  VERAPDF_SHA256: "04415ef3f149526a3048b9889723e81320ddf013bd891bcc7f0f297f3eadcc23"
-
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -62,28 +58,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-      - name: Cache veraPDF install
-        id: cache-verapdf
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/verapdf
-          key: verapdf-${{ env.VERAPDF_VERSION }}-${{ env.VERAPDF_SHA256 }}
-      - name: Install veraPDF
-        if: steps.cache-verapdf.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          url="https://software.verapdf.org/releases/1.30/verapdf-greenfield-${VERAPDF_VERSION}-installer.zip"
-          curl -fsSL -o "$RUNNER_TEMP/verapdf.zip" "$url"
-          echo "${VERAPDF_SHA256}  $RUNNER_TEMP/verapdf.zip" | sha256sum -c -
-          unzip -q "$RUNNER_TEMP/verapdf.zip" -d "$RUNNER_TEMP/verapdf-installer"
-          sed "s#INSTALL_DIR#$HOME/verapdf#" .github/verapdf/auto-install.xml > "$RUNNER_TEMP/auto-install.xml"
-          java -jar "$RUNNER_TEMP"/verapdf-installer/*/verapdf-izpack-installer-*.jar "$RUNNER_TEMP/auto-install.xml"
-      - run: echo "$HOME/verapdf" >> "$GITHUB_PATH"
-      - run: verapdf --version
+      - uses: ./.github/actions/setup-verapdf
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --locked
       - run: uv run pytest -m verapdf
+
+  bench-fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install poppler and qpdf
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils qpdf
+      - uses: ./.github/actions/setup-verapdf
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - name: Generate synthetic fixtures
+        run: uv run python -m bench.fixtures.make bench/work/fixtures
+      - name: Run the bench with zero passes (exits nonzero on any regression or error)
+        run: >
+          uv run python -m bench run --passes none --jobs 2
+          --manifest bench/work/fixtures/manifest.csv
+          --pdf-dir bench/work/fixtures/pdfs
+          --out bench/work/fixtures/results
