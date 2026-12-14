@@ -12,10 +12,13 @@ import pytest
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     del config
     tools = {"needs_pdftoppm": "pdftoppm", "needs_qpdf": "qpdf", "verapdf": "verapdf"}
+    extra = {"needs_pdftoppm": "pdftotext"}
     for item in items:
         for marker, binary in tools.items():
-            if marker in item.keywords and shutil.which(binary) is None:
-                item.add_marker(pytest.mark.skip(reason=f"{binary} not found on PATH"))
+            needed = [binary, *([extra[marker]] if marker in extra else [])]
+            for b in needed:
+                if marker in item.keywords and shutil.which(b) is None:
+                    item.add_marker(pytest.mark.skip(reason=f"{b} not found on PATH"))
 
 
 def make_pdf(path: Path, pages: int = 1) -> Path:

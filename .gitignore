@@ -28,6 +28,7 @@ htmlcov/
 # Bench artifacts
 bench/corpus/pdfs/
 bench/work/
+bench/results-ci/
 
 # PDFs are never committed, except explicit test fixtures
 *.pdf
