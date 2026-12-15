@@ -5,8 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from pdfremedy.core.model import Pass
+from pdfremedy.fixes.cidset import CidSetPass
 from pdfremedy.fixes.lang import LangPass
+from pdfremedy.fixes.marked import MarkedPass
+from pdfremedy.fixes.tabs_order import TabsOrderPass
 
 REGISTRY: dict[str, Callable[[], Pass]] = {
     LangPass.name: LangPass,
+    MarkedPass.name: MarkedPass,
+    TabsOrderPass.name: TabsOrderPass,
+    CidSetPass.name: CidSetPass,
 }

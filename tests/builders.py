@@ -114,3 +114,30 @@ def lang_of(path: Path) -> str | None:
     with pikepdf.open(path) as pdf:
         v = pdf.Root.get("/Lang")
         return None if v is None else str(v)
+
+
+def tagged_pdf(pages: Sequence[str | bytes], mcids: Sequence[Sequence[int]] | None = None) -> Pdf:
+    """Pages with the given content and a structure tree referencing ``mcids`` per page
+    (default: MCID 0 on each page). MarkInfo is not set."""
+    pdf = new_pdf()
+    for content in pages:
+        add_page(pdf, content)
+    tag_pdf(pdf, mcids if mcids is not None else [[0]] * len(pages))
+    return pdf
+
+
+def add_link(pdf: Pdf, page_index: int = 0, *, uri: str = "https://example.com/") -> pikepdf.Object:
+    annot = pdf.make_indirect(
+        Dictionary(
+            Type=Name.Annot,
+            Subtype=Name.Link,
+            Rect=[20, 140, 80, 160],
+            Border=[0, 0, 0],
+            A=Dictionary(S=Name.URI, URI=String(uri)),
+        )
+    )
+    page = pdf.pages[page_index]
+    if "/Annots" not in page.obj:
+        page.obj.Annots = Array()
+    page.obj.Annots.append(annot)
+    return annot
