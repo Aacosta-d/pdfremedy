@@ -10,8 +10,13 @@ REGISTRY: dict[str, Callable[[], Pass]] = {}
 
 
 def parse_passes(spec: str) -> list[str]:
-    """``none`` -> [], ``a,b`` -> [a, b]. Raises ValueError for unknown names."""
+    """``none`` -> [], ``all`` -> every registered name, ``a,b`` -> [a, b].
+
+    Raises ValueError for unknown names.
+    """
     names = [n.strip() for n in spec.split(",") if n.strip()]
+    if names == ["all"]:
+        return list(REGISTRY)
     if names == ["none"] or not names:
         return []
     unknown = [n for n in names if n not in REGISTRY]
