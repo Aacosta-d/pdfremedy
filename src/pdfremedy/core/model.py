@@ -1,0 +1,57 @@
+"""Types shared by the pipeline and the passes."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import ClassVar, Protocol
+
+import pikepdf
+
+
+@dataclass(frozen=True)
+class Options:
+    """What the user asked for."""
+
+    lang: str | None = None
+
+
+@dataclass(frozen=True)
+class Context:
+    """Read-only facts a pass may need besides the open PDF."""
+
+    source: Path
+    options: Options = field(default_factory=Options)
+
+
+@dataclass(frozen=True)
+class Note:
+    """One change made, or one thing left for a person. ``page`` is 1-based."""
+
+    message: str
+    page: int | None = None
+
+
+@dataclass(frozen=True)
+class PassResult:
+    """``changes`` is what the pass did; ``pending`` is what it found but did not touch."""
+
+    changes: tuple[Note, ...] = ()
+    pending: tuple[Note, ...] = ()
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.changes)
+
+
+class Pass(Protocol):
+    """A deterministic, idempotent transformation applied to an open PDF."""
+
+    name: ClassVar[str]
+    rules: ClassVar[tuple[str, ...]]
+
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult: ...
+
+
+class Rejected(Exception):
+    """The file must not be processed (signed, encrypted, over a limit)."""
