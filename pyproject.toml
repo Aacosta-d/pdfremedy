@@ -52,6 +52,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PTH", "S"]
 "tests/**" = ["S101", "S603", "S607", "S105", "S106"]
 "bench/**" = ["S603", "S607"]
 "bench/cli.py" = ["B008"]
+"src/pdfremedy/cli.py" = ["B008"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
