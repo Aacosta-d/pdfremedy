@@ -25,9 +25,9 @@ from bench.text import laparams_dict
 from bench.tools import tool_versions
 
 SCHEMA_VERSION = 1
-# Guards against hung tools only. The largest corpus files (~2,300 pages) need ~25 min of
-# pdfminer time on one core, so the limit must sit well above that.
-DEFAULT_TIMEOUT = 3600.0
+# Guards against hung tools only. The largest corpus file (~2,300 pages) took more than
+# 3600 s with 6 workers running in parallel, so the limit sits well above that.
+DEFAULT_TIMEOUT = 7200.0
 RLIMIT_AS = 2 * 1024**3
 
 
@@ -219,7 +219,11 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
             "jobs": cfg.jobs,
             "limit": cfg.limit,
             "max_unavailable": cfg.max_unavailable,
-            "veraPDF": {"flavour": verapdf.FLAVOUR, "xmx": verapdf.DEFAULT_XMX},
+            "veraPDF": {
+                "flavour": verapdf.FLAVOUR,
+                "xmx": verapdf.DEFAULT_XMX,
+                "retry_xmx": verapdf.RETRY_XMX,
+            },
             "pdfminer_laparams": laparams_dict(),
             "pdftotext": "-raw -enc UTF-8, pages split on form feed, line endings normalized",
             "worker_timeout_s": cfg.timeout,
