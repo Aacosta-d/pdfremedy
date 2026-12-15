@@ -71,14 +71,14 @@ On text: pdfminer.six orders text by layout analysis (`LAParams`). poppler's `pd
 9. **Corpus:** `bench/corpus/manifest.csv` holds id, URL, sha256, size and document type. A hash mismatch is an error and the file is never accepted. The PDFs live in `bench/corpus/pdfs/`, which git ignores. Reports do not name universities.
 10. **Results:** `bench/results/<date>-<git sha>-<passes>.json` with `schema_version`, git commit and dirty flag, tool versions, manifest sha256, settings (dpi, LAParams), aggregate metrics and per-file results. Only runs worth keeping get committed: release candidates and milestones. `bench diff` prints a markdown summary: files that changed category, failed checks added and removed per rule, regressions, and time per page.
 11. **Where it runs:** PR CI runs the same comparators over synthetic fixtures (one defect each, as in the veraPDF corpus). The full corpus runs locally and in a `workflow_dispatch` plus weekly CI job that restores the corpus from the Actions cache, keyed by the manifest hash, instead of downloading it again.
-12. **Time:** each file runs in its own worker subprocess with a timeout and a memory limit, in parallel. The bench records time per file and per page. The target for a full 72-dpi run on a laptop with 8 cores is under 30 minutes. If it is slower, the slow step gets measured first, before anything else changes.
+12. **Time:** each file runs in its own worker subprocess with a timeout and a memory limit, in parallel. The bench records time per file and per page. The target for a full 72-dpi run on a laptop with 8 cores was under 30 minutes. **The first complete run missed it: 77 minutes with 6 workers.** pdfminer.six is the slowest step, and one 2,300-page catalog alone takes about 66 minutes. The next thing to try is splitting pdfminer's work on large files by page range.
 
 ## Why this and not the alternatives
 
 - **Exact equality, not a threshold:** thresholds exist for renders from different machines or browsers. Our two renders always come from the same binary on the same machine in the same run, and the control run plus the determinism test show that the bench's own noise is zero. Allowing tolerance would mean accepting small visible changes, and the plan promises none. pdf.js also compares its reference renders byte for byte.
 - **Two text extractors:** poppler is already required for rendering, so `pdftotext` adds no dependency, and it is an independent implementation. With one extractor, a bug in that library could hide a text change.
 - **The structure-integrity check:** D8 had no check for what a screen reader reads, so a change that broke the structure tree could pass the visual and text checks.
-- **Corpus outside per-PR CI:** the cost is too high, and so is the load on university servers. Synthetic fixtures give the fast signal, and the full corpus gives the real one before release, which is how pdf.js and crater split the work.
+- **Corpus outside per-PR CI:** the cost is too high, and so is the load on university servers. Synthetic fixtures give the fast signal, and the full corpus gives the real one before release.
 - **Per-rule diff between runs:** this is how the ruff ecosystem check reports changes, and it matches what the launch report needs: failed checks fixed per rule, with zero regressions.
 
 ## Changes to the plan
@@ -86,3 +86,11 @@ On text: pdfminer.six orders text by layout analysis (`LAParams`). poppler's `pd
 - D8: pixel comparison on decoded pixels, at 72 dpi for development and 150 dpi for releases, with a control run and a determinism test. pdftotext added as a second extractor. New structure-integrity check.
 - D9: per-file categories, the `bench diff` command, unavailable files excluded and counted, results committed only for milestone runs.
 - Plan §5: the weekly CI job restores the corpus from cache instead of downloading it.
+
+## First complete run (2026-12-15)
+
+`bench/results/2026-12-15-51d2f2c-none.json`, zero passes, 72 dpi: 334 of 334 files `unchanged`, no errors, 16,069 pages. 2 of 334 pass PDF/UA-1. `compare-phase0` reports no mismatch with the Phase 0 measurements, per file and per rule.
+
+## Known limitation
+
+`qpdf --check` warnings are compared with file paths and offsets removed, but many still contain object numbers (`object 6 0`). A pass that makes pikepdf rewrite the file can renumber objects, so an old warning may look new and be reported as a regression. The zero-pass run cannot show this because its output is a byte copy. Check it with the first real pass, before trusting the qpdf column.
