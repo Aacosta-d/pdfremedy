@@ -53,7 +53,7 @@ def main(argv: list[str]) -> int:
     timeout = float(argv[argv.index("--timeout") + 1]) if "--timeout" in argv else 300.0
     tot = {"declared": 0, "detected": 0, "abstained": 0, "agree": 0, "disagree": 0, "errors": 0}
     disagreements: list[str] = []
-    for path in sorted(root.glob("*.pdf")):
+    for path in sorted(root.rglob("*.pdf")):
         res = probe(path, timeout)
         if "error" in res:
             tot["errors"] += 1
