@@ -179,6 +179,7 @@ def render_verification(v: Verification) -> list[str]:
         f"veraPDF {clean(v.version or '')}: failed checks {v.before.failed_checks} -> "
         f"{after.failed_checks}, failed rules {len(v.before.rules)} -> {len(after.rules)}"
     ]
+    lines += _rule_lines(after.rules, after.descriptions, "still failing")
     if v.worse:
         lines.append("WARNING: more failed checks after the fix in these rules:")
         for rule in v.worse:

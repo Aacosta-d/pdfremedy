@@ -3,8 +3,103 @@
 A deterministic (no AI) Python tool that fixes PDF/UA-1 accessibility failures that need no
 human judgment.
 
-**Status: pre-alpha, measurement bench only.** The fix passes do not exist yet; `check` and
-`fix` are stubs.
+**Status: pre-alpha.** `check` and `fix` work, with six document-level passes. Not on PyPI yet.
+Expect rough edges and changes.
+
+## Install
+
+```sh
+uv tool install git+https://github.com/Aacosta-d/pdfremedy
+# or: pipx install git+https://github.com/Aacosta-d/pdfremedy
+```
+
+veraPDF is optional. With it on `PATH` (or named in `PDFREMEDY_VERAPDF`), `check` lists the
+failing PDF/UA-1 rules and `fix` compares failures before and after. It needs Java.
+
+## The passes
+
+Each pass runs alone, is safe to run twice, and does nothing when it is not sure. They run in
+this order.
+
+| Pass | What it does |
+|---|---|
+| `lang` | Sets the document language from `--lang`, an existing valid value, or detection. Detection abstains unless nearly all the text agrees. |
+| `title` | Keeps a good title, or takes a clearly dominant one from the top of page 1. Keeps `dc:title` and `Info/Title` equal and sets `DisplayDocTitle`. Needs a language. |
+| `marked` | Sets `/Marked true` only when there is a structure tree and all page text is already in marked content. |
+| `tabs-order` | Sets `/Tabs /S` on pages with annotations, in tagged documents only. |
+| `cidset` | Removes `/CIDSet` from CID font descriptors. Files that claim PDF/A-1 are skipped. |
+| `link-contents` | Adds `/Contents` to links that have none: the text under the link, else its URL. Needs a language. Never replaces a description. |
+
+Right-to-left link text is not used (the URL is), because the extracted text would be in visual
+order. Links with no text and no URL are reported.
+
+## Usage
+
+```sh
+pdfremedy check report.pdf               # never writes
+pdfremedy fix report.pdf -o fixed.pdf    # input is never modified
+pdfremedy fix report.pdf --dry-run       # show the changes only
+```
+
+Options for `fix`: `--lang TAG`, `--skip NAME` (repeatable), `--dry-run`, `--force` (overwrite
+an existing output), `--no-verify` (skip veraPDF), `--json`, `--max-pages N`, `--max-mb N`
+(0 means no limit). The output can never be the input file, also through a link.
+
+Output on a document made with LibreOffice (descriptions are cut here; the tool prints more):
+
+```text
+$ pdfremedy check doc.pdf
+doc.pdf
+Would change:
+  link-contents (4)
+    - page 1: Set /Contents to 'transport plan page' (from the link text).
+    - page 1: Set /Contents to '+34 600 000 000' (from the link text).
+    - page 1: Set /Contents to 'office@example.org' (from the link text).
+    - page 1: Set /Contents to 'annual report for 2026' (from the link text).
+veraPDF 1.30.4: 9 failed checks in 3 rules
+  pdfremedy can fix:
+    7.18.1-2  x4  An annotation (except Widget annotations or hidden annotations, or those ...
+    7.18.5-2  x4  Links shall contain an alternate description via their Contents key as des...
+  needs a person or is not covered yet:
+    5-1  x1  The PDF/UA version and conformance level of a file shall be specified using ...
+Automated checks do not cover everything. Alt text, reading order and table structure still need a person.
+```
+
+```text
+$ pdfremedy fix doc.pdf -o fixed.pdf
+doc.pdf
+Changed:
+  link-contents (4)
+    - page 1: Set /Contents to 'transport plan page' (from the link text).
+    ...
+Wrote fixed.pdf.
+veraPDF 1.30.4: failed checks 9 -> 1, failed rules 3 -> 1
+  still failing:
+    5-1  x1  The PDF/UA version and conformance level of a file shall be specified using ...
+Automated checks do not cover everything. Alt text, reading order and table structure still need a person.
+```
+
+When veraPDF finds no failed checks and nothing is left for a person, the report says the file
+passes the automated PDF/UA-1 checks. That is not a statement that the file is accessible.
+
+If a rule has more failed checks after a fix, `fix` warns and exits 1. A rule can also show up
+because the fix lets veraPDF test something it could not test before (adding metadata, for
+example), so compare the files before judging.
+
+With `--json`, stdout holds one JSON object and nothing else (`schema_version` 1); messages go
+to stderr. Text that comes from the PDF is stripped of control and bidi characters before it
+is printed.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Nothing left to fix or failing |
+| 1 | Failures or items for a person remain |
+| 2 | The command could not run: bad arguments, unreadable file, output exists, a directory |
+| 3 | File rejected, nothing written: signed, password, locked against changes, over a limit |
+
+Only single files are supported for now.
 
 ## Scope
 
