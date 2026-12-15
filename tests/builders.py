@@ -1,0 +1,116 @@
+"""Build small PDFs for the pass tests."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+
+import pikepdf
+from pikepdf import Array, Dictionary, Name, Pdf, String
+
+EN = (
+    "The quick brown fox jumps over the lazy dog while the committee reviews the annual "
+    "report on public transport, housing and education in the northern region of the country. "
+    "Every citizen has the right to read the documents that concern them, and a screen reader "
+    "must pronounce each word correctly, which depends on knowing the language of the text. "
+)
+ES = (
+    "El comité revisa el informe anual sobre el transporte público, la vivienda y la educación "
+    "en la región norte del país mientras el zorro salta sobre el perro perezoso. Todos los "
+    "ciudadanos tienen derecho a leer los documentos que les conciernen, y un lector de pantalla "
+    "debe pronunciar bien cada palabra, lo cual depende de conocer el idioma del texto. "
+)
+DE = (
+    "Der Ausschuss prüft den Jahresbericht über den öffentlichen Verkehr, das Wohnen und die "
+    "Bildung in der nördlichen Region des Landes, während der Fuchs über den faulen Hund springt. "
+    "Jeder Bürger hat das Recht, die Dokumente zu lesen, die ihn betreffen, und ein Screenreader "
+    "muss jedes Wort richtig aussprechen, was von der Sprache des Textes abhängt. "
+)
+
+
+def paragraph(sentence: str, letters: int = 1800) -> list[str]:
+    """Lines of about 80 characters holding at least ``letters`` characters of text."""
+    text = sentence * (letters // len(sentence) + 1)
+    words = text.split()
+    lines: list[str] = []
+    cur = ""
+    for w in words:
+        if len(cur) + len(w) + 1 > 80:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = f"{cur} {w}".strip()
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def esc(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def text_ops(lines: Sequence[str], size: float = 10, top: float = 700, lead: float = 12) -> str:
+    """One BT..ET block per call. Characters are limited to Latin-1 (WinAnsi)."""
+    out = [f"BT /F1 {size} Tf {lead} TL 40 {top} Td"]
+    for ln in lines:
+        out.append(f"({esc(ln)}) Tj T*")
+    out.append("ET")
+    return "\n".join(out)
+
+
+def new_pdf() -> Pdf:
+    return pikepdf.new()
+
+
+def add_page(pdf: Pdf, content: str | bytes, *, size: tuple[int, int] = (612, 792)) -> pikepdf.Page:
+    pdf.add_blank_page(page_size=size)
+    page = pdf.pages[-1]
+    font = pdf.make_indirect(
+        Dictionary(
+            Type=Name.Font,
+            Subtype=Name.Type1,
+            BaseFont=Name.Helvetica,
+            Encoding=Name.WinAnsiEncoding,
+        )
+    )
+    page.Resources = Dictionary(Font=Dictionary(F1=font))
+    data = content.encode("latin-1") if isinstance(content, str) else content
+    page.Contents = pdf.make_stream(data)
+    return page
+
+
+def tag_pdf(pdf: Pdf, mcids_per_page: Sequence[Sequence[int]]) -> None:
+    """A structure tree referencing the given MCIDs on each page; sets MarkInfo only if asked
+    by the caller (this helper does not)."""
+    root = pdf.make_indirect(Dictionary(Type=Name.StructTreeRoot))
+    doc = pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.Document, P=root))
+    kids = []
+    for page, mcids in zip(pdf.pages, mcids_per_page, strict=False):
+        for m in mcids:
+            kids.append(
+                pdf.make_indirect(
+                    Dictionary(Type=Name.StructElem, S=Name.P, P=doc, Pg=page.obj, K=m)
+                )
+            )
+    doc.K = Array(kids)
+    root.K = Array([doc])
+    pdf.Root.StructTreeRoot = root
+
+
+def tagged_text(lines: Sequence[str], mcid: int = 0, **kw: float) -> str:
+    return f"/P <</MCID {mcid}>> BDC\n{text_ops(lines, **kw)}\nEMC"
+
+
+def save(pdf: Pdf, path: Path) -> Path:
+    pdf.save(path)
+    return path
+
+
+def set_info(pdf: Pdf, title: str) -> None:
+    pdf.docinfo["/Title"] = String(title)
+
+
+def lang_of(path: Path) -> str | None:
+    with pikepdf.open(path) as pdf:
+        v = pdf.Root.get("/Lang")
+        return None if v is None else str(v)
