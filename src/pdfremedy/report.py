@@ -13,6 +13,7 @@ from typing import Any
 
 from pdfremedy import __version__
 from pdfremedy.core.model import Note, PassResult
+from pdfremedy.rules import increased_rules, unmasked_rules
 from pdfremedy.verapdf import VeraResult
 
 SCHEMA_VERSION = 1
@@ -51,11 +52,17 @@ class Verification:
 
     @property
     def worse(self) -> list[str]:
-        """Rules with more failed checks after than before, including rules that were not
-        failing before."""
+        """Rules with more failed checks after than before, except unmasked ones."""
         if self.before is None or self.after is None:
             return []
-        return sorted(r for r, n in self.after.rules.items() if n > self.before.rules.get(r, 0))
+        return increased_rules(self.before.rules, self.after.rules)
+
+    @property
+    def unmasked(self) -> list[str]:
+        """Rules veraPDF could only test once another failure was fixed."""
+        if self.before is None or self.after is None:
+            return []
+        return unmasked_rules(self.before.rules, self.after.rules)
 
 
 def _vera_json(r: VeraResult | None) -> dict[str, Any] | None:
@@ -81,6 +88,7 @@ def to_json(
         "before": _vera_json(v.before),
         "after": _vera_json(v.after),
         "worse": v.worse,
+        "unmasked": v.unmasked,
         "error": v.error,
     }
     if command == "check" and v.before is not None:
@@ -186,8 +194,9 @@ def render_verification(v: Verification) -> list[str]:
             was = v.before.rules.get(rule, 0)
             desc = clean(after.descriptions.get(rule, ""), 110)
             lines.append(f"  {rule}: {was} -> {after.rules[rule]}  {desc}")
+    if v.unmasked:
         lines.append(
-            "A rule can also appear because the fix let veraPDF test something it could not "
-            "before. Compare the files."
+            f"Tested for the first time, not caused by the fix: {', '.join(v.unmasked)}. "
+            "veraPDF could not test this while the document had no metadata."
         )
     return lines

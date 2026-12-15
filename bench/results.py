@@ -9,48 +9,12 @@ from bench.qpdfcheck import is_regression as qpdf_regression
 from bench.structure import StructureCounts
 from bench.structure import is_regression as structure_regression
 from bench.structure import is_unreliable as structure_unreliable
+from pdfremedy.rules import increased_rules, unmasked_rules
 
 # Categories of files that were not compared: the checks did not run, or the file was refused.
 NOT_EVALUATED = ("error", "unavailable", "rejected")
 KINDS = ["visual", "text", "structure", "qpdf", "rules"]
 CATEGORIES = ["unchanged", "improved", "fixed", "regressed", "rejected", "error", "unavailable"]
-
-# Rules that veraPDF cannot evaluate until another rule is fixed. Fixing the masking rule makes
-# the masked one fail for the first time, though the document did not get worse. Each pair needs
-# a written reason; add a pair only with one.
-UNMASKED_BY: dict[str, tuple[str, str]] = {
-    "5-1": (
-        "7.1-8",
-        "The PDF/UA identification is read from the XMP metadata. With no metadata stream the "
-        "file fails 7.1-8 and veraPDF has nothing to test for 5-1.",
-    ),
-    "7.1-9": (
-        "7.1-8",
-        "dc:title is read from the XMP metadata. With no metadata stream the file fails 7.1-8 "
-        "and veraPDF has nothing to test for 7.1-9.",
-    ),
-}
-
-
-def unmasked_rules(before: dict[str, int], after: dict[str, int]) -> list[str]:
-    """Rules that fail only now because their masking rule failed before and passes after."""
-    return sorted(
-        rule
-        for rule, (masker, _reason) in UNMASKED_BY.items()
-        if before.get(rule, 0) == 0
-        and after.get(rule, 0) > 0
-        and before.get(masker, 0) > 0
-        and after.get(masker, 0) == 0
-    )
-
-
-def increased_rules(before: dict[str, int], after: dict[str, int]) -> list[str]:
-    """Rules whose failed checks went up, including rules that newly fail.
-
-    Rules that were only unmasked are not included: see ``unmasked_rules``.
-    """
-    unmasked = set(unmasked_rules(before, after))
-    return sorted(r for r, n in after.items() if n > before.get(r, 0) and r not in unmasked)
 
 
 def _structure(d: dict[str, Any]) -> StructureCounts:

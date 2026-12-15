@@ -9,7 +9,8 @@ from test_bench_metrics import _file
 from bench.diffcmd import diff_markdown
 from bench.metrics import aggregate
 from bench.report import summary
-from bench.results import UNMASKED_BY, detect_regressions, has_regression
+from bench.results import detect_regressions, has_regression
+from pdfremedy.rules import UNMASKED_BY
 
 
 def test_table_entries_have_a_written_reason() -> None:

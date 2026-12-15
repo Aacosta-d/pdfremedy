@@ -369,6 +369,22 @@ def test_a_rule_that_gets_worse_warns_and_exits_1(
     assert "WARNING" in r.stderr
 
 
+@posix_only
+def test_an_unmasked_rule_is_not_called_worse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = english_pdf(tmp_path)
+    monkeypatch.setenv(
+        verapdf.ENV_VAR, fake_vera(tmp_path, {"7.1-8": 1, "7.1-3": 1}, {"5-1": 1, "7.1-3": 1})
+    )
+    r = invoke("fix", src, "-o", tmp_path / "o.pdf")
+    assert "WARNING" not in r.output
+    assert "Tested for the first time, not caused by the fix: 5-1" in r.output
+    data = json.loads(invoke("fix", src, "-o", tmp_path / "p.pdf", "--json").stdout)
+    assert data["verapdf"]["worse"] == []
+    assert data["verapdf"]["unmasked"] == ["5-1"]
+
+
 def test_fix_json_stdout_is_only_json(tmp_path: Path) -> None:
     src = english_pdf(tmp_path)
     r = invoke("fix", src, "-o", tmp_path / "o.pdf", "--json")

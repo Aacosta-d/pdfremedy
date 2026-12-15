@@ -82,9 +82,9 @@ Automated checks do not cover everything. Alt text, reading order and table stru
 When veraPDF finds no failed checks and nothing is left for a person, the report says the file
 passes the automated PDF/UA-1 checks. That is not a statement that the file is accessible.
 
-If a rule has more failed checks after a fix, `fix` warns and exits 1. A rule can also show up
-because the fix lets veraPDF test something it could not test before (adding metadata, for
-example), so compare the files before judging.
+If a rule has more failed checks after a fix, `fix` warns and exits 1. Some rules can only be
+tested once another failure is fixed: without metadata, veraPDF has nothing to test for the
+PDF/UA identifier (5-1). Those are listed apart, as tested for the first time.
 
 With `--json`, stdout holds one JSON object and nothing else (`schema_version` 1); messages go
 to stderr. Text that comes from the PDF is stripped of control and bidi characters before it
@@ -98,6 +98,10 @@ is printed.
 | 1 | Failures or items for a person remain |
 | 2 | The command could not run: bad arguments, unreadable file, output exists, a directory |
 | 3 | File rejected, nothing written: signed, password, locked against changes, over a limit |
+
+Rule 5-1 (the PDF/UA identifier) stays failing in almost every file, on purpose. Writing that
+identifier declares conformance, and pdfremedy does not declare it for a file that still fails.
+For now it never writes it.
 
 Only single files are supported for now.
 
