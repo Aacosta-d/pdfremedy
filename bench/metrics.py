@@ -73,6 +73,14 @@ def aggregate(
         for k in KINDS:
             regressions[k] += int(bool(reg[k]))
 
+    unmasked_files = 0
+    unmasked_instances: Counter[str] = Counter()
+    for f in evaluated.values():
+        rules_unmasked = f["regressions"].get("unmasked", [])
+        unmasked_files += int(bool(rules_unmasked))
+        for rule in rules_unmasked:
+            unmasked_instances[rule] += f["vera"]["after"]["rules"][rule]
+
     before = [f["vera"]["before"] for f in evaluated.values()]
     after = [f["vera"]["after"] for f in evaluated.values()]
     rules: dict[str, dict[str, int]] = {}
@@ -97,6 +105,7 @@ def aggregate(
         },
         "categories": {c: cats[c] for c in CATEGORIES},
         "regressions": regressions,
+        "unmasked": {"files": unmasked_files, "rules": dict(sorted(unmasked_instances.items()))},
         "pass_ua1": {
             "before": sum(1 for r in before if r["compliant"]),
             "after": sum(1 for r in after if r["compliant"]),

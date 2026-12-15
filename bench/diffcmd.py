@@ -36,6 +36,13 @@ def diff_markdown(a: dict[str, Any], b: dict[str, Any]) -> str:
         f"| {mb['failed_checks_total']['after']} |"
     )
     out.append(f"| errors | {ma['denominators']['errors']} | {mb['denominators']['errors']} |")
+    ua, ub = ma.get("unmasked", {}), mb.get("unmasked", {})
+    out.append(f"| unmasked files | {ua.get('files', 0)} | {ub.get('files', 0)} |")
+    for rule in sorted(set(ua.get("rules", {})) | set(ub.get("rules", {}))):
+        out.append(
+            f"| unmasked instances {rule} | {ua.get('rules', {}).get(rule, 0)} "
+            f"| {ub.get('rules', {}).get(rule, 0)} |"
+        )
     out.append("")
 
     out += ["## Regressions by kind (files)", "", "| kind | A | B |", "|---|---|---|"]

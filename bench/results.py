@@ -13,10 +13,42 @@ from bench.structure import is_unreliable as structure_unreliable
 KINDS = ["visual", "text", "structure", "qpdf", "rules"]
 CATEGORIES = ["unchanged", "improved", "fixed", "regressed", "error", "unavailable"]
 
+# Rules that veraPDF cannot evaluate until another rule is fixed. Fixing the masking rule makes
+# the masked one fail for the first time, though the document did not get worse. Each pair needs
+# a written reason; add a pair only with one.
+UNMASKED_BY: dict[str, tuple[str, str]] = {
+    "5-1": (
+        "7.1-8",
+        "The PDF/UA identification is read from the XMP metadata. With no metadata stream the "
+        "file fails 7.1-8 and veraPDF has nothing to test for 5-1.",
+    ),
+    "7.1-9": (
+        "7.1-8",
+        "dc:title is read from the XMP metadata. With no metadata stream the file fails 7.1-8 "
+        "and veraPDF has nothing to test for 7.1-9.",
+    ),
+}
+
+
+def unmasked_rules(before: dict[str, int], after: dict[str, int]) -> list[str]:
+    """Rules that fail only now because their masking rule failed before and passes after."""
+    return sorted(
+        rule
+        for rule, (masker, _reason) in UNMASKED_BY.items()
+        if before.get(rule, 0) == 0
+        and after.get(rule, 0) > 0
+        and before.get(masker, 0) > 0
+        and after.get(masker, 0) == 0
+    )
+
 
 def increased_rules(before: dict[str, int], after: dict[str, int]) -> list[str]:
-    """Rules whose failed checks went up, including rules that newly fail."""
-    return sorted(r for r, n in after.items() if n > before.get(r, 0))
+    """Rules whose failed checks went up, including rules that newly fail.
+
+    Rules that were only unmasked are not included: see ``unmasked_rules``.
+    """
+    unmasked = set(unmasked_rules(before, after))
+    return sorted(r for r, n in after.items() if n > before.get(r, 0) and r not in unmasked)
 
 
 def _structure(d: dict[str, Any]) -> StructureCounts:
@@ -97,17 +129,20 @@ def detect_regressions(f: dict[str, Any]) -> dict[str, Any]:
         QpdfCheck(qb["exit_code"], qb["status"], qb["warnings"], tuple(qb["messages"])),
         QpdfCheck(qa["exit_code"], qa["status"], qa["warnings"], tuple(qa["messages"])),
     )
-    rules = increased_rules(f["vera"]["before"]["rules"], f["vera"]["after"]["rules"])
+    vb, va = f["vera"]["before"]["rules"], f["vera"]["after"]["rules"]
+    rules = increased_rules(vb, va)
     return {
         "visual": visual,
         "text": text_reg,
         "structure": struct_reg,
         "qpdf": qpdf_reg,
         "rules": rules,
+        "unmasked": unmasked_rules(vb, va),
     }
 
 
 def has_regression(reg: dict[str, Any]) -> bool:
+    """``unmasked`` is not a regression and is left out on purpose."""
     return bool(reg["visual"] or reg["text"] or reg["structure"] or reg["qpdf"] or reg["rules"])
 
 
@@ -118,7 +153,9 @@ def categorize(f: dict[str, Any]) -> str:
     before, after = f["vera"]["before"], f["vera"]["after"]
     if after["compliant"] and not before["compliant"]:
         return "fixed"
-    if sum(after["rules"].values()) < sum(before["rules"].values()):
+    unmasked = set(f["regressions"].get("unmasked", []))
+    after_total = sum(n for rule, n in after["rules"].items() if rule not in unmasked)
+    if after_total < sum(before["rules"].values()):
         return "improved"
     return "unchanged"
 

@@ -32,6 +32,16 @@ def summary(result: dict[str, Any]) -> str:
         )
     r = m["regressions"]
     lines.append(f"regressions (files, of {ev}): " + ", ".join(f"{k}={v}" for k, v in r.items()))
+    um = m.get("unmasked", {"files": 0, "rules": {}})
+    lines.append(
+        f"unmasked (files): {um['files']}"
+        + (
+            ", instances " + ", ".join(f"{k}={v}" for k, v in um["rules"].items())
+            if um["rules"]
+            else ""
+        )
+        + "  (rules that fail only because the rule hiding them was fixed; not regressions)"
+    )
     t = m["time"]
     lines.append(
         f"time: wall {t['wall_s']}s, worker total {t['worker_total_s']}s over "
