@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from bench import paths, verapdf
+from bench.inputcache import cache_key
 from bench.manifest import Entry, manifest_sha256, read_manifest, read_quarantine, verify_entries
 from bench.metrics import aggregate
 from bench.passes import parse_passes, passes_label
@@ -45,6 +46,7 @@ class RunConfig:
     timeout: float = DEFAULT_TIMEOUT
     keep_outputs: bool = False
     max_unavailable: float = 0.0
+    input_cache: bool = True
 
 
 def git_info() -> dict[str, Any]:
@@ -121,6 +123,19 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
     for d in (out_dir_files, job_dir, work / "scratch"):
         d.mkdir(parents=True, exist_ok=True)
 
+    # Versions are read once here, not in each worker. They also form the input cache key.
+    versions = tool_versions()
+    # The zero-pass run is the bench's control: it always measures both sides fresh.
+    use_cache = cfg.input_cache and bool(names)
+    input_cache = (
+        {
+            "dir": str((cfg.work_dir / "cache" / "input").resolve()),
+            "key": cache_key(versions, cfg.dpi, laparams_dict()),
+        }
+        if use_cache
+        else None
+    )
+
     entries = read_manifest(cfg.manifest)
     quarantined = read_quarantine(cfg.quarantine)
     status = verify_entries(entries, cfg.pdf_dir)
@@ -141,7 +156,7 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
     )
 
     def one(e: Entry) -> tuple[str, dict[str, Any]]:
-        job = {
+        job: dict[str, Any] = {
             "id": e.id,
             "input": str((cfg.pdf_dir / e.path).resolve()),
             "output": str((out_dir_files / f"{e.id}.pdf").resolve()),
@@ -152,6 +167,8 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
             "result": str((job_dir / f"{e.id}.result.json").resolve()),
             "rlimit_as": RLIMIT_AS,
         }
+        if input_cache is not None:
+            job["input_cache"] = input_cache
         try:
             res = run_worker(job, job_dir / f"{e.id}.job.json", cfg.timeout)
         finally:
@@ -220,12 +237,13 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
         "run_id": run_id,
         "timestamp_utc": started.isoformat(timespec="seconds"),
         "git": {"commit": git["commit"], "dirty": git["dirty"]},
-        "tools": tool_versions(),
+        "tools": versions,
         "settings": {
             "passes": names,
             "dpi": cfg.dpi,
             "jobs": cfg.jobs,
             "limit": cfg.limit,
+            "input_cache": use_cache,
             "max_unavailable": cfg.max_unavailable,
             "veraPDF": {
                 "flavour": verapdf.FLAVOUR,

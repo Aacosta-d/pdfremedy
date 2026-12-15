@@ -82,6 +82,11 @@ def run(
         DEFAULT_TIMEOUT, "--timeout", help="Per-file worker timeout, seconds"
     ),
     keep_outputs: bool = typer.Option(False, "--keep-outputs"),
+    no_input_cache: bool = typer.Option(
+        False,
+        "--no-input-cache",
+        help="Measure the input side of every file again (it is cached when passes run)",
+    ),
     max_unavailable: float = typer.Option(
         0.0,
         "--max-unavailable",
@@ -102,6 +107,7 @@ def run(
         timeout=timeout,
         keep_outputs=keep_outputs,
         max_unavailable=max_unavailable,
+        input_cache=not no_input_cache,
     )
     try:
         result, path = runner.run_bench(cfg, log=typer.echo)

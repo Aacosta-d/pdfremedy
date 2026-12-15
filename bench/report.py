@@ -43,6 +43,10 @@ def summary(result: dict[str, Any]) -> str:
         )
         + "  (rules that fail only because the rule hiding them was fixed; not regressions)"
     )
+    if result["settings"].get("input_cache"):
+        lines.append(
+            f"input cache: {m['input_cached_files']}/{ev} files reused a cached input side"
+        )
     for name, row in m.get("passes", {}).items():
         lines.append(
             f"pass {name}: files changed {_rate(row['files_changed'], ev)}, "

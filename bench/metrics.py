@@ -93,6 +93,7 @@ def aggregate(
                 row[f"checks_{side}"] += checks
                 row[f"pdfs_{side}"] += 1
 
+    input_cached = sum(1 for f in evaluated.values() if f.get("input_cached"))
     passes: dict[str, dict[str, int]] = {}
     for f in evaluated.values():
         for name, p in f.get("pipeline", {}).get("passes", {}).items():
@@ -115,6 +116,7 @@ def aggregate(
         "regressions": regressions,
         "unmasked": {"files": unmasked_files, "rules": dict(sorted(unmasked_instances.items()))},
         "passes": passes,
+        "input_cached_files": input_cached,
         "pass_ua1": {
             "before": sum(1 for r in before if r["compliant"]),
             "after": sum(1 for r in after if r["compliant"]),
