@@ -20,6 +20,9 @@ DEFAULT_XMX = "2g"
 RETRY_XMX = "4g"
 DEFAULT_TIMEOUT = 600.0
 ENV_VAR = "PDFREMEDY_VERAPDF"
+# Windows runs .bat and .cmd launchers through cmd.exe, which parses these characters again even
+# when the program is started with an argument list. A file name could then run a command.
+_CMD_SPECIAL = frozenset('&|<>^%!"\r\n')
 
 
 class VeraError(Exception):
@@ -86,6 +89,8 @@ def find() -> str | None:
 
 
 def _run(launcher: str, path: Path, xmx: str, timeout: float) -> VeraResult:
+    if launcher.lower().endswith((".bat", ".cmd")) and _CMD_SPECIAL & set(str(path)):
+        raise VeraError("the file path has characters that are not safe to pass to veraPDF here")
     env = dict(os.environ)
     env["JAVA_OPTS"] = f"-Xmx{xmx}"  # the launcher script passes $JAVA_OPTS to java
     args = [launcher, "--flavour", FLAVOUR, "--format", "json", "--", str(path)]

@@ -100,3 +100,15 @@ def test_garbage_output_is_an_error(tmp_path: Path) -> None:
 def test_timeout_is_an_error(tmp_path: Path) -> None:
     with pytest.raises(verapdf.VeraError, match="timed out"):
         verapdf.validate("a.pdf", launcher=fake(tmp_path, "sleep 5\n"), timeout=0.3)
+
+
+@pytest.mark.parametrize("name", ["a&calc.pdf", "a%PATH%.pdf", "a|b.pdf", "a^b.pdf"])
+def test_batch_launcher_never_gets_a_path_cmd_would_parse(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*a: object, **k: object) -> None:
+        raise AssertionError("must not run")
+
+    monkeypatch.setattr("pdfremedy.verapdf.subprocess.run", fail)
+    with pytest.raises(verapdf.VeraError, match="not safe"):
+        verapdf.validate(name, launcher="C:/verapdf/verapdf.BAT")
