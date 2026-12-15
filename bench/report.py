@@ -43,6 +43,11 @@ def summary(result: dict[str, Any]) -> str:
         )
         + "  (rules that fail only because the rule hiding them was fixed; not regressions)"
     )
+    for name, row in m.get("passes", {}).items():
+        lines.append(
+            f"pass {name}: files changed {_rate(row['files_changed'], ev)}, "
+            f"files with pending items {_rate(row['files_pending'], ev)}"
+        )
     t = m["time"]
     lines.append(
         f"time: wall {t['wall_s']}s, worker total {t['worker_total_s']}s over "

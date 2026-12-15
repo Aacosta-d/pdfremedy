@@ -62,9 +62,15 @@ def process(job: dict[str, Any]) -> dict[str, Any]:
         pipe = timer.run("pipeline", lambda: run_pipeline(passes_mod.build_passes(names), src, dst))
     except Rejected as exc:
         return {"id": job["id"], "rejected": str(exc)}
+    # Counts only. The notes quote the document, and results are committed.
+    # ``Any`` until run_pipeline returns core.model.PassResult (changes / pending tuples).
+    results: dict[str, Any] = dict(pipe.results)
     out["pipeline"] = {
         "changed": pipe.changed,
-        "notes": {k: v.notes for k, v in pipe.results.items()},
+        "passes": {
+            name: {"n_changes": len(r.changes), "n_pending": len(r.pending)}
+            for name, r in results.items()
+        },
     }
     in_sha, out_sha = sha256_file(src), sha256_file(dst)
     out["bytes_identical"] = in_sha == out_sha

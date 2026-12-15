@@ -93,6 +93,13 @@ def aggregate(
                 row[f"checks_{side}"] += checks
                 row[f"pdfs_{side}"] += 1
 
+    passes: dict[str, dict[str, int]] = {}
+    for f in evaluated.values():
+        for name, p in f.get("pipeline", {}).get("passes", {}).items():
+            row = passes.setdefault(name, {"files_changed": 0, "files_pending": 0})
+            row["files_changed"] += int(p["n_changes"] > 0)
+            row["files_pending"] += int(p["n_pending"] > 0)
+
     pages = sum(f["pages"] for f in evaluated.values())
     worker_s = sum(f["times"]["total_s"] for f in evaluated.values())
     return {
@@ -107,6 +114,7 @@ def aggregate(
         "categories": {c: cats[c] for c in CATEGORIES},
         "regressions": regressions,
         "unmasked": {"files": unmasked_files, "rules": dict(sorted(unmasked_instances.items()))},
+        "passes": passes,
         "pass_ua1": {
             "before": sum(1 for r in before if r["compliant"]),
             "after": sum(1 for r in after if r["compliant"]),
