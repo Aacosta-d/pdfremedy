@@ -188,3 +188,14 @@ def test_encrypted_forbidding_modification_is_rejected(tmp_path: Path) -> None:
     src = _encrypted(tmp_path / "e.pdf", allow_modify=False)
     with pytest.raises(Rejected, match="permissions"):
         run_pipeline([NoopPass()], src, tmp_path / "out.pdf")
+
+
+def test_save_leaves_xmp_bytes_alone(tiny_pdf: Path, tmp_path: Path) -> None:
+    bad = b"<x:xmpmeta><broken"
+    with pikepdf.open(tiny_pdf, allow_overwriting_input=True) as pdf:
+        pdf.Root.Metadata = pdf.make_stream(bad, Type=pikepdf.Name.Metadata)
+        pdf.save(tiny_pdf, preserve_pdfa=False, fix_metadata_version=False)
+    out = tmp_path / "out.pdf"
+    run_pipeline([TitlePass()], tiny_pdf, out)
+    with pikepdf.open(out) as pdf:
+        assert pdf.Root.Metadata.read_bytes() == bad

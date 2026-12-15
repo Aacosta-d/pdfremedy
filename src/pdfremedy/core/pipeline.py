@@ -58,10 +58,13 @@ def _temp_path(output_path: Path) -> Path:
 
 
 def _save(pdf: pikepdf.Pdf, tmp: Path) -> None:
+    # pikepdf's defaults (preserve_pdfa, fix_metadata_version) re-serialize the XMP stream, even
+    # when it is valid, and replace a malformed one with an empty packet. Turn both off so
+    # only the passes decide what metadata changes.
     if pdf.is_encrypted:
-        pdf.save(tmp, encryption=True)
+        pdf.save(tmp, encryption=True, preserve_pdfa=False, fix_metadata_version=False)
     else:
-        pdf.save(tmp, deterministic_id=True)
+        pdf.save(tmp, deterministic_id=True, preserve_pdfa=False, fix_metadata_version=False)
 
 
 def run_pipeline(

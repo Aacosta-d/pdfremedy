@@ -102,7 +102,8 @@ def tagged_text(lines: Sequence[str], mcid: int = 0, **kw: float) -> str:
 
 
 def save(pdf: Pdf, path: Path) -> Path:
-    pdf.save(path)
+    # pikepdf's default save re-serializes XMP; keep the fixture bytes as built.
+    pdf.save(path, preserve_pdfa=False, fix_metadata_version=False)
     return path
 
 
@@ -141,3 +142,22 @@ def add_link(pdf: Pdf, page_index: int = 0, *, uri: str = "https://example.com/"
         page.obj.Annots = Array()
     page.obj.Annots.append(annot)
     return annot
+
+
+def set_xmp(pdf: Pdf, **fields: str | list[str]) -> None:
+    """Write XMP fields (``dc:title`` as ``dc_title``-style keys are given with a colon in
+    the dict)."""
+    with pdf.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False) as m:
+        for k, v in fields.items():
+            m[k.replace("__", ":")] = v
+
+
+def title_page(
+    title: str = "Annual Report on Public Transport",
+    *,
+    title_size: float = 24,
+    body_lines: int = 12,
+) -> str:
+    """A page with a big title near the top and body text below it."""
+    body = text_ops(paragraph(EN, 1500)[:body_lines], size=10, top=600)
+    return f"{text_ops([title], size=title_size, top=740)}\n{body}"
