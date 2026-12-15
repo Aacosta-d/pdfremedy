@@ -39,7 +39,7 @@ class TitlePass:
     """
 
     name: ClassVar[str] = "title"
-    rules: ClassVar[tuple[str, ...]] = ("7.1-8", "7.1-9", "7.1-10")
+    rules: ClassVar[tuple[str, ...]] = ("7.1-8", "7.1-10")
 
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
         stem = ctx.source.stem

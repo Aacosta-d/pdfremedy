@@ -51,7 +51,7 @@ class LangPass:
     """
 
     name: ClassVar[str] = "lang"
-    rules: ClassVar[tuple[str, ...]] = ("7.2-34", "7.2-33", "7.2-2", "7.2-22", "7.2-21")
+    rules: ClassVar[tuple[str, ...]] = ("7.2-34",)
 
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
         requested = ctx.options.lang
