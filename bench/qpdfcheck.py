@@ -15,6 +15,12 @@ RANK = {"ok": 0, "warnings": 1, "error": 2}
 # input and its rewritten output, so they are removed before warnings are compared.
 _WARNING_HEAD = re.compile(r"^WARNING:\s*\S+?(?=\s\(|:\s|$)")
 _LOCATION = re.compile(r"\s*\([^()]*offset \d+\)")
+# Saving renumbers objects, so an object number says nothing about the problem. Only references
+# to an object are removed: ``object 6 0``, ``object 6/0``, ``entry for 6 0`` and
+# ``shared object 8``. Page numbers and the values in hint-table messages keep their digits,
+# and the count of each kind of warning still matters (messages are compared as a multiset).
+_OBJECT_REF = re.compile(r"\b(object|entry for) \d+[ /]\d+\b")
+_SHARED_OBJECT = re.compile(r"\bshared object \d+\b")
 
 
 @dataclass(frozen=True)
@@ -36,6 +42,8 @@ class QpdfCheck:
 def _normalize_warning(line: str, path: str | None) -> str:
     line = line.replace(path, "") if path else _WARNING_HEAD.sub("WARNING:", line)
     line = _LOCATION.sub("", line)
+    line = _OBJECT_REF.sub(r"\1", line)
+    line = _SHARED_OBJECT.sub("shared object", line)
     return " ".join(line.split())
 
 

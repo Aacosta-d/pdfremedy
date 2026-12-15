@@ -60,3 +60,72 @@ def test_repeated_warning_counts_as_multiset() -> None:
     two = parse_check(3, "", "WARNING: a.pdf: x\nWARNING: a.pdf: x")
     assert is_regression(one, two)
     assert not is_regression(two, one)
+
+
+# --- object numbers are not part of a warning's identity (saving renumbers objects) ---------
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        (
+            "WARNING: in.pdf (object 6 0): object has offset 0 - a common error",
+            "WARNING: out.pdf (object 14 0): object has offset 0 - a common error",
+        ),
+        (
+            "WARNING: in.pdf: page 1: shared object 8: in hint table but not computed list",
+            "WARNING: out.pdf: page 1: shared object 3: in hint table but not computed list",
+        ),
+        (
+            "WARNING: in.pdf (offset 5): object 6/0 is bad",
+            "WARNING: out.pdf (offset 90): object 11/0 is bad",
+        ),
+        (
+            "WARNING: in.pdf: no xref table entry for 12 0",
+            "WARNING: out.pdf: no xref table entry for 3 0",
+        ),
+    ],
+)
+def test_object_numbers_do_not_change_a_warning(a: str, b: str) -> None:
+    assert parse_check(3, "", a).messages == parse_check(3, "", b).messages
+    assert not is_regression(parse_check(3, "", a), parse_check(3, "", b))
+
+
+def test_object_numbers_are_stripped_from_the_stored_message() -> None:
+    q = parse_check(3, "", "WARNING: in.pdf (object 6 0): object has offset 0 - x")
+    assert q.messages == ("WARNING: (object): object has offset 0 - x",)
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        # a different page is a different problem
+        (
+            "WARNING: f.pdf: page 1: shared object 8: in hint table",
+            "WARNING: f.pdf: page 2: shared object 8: in hint table",
+        ),
+        # a different kind of problem on the same object
+        ("WARNING: f.pdf (object 6 0): bad length", "WARNING: f.pdf (object 6 0): bad type"),
+        # numbers that are not object numbers keep their value
+        (
+            "WARNING: f.pdf: object count mismatch for page 1: hint table = 3; computed = 4",
+            "WARNING: f.pdf: object count mismatch for page 1: hint table = 5; computed = 6",
+        ),
+        (
+            "WARNING: f.pdf: dictionary has duplicated key /h.abc",
+            "WARNING: f.pdf: dictionary has duplicated key /h.xyz",
+        ),
+    ],
+)
+def test_genuinely_different_warnings_stay_different(a: str, b: str) -> None:
+    assert parse_check(3, "", a).messages != parse_check(3, "", b).messages
+
+
+def test_renumbered_warnings_keep_their_counts() -> None:
+    before = parse_check(3, "", "WARNING: a (object 6 0): x\nWARNING: a (object 8 0): x")
+    same = parse_check(3, "", "WARNING: b (object 2 0): x\nWARNING: b (object 3 0): x")
+    more = parse_check(
+        3, "", "WARNING: b (object 2 0): x\nWARNING: b (object 3 0): x\nWARNING: b (object 4 0): x"
+    )
+    assert not is_regression(before, same)
+    assert is_regression(before, more)
