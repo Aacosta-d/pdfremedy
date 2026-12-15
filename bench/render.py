@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import shutil
 import tempfile
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +15,9 @@ from bench.tools import EXTERNAL_TOOL_AS, run, which
 CHUNK_PAGES = 10
 CHUNK_TIMEOUT = 300.0
 FAILED = "render-failed"
+# Differing pages get before/after/diff PNGs for a person to look at. A pass that changes every
+# page of a long document would otherwise render thousands of images.
+MAX_DIFF_PAGES = 50
 
 
 def read_ppm(path: Path) -> tuple[int, int, bytes]:
@@ -117,6 +120,118 @@ def _save_diff_images(
         base.save(diffs_dir / f"page{page:04d}-diff.png")
 
 
+@dataclass(frozen=True)
+class RenderSide:
+    """What rendering one PDF measured: a hash and a size per page, and the pages that failed.
+
+    A failed page holds the ``FAILED`` marker and no size, so it can never equal a real page.
+    """
+
+    hashes: list[str]
+    sizes: list[list[int] | None]
+    failed_pages: list[int]
+
+    def to_json(self) -> dict[str, Any]:
+        return {"hashes": self.hashes, "sizes": self.sizes, "failed_pages": self.failed_pages}
+
+    @staticmethod
+    def from_json(d: dict[str, Any]) -> RenderSide:
+        return RenderSide(list(d["hashes"]), list(d["sizes"]), list(d["failed_pages"]))
+
+
+def render_side(
+    pdf: Path, count: int, dpi: int, scratch: Path | None = None, chunk: int = CHUNK_PAGES
+) -> RenderSide:
+    """Render pages 1..count of ``pdf`` and keep each page's hash and size, not its pixels."""
+    hashes: list[str] = []
+    sizes: list[list[int] | None] = []
+    failed: list[int] = []
+    tmp_root = Path(tempfile.mkdtemp(prefix="render-", dir=scratch))
+    try:
+        for first in range(1, count + 1, chunk):
+            last = min(first + chunk - 1, count)
+            d = tmp_root / "chunk"
+            d.mkdir()
+            files = _render_chunk(pdf, first, last, dpi, d)
+            for page in range(first, last + 1):
+                t = _read_page(files.get(page))
+                if t is None:
+                    failed.append(page)
+                    hashes.append(FAILED)
+                    sizes.append(None)
+                else:
+                    hashes.append(sha256_hex(f"{t[0]}x{t[1]}:".encode() + t[2]))
+                    sizes.append([t[0], t[1]])
+            shutil.rmtree(d)
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+    return RenderSide(hashes, sizes, failed)
+
+
+def _read_page(path: Path | None) -> tuple[int, int, bytes] | None:
+    if path is None:
+        return None
+    try:
+        return read_ppm(path)
+    except ValueError:
+        return None
+
+
+def compare_sides(a: RenderSide, b: RenderSide) -> tuple[PageComparison, dict[str, Any]]:
+    """Compare two measured sides exactly. A page's hash covers its size, so a size change differs.
+
+    Returns the comparison and counters (``size_mismatch``, ``failed_pages_in``,
+    ``failed_pages_out``). A page that failed to render on either side was not compared.
+    """
+    comp = compare_hashes(a.hashes, b.hashes)
+    ok = sum(
+        1 for i in range(comp.pages_compared) if a.hashes[i] != FAILED and b.hashes[i] != FAILED
+    )
+    size_mismatch = sum(
+        1
+        for sa, sb in zip(a.sizes, b.sizes, strict=False)
+        if sa is not None and sb is not None and sa != sb
+    )
+    return replace(comp, pages_compared=ok), {
+        "size_mismatch": size_mismatch,
+        "failed_pages_in": a.failed_pages,
+        "failed_pages_out": b.failed_pages,
+    }
+
+
+def save_diff_pages(
+    pdf_in: Path,
+    pdf_out: Path,
+    pages_in: int,
+    pages_out: int,
+    pages: list[int],
+    dpi: int,
+    diffs_dir: Path,
+    scratch: Path | None = None,
+) -> None:
+    """Render both sides of the differing pages again and write before/after/diff PNGs.
+
+    Measuring keeps only hashes, so the pixels have to be rendered a second time. Only the
+    first ``MAX_DIFF_PAGES`` pages are written.
+    """
+    tmp_root = Path(tempfile.mkdtemp(prefix="diff-", dir=scratch))
+    try:
+        for page in pages[:MAX_DIFF_PAGES]:
+            imgs: list[tuple[int, int, bytes] | None] = []
+            for side, pdf, count in (("in", pdf_in, pages_in), ("out", pdf_out, pages_out)):
+                if page > count:
+                    imgs.append(None)
+                    continue
+                d = tmp_root / side
+                d.mkdir()
+                imgs.append(_read_page(_render_chunk(pdf, page, page, dpi, d).get(page)))
+                shutil.rmtree(d)
+            if imgs[0] is not None or imgs[1] is not None:
+                _save_diff_images(imgs[0], imgs[1], page, diffs_dir)
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
 def compare_renders(
     pdf_in: Path,
     pdf_out: Path,
@@ -127,71 +242,12 @@ def compare_renders(
     scratch: Path | None = None,
     chunk: int = CHUNK_PAGES,
 ) -> tuple[PageComparison, dict[str, Any]]:
-    """Render every page of both files and compare decoded pixels exactly.
-
-    Returns the comparison and a dict of counters (``size_mismatch``, ``failures_in``,
-    ``failures_out``). A page's hash covers its width, height and pixel bytes, so a size
-    change is also a difference.
-    """
-    n = max(pages_in, pages_out)
-    in_hashes: list[str] = []
-    out_hashes: list[str] = []
-    size_mismatch = 0
-    failed_pages: dict[str, list[int]] = {"in": [], "out": []}
-    tmp_root = Path(tempfile.mkdtemp(prefix="render-", dir=scratch))
-    try:
-        for first in range(1, n + 1, chunk):
-            last = min(first + chunk - 1, n)
-            sides: dict[str, dict[int, Path]] = {}
-            for side, pdf, count in (("in", pdf_in, pages_in), ("out", pdf_out, pages_out)):
-                d = tmp_root / side
-                d.mkdir()
-                if first <= count:
-                    sides[side] = _render_chunk(pdf, first, min(last, count), dpi, d)
-                else:
-                    sides[side] = {}
-            for page in range(first, last + 1):
-                imgs: dict[str, tuple[int, int, bytes] | None] = {}
-                hashes: dict[str, str | None] = {}
-                for side, count in (("in", pages_in), ("out", pages_out)):
-                    if page > count:
-                        imgs[side], hashes[side] = None, None
-                        continue
-                    path = sides[side].get(page)
-                    t: tuple[int, int, bytes] | None = None
-                    if path is not None:
-                        try:
-                            t = read_ppm(path)
-                        except ValueError:
-                            t = None
-                    if t is None:
-                        failed_pages[side].append(page)
-                        imgs[side], hashes[side] = None, FAILED
-                    else:
-                        imgs[side] = t
-                        hashes[side] = sha256_hex(f"{t[0]}x{t[1]}:".encode() + t[2])
-                a, b = imgs["in"], imgs["out"]
-                if a and b and (a[0], a[1]) != (b[0], b[1]):
-                    size_mismatch += 1
-                hi, ho = hashes["in"], hashes["out"]
-                if hi is not None:
-                    in_hashes.append(hi)
-                if ho is not None:
-                    out_hashes.append(ho)
-                if hi != ho and diffs_dir is not None:
-                    _save_diff_images(a, b, page, diffs_dir)
-            shutil.rmtree(tmp_root / "in")
-            shutil.rmtree(tmp_root / "out")
-    finally:
-        shutil.rmtree(tmp_root, ignore_errors=True)
-    comp = compare_hashes(in_hashes, out_hashes)
-    # A page that failed to render on either side was not compared.
-    ok = sum(
-        1 for i in range(comp.pages_compared) if in_hashes[i] != FAILED and out_hashes[i] != FAILED
-    )
-    comp = replace(comp, pages_compared=ok)
-    return comp, {
-        "size_mismatch": size_mismatch,
-        "failed_pages_in": failed_pages["in"],
-        "failed_pages_out": failed_pages["out"],
-    }
+    """Render every page of both files and compare decoded pixels exactly."""
+    a = render_side(pdf_in, pages_in, dpi, scratch, chunk)
+    b = render_side(pdf_out, pages_out, dpi, scratch, chunk)
+    comp, counters = compare_sides(a, b)
+    if comp.differing and diffs_dir is not None:
+        save_diff_pages(
+            pdf_in, pdf_out, pages_in, pages_out, comp.differing, dpi, diffs_dir, scratch
+        )
+    return comp, counters
