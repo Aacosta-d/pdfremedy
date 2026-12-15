@@ -25,7 +25,7 @@ from bench.text import laparams_dict
 from bench.tools import tool_versions
 
 SCHEMA_VERSION = 1
-# Guards against hung tools only. The largest corpus file (~2,300 pages) took more than
+# Guards against hung tools only. The slowest corpus file (2,008 pages) took more than
 # 3600 s with 6 workers running in parallel, so the limit sits well above that.
 DEFAULT_TIMEOUT = 7200.0
 RLIMIT_AS = 2 * 1024**3

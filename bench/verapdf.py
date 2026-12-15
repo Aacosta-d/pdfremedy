@@ -16,7 +16,7 @@ from bench.tools import run, which
 
 FLAVOUR = "ua1"
 DEFAULT_XMX = "2g"
-# A file that fails in its batch is retried alone with a larger heap. One ~2,300-page
+# A file that fails in its batch is retried alone with a larger heap. One 2,008-page
 # corpus catalog runs out of memory at 2g and validates at 4g. Batches keep 2g so three
 # JVMs in parallel fit in RAM.
 RETRY_XMX = "4g"
