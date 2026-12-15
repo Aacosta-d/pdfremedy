@@ -1,12 +1,9 @@
-"""Registry of passes the bench can run. Only the zero-pass control exists for now."""
+"""Registry of passes the bench can run (``pdfremedy.fixes.REGISTRY``)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
-from pdfremedy.core.pipeline import Pass
-
-REGISTRY: dict[str, Callable[[], Pass]] = {}
+from pdfremedy.core.model import Pass
+from pdfremedy.fixes import REGISTRY
 
 
 def parse_passes(spec: str) -> list[str]:

@@ -12,7 +12,12 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Typing :: Typed",
 ]
-dependencies = ["pikepdf>=9", "typer>=0.12"]
+dependencies = [
+    "pdfminer-six>=20240706",
+    "pikepdf>=9",
+    "py3langid>=0.4.0",
+    "typer>=0.12",
+]
 
 [project.scripts]
 pdfremedy = "pdfremedy.cli:app"
@@ -58,9 +63,9 @@ markers = [
 ]
 
 [tool.pyright]
-include = ["src", "tests", "bench"]
+include = ["src", "tests", "bench", "tools"]
 exclude = ["fase0", ".venv"]
 typeCheckingMode = "standard"
-strict = ["src/pdfremedy/core", "bench"]
+strict = ["src/pdfremedy/core", "src/pdfremedy/fixes", "bench"]
 venvPath = "."
 venv = ".venv"

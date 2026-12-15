@@ -1,0 +1,108 @@
+"""Each pass moves its veraPDF rules from fail to pass on a generated PDF."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pikepdf
+import pytest
+from builders import add_link, save, tagged_pdf, title_page
+from pikepdf import Array, Dictionary, Name
+
+from pdfremedy.core.model import Options
+from pdfremedy.core.pipeline import run_pipeline
+from pdfremedy.fixes import REGISTRY
+
+pytestmark = pytest.mark.verapdf
+
+FONT = Path("/usr/share/fonts/TTF/VeraBd.ttf")
+
+
+def failed_rules(path: Path) -> set[str]:
+    r = subprocess.run(
+        ["verapdf", "--flavour", "ua1", "--format", "json", str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=300,
+    )
+    job = json.loads(r.stdout)["report"]["jobs"][0]
+    details = job["validationResult"][0]["details"]["ruleSummaries"]
+    return {f"{d['clause']}-{d['testNumber']}" for d in details if d["status"] == "failed"}
+
+
+def fix(src: Path, names: list[str], out: Path, **opts: object) -> None:
+    passes = [REGISTRY[n]() for n in names]
+    res = run_pipeline(passes, src, out, options=Options(**opts))  # type: ignore[arg-type]
+    assert res.changed
+
+
+def _doc(tmp_path: Path) -> Path:
+    pdf = tagged_pdf([title_page().replace("/F1", "/F1")])
+    page = pdf.pages[0]
+    # wrap the title and body in one marked-content sequence so the page is fully tagged
+    page.Contents = pdf.make_stream(
+        ("/P <</MCID 0>> BDC\n" + title_page() + "\nEMC").encode("latin-1")
+    )
+    add_link(pdf)
+    return save(pdf, tmp_path / "doc.pdf")
+
+
+def test_lang_title_marked_tabs(tmp_path: Path) -> None:
+    src = _doc(tmp_path)
+    before = failed_rules(src)
+    assert {"7.2-34", "7.1-8", "7.1-10", "6.2-1", "7.18.3-1"} <= before
+    out = tmp_path / "out.pdf"
+    fix(src, ["lang", "title", "marked", "tabs-order"], out, lang="en")
+    after = failed_rules(out)
+    assert not ({"7.2-34", "7.1-10", "6.2-1", "7.18.3-1", "7.1-8"} & after), after
+
+
+@pytest.mark.skipif(not FONT.exists(), reason="no TrueType font found")
+def test_cidset(tmp_path: Path) -> None:
+    pdf = tagged_pdf(["/P <</MCID 0>> BDC BT /C0 12 Tf 40 700 Td <0024> Tj ET EMC"])
+    ff = pdf.make_stream(FONT.read_bytes(), Length1=FONT.stat().st_size)
+    desc = pdf.make_indirect(
+        Dictionary(
+            Type=Name.FontDescriptor,
+            FontName=Name("/ABCDEF+Vera"),
+            Flags=4,
+            FontBBox=[-200, -300, 1200, 1000],
+            ItalicAngle=0,
+            Ascent=900,
+            Descent=-200,
+            CapHeight=700,
+            StemV=80,
+            FontFile2=ff,
+            CIDSet=pdf.make_stream(b"\x80"),
+        )
+    )
+    cid = pdf.make_indirect(
+        Dictionary(
+            Type=Name.Font,
+            Subtype=Name.CIDFontType2,
+            BaseFont=Name("/ABCDEF+Vera"),
+            CIDSystemInfo=Dictionary(
+                Registry=pikepdf.String("Adobe"), Ordering=pikepdf.String("Identity"), Supplement=0
+            ),
+            FontDescriptor=desc,
+            CIDToGIDMap=Name.Identity,
+        )
+    )
+    f0 = pdf.make_indirect(
+        Dictionary(
+            Type=Name.Font,
+            Subtype=Name.Type0,
+            BaseFont=Name("/ABCDEF+Vera"),
+            Encoding=Name.Identity_H,
+            DescendantFonts=Array([cid]),
+        )
+    )
+    pdf.pages[0].Resources.Font.C0 = f0
+    src = save(pdf, tmp_path / "c.pdf")
+    assert "7.21.4.2-2" in failed_rules(src)
+    out = tmp_path / "out.pdf"
+    fix(src, ["cidset"], out)
+    assert "7.21.4.2-2" not in failed_rules(out)

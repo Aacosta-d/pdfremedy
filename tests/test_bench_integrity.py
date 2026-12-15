@@ -18,7 +18,7 @@ from bench.results import detect_regressions, finalize_file, unverified_reasons
 from bench.structure import StructureCounts, is_regression, is_unreliable
 from bench.tools import EXTERNAL_TOOL_AS, MEMORY_LIMITS, run
 from bench.worker import process
-from pdfremedy.core.model import Note, PassResult
+from pdfremedy.core.model import Context, Note, PassResult
 
 
 def _clean() -> dict[str, Any]:
@@ -163,7 +163,7 @@ class _Edit:
         self.name = name
         self._fn = fn
 
-    def apply(self, pdf: pikepdf.Pdf, ctx: object = None) -> PassResult:
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
         del ctx
         self._fn(pdf)
         return PassResult(changes=(Note(self.name),))
