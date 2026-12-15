@@ -17,7 +17,8 @@ def summary(result: dict[str, Any]) -> str:
         f"run {result['run_id']}  passes={','.join(result['settings']['passes']) or 'none'}  "
         f"dpi={result['settings']['dpi']}",
         f"files: {d['manifest_total']} in manifest, {d['evaluated']} evaluated, "
-        f"{d['errors']} errors, {d['unavailable']} unavailable, {d['quarantined']} quarantined",
+        f"{d['errors']} errors, {d.get('rejected', 0)} rejected, {d['unavailable']} unavailable, "
+        f"{d['quarantined']} quarantined",
         "categories: " + ", ".join(f"{k}={v}" for k, v in m["categories"].items()),
         f"PDF/UA-1 pass before: {_rate(m['pass_ua1']['before'], ev)}",
         f"PDF/UA-1 pass after:  {_rate(m['pass_ua1']['after'], ev)}",

@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from bench.mapping import group_of_rule
-from bench.results import CATEGORIES, KINDS
+from bench.results import CATEGORIES, KINDS, NOT_EVALUATED
 
 
 def group_counts(rule_sets: Iterable[Iterable[str]]) -> dict[str, int]:
@@ -64,7 +64,7 @@ def aggregate(
     """Aggregate over all files; ``files`` holds every processed file incl. errors."""
     cats: Counter[str] = Counter(f["category"] for f in files.values())
     cats["unavailable"] += len(unavailable)
-    evaluated = {k: f for k, f in files.items() if f["category"] not in ("error", "unavailable")}
+    evaluated = {k: f for k, f in files.items() if f["category"] not in NOT_EVALUATED}
     n = len(evaluated)
 
     regressions: dict[str, int] = {k: 0 for k in KINDS}
@@ -102,6 +102,7 @@ def aggregate(
             "quarantined": len(quarantined),
             "evaluated": n,
             "errors": cats["error"],
+            "rejected": cats["rejected"],
         },
         "categories": {c: cats[c] for c in CATEGORIES},
         "regressions": regressions,

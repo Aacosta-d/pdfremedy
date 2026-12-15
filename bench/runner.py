@@ -20,7 +20,7 @@ from bench import paths, verapdf
 from bench.manifest import Entry, manifest_sha256, read_manifest, read_quarantine, verify_entries
 from bench.metrics import aggregate
 from bench.passes import parse_passes, passes_label
-from bench.results import finalize_file, has_regression
+from bench.results import NOT_EVALUATED, finalize_file, has_regression
 from bench.text import laparams_dict
 from bench.tools import tool_versions
 
@@ -173,7 +173,7 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
     to_validate: dict[str, Path] = {}
     for e in todo:
         r = raw[e.id]
-        if "error" in r:
+        if "error" in r or "rejected" in r:
             continue
         to_validate.setdefault(r["sha256_in"], (cfg.pdf_dir / e.path).resolve())
         to_validate.setdefault(r["sha256_out"], (out_dir_files / f"{e.id}.pdf").resolve())
@@ -187,6 +187,14 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
             files[e.id] = {
                 "category": "error",
                 "error": r["error"],
+                "pages": 0,
+                "times": {"total_s": 0.0, "steps": {}},
+            }
+            continue
+        if "rejected" in r:
+            files[e.id] = {
+                "category": "rejected",
+                "rejected": r["rejected"],
                 "pages": 0,
                 "times": {"total_s": 0.0, "steps": {}},
             }
@@ -257,7 +265,7 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
 def sanity_checks(files: dict[str, dict[str, Any]], names: list[str], n_todo: int) -> list[str]:
     """Return a list of failed sanity checks (empty is good)."""
     problems: list[str] = []
-    evaluated = [f for f in files.values() if f["category"] not in ("error", "unavailable")]
+    evaluated = [f for f in files.values() if f["category"] not in NOT_EVALUATED]
     if n_todo == 0:
         problems.append("no files were run")
     if not names:
@@ -267,7 +275,7 @@ def sanity_checks(files: dict[str, dict[str, Any]], names: list[str], n_todo: in
     short = [
         k
         for k, f in files.items()
-        if f["category"] not in ("error", "unavailable")
+        if f["category"] not in NOT_EVALUATED
         and f["render"]["pages_compared"] != min(f["render"]["pages_in"], f["render"]["pages_out"])
     ]
     if short:

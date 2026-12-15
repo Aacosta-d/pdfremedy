@@ -10,8 +10,10 @@ from bench.structure import StructureCounts
 from bench.structure import is_regression as structure_regression
 from bench.structure import is_unreliable as structure_unreliable
 
+# Categories of files that were not compared: the checks did not run, or the file was refused.
+NOT_EVALUATED = ("error", "unavailable", "rejected")
 KINDS = ["visual", "text", "structure", "qpdf", "rules"]
-CATEGORIES = ["unchanged", "improved", "fixed", "regressed", "error", "unavailable"]
+CATEGORIES = ["unchanged", "improved", "fixed", "regressed", "rejected", "error", "unavailable"]
 
 # Rules that veraPDF cannot evaluate until another rule is fixed. Fixing the masking rule makes
 # the masked one fail for the first time, though the document did not get worse. Each pair needs

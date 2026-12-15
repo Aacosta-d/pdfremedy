@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from bench.manifest import Entry
+from bench.results import NOT_EVALUATED
 from bench.verapdf import VeraResult, parse_report
 
 
@@ -62,7 +63,7 @@ def compare(
     for eid, f in sorted(result["files"].items()):
         if eid not in raw_ua1:
             continue
-        if f["category"] in ("error", "unavailable"):
+        if f["category"] in NOT_EVALUATED:
             mism.append(f"file {eid}: category {f['category']}, cannot compare")
             continue
         mine = f["vera"]["before"]

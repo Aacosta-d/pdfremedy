@@ -2,6 +2,7 @@
 
 The job file holds ``{id, input, output, passes, dpi, diffs_dir, scratch, result,
 rlimit_as}``. The result is written as JSON to the ``result`` path, never to stdout.
+A file the pipeline refuses (``Rejected``) yields ``{id, rejected: <reason>}`` and nothing else.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from bench.render import compare_renders
 from bench.structure import inspect_pdf
 from bench.text import compare_texts, error_pages, pdfminer_page_texts, pdftotext_page_texts
 from bench.tools import MEMORY_LIMITS, poppler_page_count
+from pdfremedy.core.model import Rejected
 from pdfremedy.core.pipeline import run_pipeline
 
 
@@ -56,7 +58,10 @@ def process(job: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"id": job["id"]}
 
     names = list(job["passes"])
-    pipe = timer.run("pipeline", lambda: run_pipeline(passes_mod.build_passes(names), src, dst))
+    try:
+        pipe = timer.run("pipeline", lambda: run_pipeline(passes_mod.build_passes(names), src, dst))
+    except Rejected as exc:
+        return {"id": job["id"], "rejected": str(exc)}
     out["pipeline"] = {
         "changed": pipe.changed,
         "notes": {k: v.notes for k, v in pipe.results.items()},
