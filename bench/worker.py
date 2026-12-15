@@ -21,15 +21,15 @@ from bench.qpdfcheck import qpdf_check
 from bench.render import compare_renders
 from bench.structure import inspect_pdf
 from bench.text import compare_texts, error_pages, pdfminer_page_texts, pdftotext_page_texts
-from bench.tools import poppler_page_count
+from bench.tools import MEMORY_LIMITS, poppler_page_count
 from pdfremedy.core.pipeline import run_pipeline
 
 
 def _set_limits(rlimit_as: int) -> None:
-    try:
-        import resource
-    except ImportError:  # Windows
+    if not MEMORY_LIMITS:
         return
+    import resource
+
     # Soft limit only: children set their own explicit limit (bench.tools.EXTERNAL_TOOL_AS).
     _, hard = resource.getrlimit(resource.RLIMIT_AS)
     resource.setrlimit(resource.RLIMIT_AS, (rlimit_as, hard))

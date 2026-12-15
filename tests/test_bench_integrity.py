@@ -16,7 +16,7 @@ from bench import render
 from bench.fixtures.make import make_tagged_pdf, make_text_pdf
 from bench.results import detect_regressions, finalize_file, unverified_reasons
 from bench.structure import StructureCounts, is_regression, is_unreliable
-from bench.tools import EXTERNAL_TOOL_AS, run
+from bench.tools import EXTERNAL_TOOL_AS, MEMORY_LIMITS, run
 from bench.worker import process
 from pdfremedy.core.pipeline import PassResult
 
@@ -145,6 +145,7 @@ def test_tagged_to_untagged_is_a_structure_regression() -> None:
     assert not is_unreliable(StructureCounts(0, 0, True))
 
 
+@pytest.mark.skipif(not MEMORY_LIMITS, reason="RLIMIT_AS is only applied on Linux")
 def test_external_tool_memory_limit_applies() -> None:
     code = "x = bytearray(600 * 1024 * 1024)"
     ok = run([sys.executable, "-c", code], timeout=60)

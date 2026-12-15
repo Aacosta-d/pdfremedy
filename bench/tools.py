@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import importlib.metadata
-import os
 import platform
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,6 +14,9 @@ from pathlib import Path
 # 2 GiB (bench.runner.RLIMIT_AS); children get their own, larger explicit limit so a cap hit is
 # a visible tool failure (which makes the file an `error`) and not an accident of inheritance.
 EXTERNAL_TOOL_AS = 4 * 1024**3
+# macOS rejects RLIMIT_AS values below what the process already maps, and Windows has no rlimits.
+# On both, only the timeouts protect the bench.
+MEMORY_LIMITS = sys.platform == "linux"
 
 
 def _limit_as(limit: int) -> Callable[[], None]:
@@ -34,9 +37,9 @@ def run(
 ) -> subprocess.CompletedProcess[bytes]:
     """Run an external program: argument list, never a shell, always a timeout.
 
-    ``limit_as`` sets RLIMIT_AS (bytes) in the child on POSIX. Never use it for the JVM.
+    ``limit_as`` sets RLIMIT_AS (bytes) in the child, on Linux only. Never use it for the JVM.
     """
-    preexec = _limit_as(limit_as) if limit_as is not None and os.name == "posix" else None
+    preexec = _limit_as(limit_as) if limit_as is not None and MEMORY_LIMITS else None
     return subprocess.run(
         args,
         capture_output=True,
