@@ -8,11 +8,10 @@ import re
 import subprocess
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
 
 from bench.tools import run, which
+from pdfremedy.verapdf import VeraResult, parse_report
 
 FLAVOUR = "ua1"
 DEFAULT_XMX = "2g"
@@ -23,45 +22,6 @@ RETRY_XMX = "4g"
 BATCH_SIZE = 20
 BATCH_TIMEOUT = 900.0
 SINGLE_TIMEOUT = 600.0
-
-
-@dataclass(frozen=True)
-class VeraResult:
-    """Validation outcome for one file: failed rules as ``<clause>-<test>`` -> failedChecks."""
-
-    compliant: bool
-    rules: dict[str, int]
-
-    @property
-    def failed_checks(self) -> int:
-        return sum(self.rules.values())
-
-    def to_json(self) -> dict[str, Any]:
-        return {"compliant": self.compliant, "rules": self.rules}
-
-    @staticmethod
-    def from_json(d: dict[str, Any]) -> VeraResult:
-        return VeraResult(bool(d["compliant"]), {str(k): int(v) for k, v in d["rules"].items()})
-
-
-def parse_report(text: str) -> dict[str, VeraResult | str]:
-    """Parse veraPDF JSON output. Maps the item name to a result, or to an error string."""
-    jobs = cast("list[dict[str, Any]]", json.loads(text)["report"]["jobs"])
-    out: dict[str, VeraResult | str] = {}
-    for job in jobs:
-        name = str(job["itemDetails"]["name"])
-        results = cast("list[dict[str, Any]]", job.get("validationResult") or [])
-        if not results:
-            task = cast("dict[str, Any]", job.get("taskException") or job.get("taskResult") or {})
-            out[name] = f"no validation result ({task.get('exceptionMessage', 'unknown')})"
-            continue
-        vr = results[0]
-        rules: dict[str, int] = {}
-        for rs in vr.get("details", {}).get("ruleSummaries", []):
-            if rs.get("status") == "failed":
-                rules[f"{rs['clause']}-{rs['testNumber']}"] = int(rs["failedChecks"])
-        out[name] = VeraResult(bool(vr["compliant"]), rules)
-    return out
 
 
 def _env(xmx: str) -> dict[str, str]:
