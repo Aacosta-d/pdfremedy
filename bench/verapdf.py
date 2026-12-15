@@ -16,6 +16,10 @@ from bench.tools import run, which
 
 FLAVOUR = "ua1"
 DEFAULT_XMX = "2g"
+# A file that fails in its batch is retried alone with a larger heap. One ~2,300-page
+# corpus catalog runs out of memory at 2g and validates at 4g. Batches keep 2g so three
+# JVMs in parallel fit in RAM.
+RETRY_XMX = "4g"
 BATCH_SIZE = 20
 BATCH_TIMEOUT = 900.0
 SINGLE_TIMEOUT = 600.0
@@ -48,7 +52,7 @@ def parse_report(text: str) -> dict[str, VeraResult | str]:
         name = str(job["itemDetails"]["name"])
         results = cast("list[dict[str, Any]]", job.get("validationResult") or [])
         if not results:
-            task = job.get("taskResult", {})
+            task = cast("dict[str, Any]", job.get("taskException") or job.get("taskResult") or {})
             out[name] = f"no validation result ({task.get('exceptionMessage', 'unknown')})"
             continue
         vr = results[0]
@@ -145,9 +149,10 @@ def validate_many(
         out: dict[str, VeraResult | str] = {}
         for sha, p in batch:
             res = got[str(p)]
-            if isinstance(res, str) and len(batch) > 1:
-                # One bad file can sink a batch: retry it alone.
-                res = run_batch([p], xmx, SINGLE_TIMEOUT)[str(p)]
+            if isinstance(res, str):
+                # One bad file can sink a batch, and a big one can exhaust the heap:
+                # retry it alone with more memory.
+                res = run_batch([p], RETRY_XMX, SINGLE_TIMEOUT)[str(p)]
             out[sha] = res
         return out
 

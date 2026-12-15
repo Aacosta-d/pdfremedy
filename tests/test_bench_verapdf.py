@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+from bench import verapdf
 from bench.verapdf import Cache, VeraResult, parse_report
 
 # Shape taken from real veraPDF 1.30.4 `--format json --maxfailuresdisplayed 1` output.
@@ -88,3 +91,42 @@ def test_cache_ignores_corrupt_entry(tmp_path: Path) -> None:
     c.dir.mkdir(parents=True)
     (c.dir / "abc.json").write_text("{not json", encoding="utf-8")
     assert c.get("abc") is None
+
+
+def test_parse_report_reads_task_exception() -> None:
+    # Shape veraPDF 1.30.4 emits when the JVM runs out of heap on an item.
+    report = {
+        "report": {
+            "jobs": [
+                {
+                    "itemDetails": {"name": "/x/big.pdf", "size": 10},
+                    "taskException": {
+                        "exceptionMessage": "Exception: OutOfMemory caught when validating item"
+                    },
+                }
+            ]
+        }
+    }
+    err = parse_report(json.dumps(report))["/x/big.pdf"]
+    assert isinstance(err, str)
+    assert "OutOfMemory" in err
+
+
+def test_failed_file_is_retried_alone_with_more_heap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[list[str], str]] = []
+
+    def fake_run_batch(
+        paths: list[Path], xmx: str = verapdf.DEFAULT_XMX, timeout: float = 0.0
+    ) -> dict[str, VeraResult | str]:
+        calls.append(([p.name for p in paths], xmx))
+        if xmx == verapdf.RETRY_XMX:
+            return {str(p): VeraResult(False, {"7.1-3": 1}) for p in paths}
+        return {str(p): "no validation result (OutOfMemory)" for p in paths}
+
+    monkeypatch.setattr(verapdf, "run_batch", fake_run_batch)
+    cache = Cache(tmp_path / "cache", "1.30.4")
+    got = verapdf.validate_many({"aa": tmp_path / "big.pdf"}, cache, jobs=1)
+    assert got["aa"] == VeraResult(False, {"7.1-3": 1})
+    assert calls == [(["big.pdf"], verapdf.DEFAULT_XMX), (["big.pdf"], verapdf.RETRY_XMX)]
