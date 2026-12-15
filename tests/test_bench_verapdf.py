@@ -130,3 +130,21 @@ def test_failed_file_is_retried_alone_with_more_heap(
     got = verapdf.validate_many({"aa": tmp_path / "big.pdf"}, cache, jobs=1)
     assert got["aa"] == VeraResult(False, {"7.1-3": 1})
     assert calls == [(["big.pdf"], verapdf.DEFAULT_XMX), (["big.pdf"], verapdf.RETRY_XMX)]
+
+
+def test_single_file_non_memory_failure_is_not_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def fake_run_batch(
+        paths: list[Path], xmx: str = verapdf.DEFAULT_XMX, timeout: float = 0.0
+    ) -> dict[str, VeraResult | str]:
+        calls.append(xmx)
+        return {str(p): "no validation result (encrypted)" for p in paths}
+
+    monkeypatch.setattr(verapdf, "run_batch", fake_run_batch)
+    cache = Cache(tmp_path / "cache", "1.30.4")
+    got = verapdf.validate_many({"aa": tmp_path / "locked.pdf"}, cache, jobs=1)
+    assert isinstance(got["aa"], str)
+    assert calls == [verapdf.DEFAULT_XMX]

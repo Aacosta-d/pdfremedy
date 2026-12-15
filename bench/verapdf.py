@@ -149,10 +149,12 @@ def validate_many(
         out: dict[str, VeraResult | str] = {}
         for sha, p in batch:
             res = got[str(p)]
-            if isinstance(res, str):
-                # One bad file can sink a batch, and a big one can exhaust the heap:
-                # retry it alone with more memory.
+            if isinstance(res, str) and "OutOfMemory" in res:
+                # A big file can exhaust the batch heap: retry it alone with more memory.
                 res = run_batch([p], RETRY_XMX, SINGLE_TIMEOUT)[str(p)]
+            elif isinstance(res, str) and len(batch) > 1:
+                # One bad file can sink a batch: retry it alone.
+                res = run_batch([p], xmx, SINGLE_TIMEOUT)[str(p)]
             out[sha] = res
         return out
 
