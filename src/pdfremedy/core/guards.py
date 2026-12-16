@@ -47,39 +47,103 @@ def _key(obj: Any, name: str) -> Any:
         return None
 
 
-def _has_signature_field(pdf: pikepdf.Pdf) -> bool:
-    """True if any form field is a signature field (``/FT /Sig``, possibly inherited) that
-    has a ``/V`` dictionary."""
-    acro = _key(pdf.Root, "/AcroForm")
-    if not _is_dict(acro):
+class _TooDeep(Exception):
+    """The form is too big or too deep to search completely."""
+
+
+def _value_is_signature(value: Any) -> bool:
+    """A signature value dictionary: it has /ByteRange or /Type /Sig."""
+    return _is_dict(value) and (
+        _key(value, "/Type") == pikepdf.Name.Sig or _key(value, "/ByteRange") is not None
+    )
+
+
+def _signed(node: Any, inherited_ft: Any, inherited_v: Any) -> bool:
+    ft = _key(node, "/FT")
+    if ft is None:
+        ft = inherited_ft
+    v = _key(node, "/V")
+    if v is None:
+        v = inherited_v
+    if not _is_dict(v):
         return False
-    fields = _key(acro, "/Fields")
-    if not isinstance(fields, pikepdf.Array):
-        return False
+    return ft == pikepdf.Name.Sig or _value_is_signature(v)
+
+
+def _from_parents(node: Any) -> tuple[Any, Any]:
+    """/FT and /V a widget inherits from its /Parent chain (its own values are not read)."""
+    ft: Any = None
+    v: Any = None
+    seen: set[tuple[int, int]] = set()
+    cur = _key(node, "/Parent")
+    for _ in range(MAX_FIELD_DEPTH + 1):
+        if not _is_dict(cur):
+            return ft, v
+        og = cur.objgen
+        if og != (0, 0):
+            if og in seen:
+                return ft, v
+            seen.add(og)
+        if ft is None:
+            ft = _key(cur, "/FT")
+        if v is None:
+            v = _key(cur, "/V")
+        cur = _key(cur, "/Parent")
+    raise _TooDeep
+
+
+def _has_signature(pdf: pikepdf.Pdf) -> bool:
+    """True if a form field or a widget on a page holds a signature value. A field counts as a
+    signature if it has a ``/V`` dictionary and is ``/FT /Sig`` (possibly inherited), or if the
+    value looks like a signature (``/Type /Sig`` or ``/ByteRange``) whatever ``/FT`` says.
+    Raises :class:`_TooDeep` when the search hits a cap, since the signature could be past it."""
     visited: set[tuple[int, int]] = set()
     count = 0
-    # (field, inherited /FT, depth)
-    stack: list[tuple[Any, Any, int]] = [(f, None, 0) for f in fields]
-    while stack:
-        node, inherited_ft, depth = stack.pop()
-        if not _is_dict(node) or depth > MAX_FIELD_DEPTH:
-            continue
+
+    def seen(node: Any) -> bool:
+        nonlocal count
         og = node.objgen
         if og != (0, 0):
             if og in visited:
-                continue
+                return True
             visited.add(og)
         count += 1
         if count > MAX_FIELDS:
-            break
-        ft = _key(node, "/FT")
-        if ft is None:
-            ft = inherited_ft
-        if ft == pikepdf.Name.Sig and _is_dict(_key(node, "/V")):
-            return True
-        kids = _key(node, "/Kids")
-        if isinstance(kids, pikepdf.Array):
-            stack.extend((k, ft, depth + 1) for k in kids)
+            raise _TooDeep
+        return False
+
+    acro = _key(pdf.Root, "/AcroForm")
+    fields = _key(acro, "/Fields") if _is_dict(acro) else None
+    if isinstance(fields, pikepdf.Array):
+        # (field, inherited /FT, inherited /V, depth)
+        stack: list[tuple[Any, Any, Any, int]] = [(f, None, None, 0) for f in fields]
+        while stack:
+            node, ft, v, depth = stack.pop()
+            if not _is_dict(node):
+                continue
+            if depth > MAX_FIELD_DEPTH:
+                raise _TooDeep
+            if seen(node):
+                continue
+            if _signed(node, ft, v):
+                return True
+            ft = _key(node, "/FT") if _key(node, "/FT") is not None else ft
+            v = _key(node, "/V") if _key(node, "/V") is not None else v
+            kids = _key(node, "/Kids")
+            if isinstance(kids, pikepdf.Array):
+                stack.extend((k, ft, v, depth + 1) for k in kids)
+    for page in pdf.pages:
+        annots = _key(page.obj, "/Annots")
+        if not isinstance(annots, pikepdf.Array):
+            continue
+        for annot in annots:
+            if not _is_dict(annot) or _key(annot, "/Subtype") != pikepdf.Name.Widget:
+                continue
+            if seen(annot):
+                continue
+            ft, v = _from_parents(annot)
+            if _signed(annot, ft, v):
+                return True
     return False
 
 
@@ -100,7 +164,11 @@ def check_allowed(path: Path, pdf: pikepdf.Pdf, limits: Limits) -> None:
     check_size(path, limits)
     if pdf.is_encrypted and not pdf.allow.modify_other:
         raise Rejected("the file is encrypted and its permissions forbid modification")
-    if _has_signature_field(pdf):
+    try:
+        signed = _has_signature(pdf)
+    except _TooDeep:
+        raise Rejected("form too deep to check for signatures") from None
+    if signed:
         raise Rejected("the file is digitally signed; rewriting it would invalidate the signature")
     if _has_certification(pdf):
         raise Rejected("the file has a certification or usage-rights signature (/Perms)")

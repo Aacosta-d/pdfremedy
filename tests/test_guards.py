@@ -70,6 +70,88 @@ def test_text_field_with_v_dict_is_not_a_signature(tmp_path: Path) -> None:
     _check(pdf, tmp_path)
 
 
+def _widget(pdf: pikepdf.Pdf, **kw: object) -> pikepdf.Object:
+    d = Dictionary(Type=Name.Annot, Subtype=Name.Widget, Rect=[0, 0, 10, 10])
+    for k, v in kw.items():
+        d[f"/{k}"] = v  # type: ignore[assignment]
+    return pdf.make_indirect(d)
+
+
+def _on_page(pdf: pikepdf.Pdf, annot: object) -> None:
+    pdf.pages[0].obj.Annots = Array([annot])
+
+
+def test_signed_widget_only_in_page_annots_is_rejected(tmp_path: Path) -> None:
+    pdf = _base(tmp_path)
+    _on_page(pdf, _widget(pdf, FT=Name.Sig, V=Dictionary(Type=Name.Sig)))
+    pdf.Root.AcroForm = Dictionary(Fields=Array([]))
+    with pytest.raises(Rejected, match="signed"):
+        _check(pdf, tmp_path)
+
+
+def test_signed_widget_with_acroform_without_fields_is_rejected(tmp_path: Path) -> None:
+    pdf = _base(tmp_path)
+    _on_page(pdf, _widget(pdf, FT=Name.Sig, V=Dictionary(Type=Name.Sig)))
+    pdf.Root.AcroForm = Dictionary(SigFlags=3)
+    with pytest.raises(Rejected, match="signed"):
+        _check(pdf, tmp_path)
+
+
+def test_signed_widget_with_no_acroform_is_rejected(tmp_path: Path) -> None:
+    pdf = _base(tmp_path)
+    _on_page(pdf, _widget(pdf, FT=Name.Sig, V=Dictionary(Type=Name.Sig)))
+    with pytest.raises(Rejected, match="signed"):
+        _check(pdf, tmp_path)
+
+
+def test_widget_inherits_signature_from_parent(tmp_path: Path) -> None:
+    pdf = _base(tmp_path)
+    parent = pdf.make_indirect(Dictionary(FT=Name.Sig, V=Dictionary(Type=Name.Sig)))
+    _on_page(pdf, _widget(pdf, Parent=parent))
+    with pytest.raises(Rejected, match="signed"):
+        _check(pdf, tmp_path)
+
+
+def test_unsigned_widget_on_page_is_allowed(tmp_path: Path) -> None:
+    pdf = _base(tmp_path)
+    _on_page(pdf, _widget(pdf, FT=Name.Sig))
+    _check(pdf, tmp_path)
+
+
+@pytest.mark.parametrize("marker", [{"Type": Name.Sig}, {"ByteRange": Array([0, 1, 2, 3])}])
+def test_field_value_that_is_a_signature_without_ft(tmp_path: Path, marker: dict) -> None:  # type: ignore[type-arg]
+    pdf = _base(tmp_path)
+    f = pdf.make_indirect(Dictionary(T=String("x"), V=Dictionary(**marker)))
+    pdf.Root.AcroForm = Dictionary(Fields=Array([f]))
+    with pytest.raises(Rejected, match="signed"):
+        _check(pdf, tmp_path)
+
+
+def test_form_too_deep_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pdfremedy.core import guards
+
+    monkeypatch.setattr(guards, "MAX_FIELD_DEPTH", 3)
+    pdf = _base(tmp_path)
+    node = Dictionary(T=String("leaf"))
+    for _ in range(6):
+        node = Dictionary(Kids=Array([node]))
+    pdf.Root.AcroForm = Dictionary(Fields=Array([node]))
+    with pytest.raises(Rejected, match="form too deep to check for signatures"):
+        _check(pdf, tmp_path)
+
+
+def test_too_many_fields_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pdfremedy.core import guards
+
+    monkeypatch.setattr(guards, "MAX_FIELDS", 5)
+    pdf = _base(tmp_path)
+    pdf.Root.AcroForm = Dictionary(
+        Fields=Array([pdf.make_indirect(Dictionary(T=String(str(i)))) for i in range(10)])
+    )
+    with pytest.raises(Rejected, match="form too deep to check for signatures"):
+        _check(pdf, tmp_path)
+
+
 @pytest.mark.parametrize("key", ["/DocMDP", "/UR3"])
 def test_perms_is_rejected(tmp_path: Path, key: str) -> None:
     pdf = _base(tmp_path)
