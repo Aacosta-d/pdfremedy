@@ -443,6 +443,7 @@ def uri_of(annot: Any) -> str | None:
 # ---- pieces of one wrapped link
 
 _SCHEME = re.compile(r"^(?:[a-z][a-z0-9+.-]*://|mailto:)", re.IGNORECASE)
+_ANY_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 _ELLIPSIS = re.compile(r"(?:…|\.{3})$")
 
 
@@ -457,22 +458,28 @@ def _skeleton(text: str) -> str:
     return "".join(ch for ch in text.casefold() if ch.isalnum())
 
 
-def _drop_shared_characters(rows: Sequence[Row]) -> list[str]:
+def _drop_shared_characters(rows: Sequence[Row]) -> list[tuple[str, bool]]:
     """Texts of the rows, where a character that sits in the link areas of two neighbouring
-    pieces (so two rows both read it) is kept once."""
-    out: list[str] = []
+    pieces (so two rows both read it) is kept once. The flag says the text continues the
+    previous one with nothing between them."""
+    out: list[tuple[str, bool]] = []
     prev: Row | None = None
     for row in rows:
         text = row.text.strip()
-        if prev is not None and abs(prev.y - row.y) <= 0.5 * max(prev.height, row.height):
-            if row.x0 < prev.x1 - 0.1 * row.height:
-                before = out[-1]
-                for k in range(min(4, len(text), len(before)), 0, -1):
-                    if before.endswith(text[:k]):
-                        text = text[k:]
-                        break
+        glue = False
+        if (
+            prev is not None
+            and abs(prev.y - row.y) <= 0.5 * max(prev.height, row.height)
+            and row.x0 < prev.x1 - 0.1 * row.height
+        ):
+            before = out[-1][0]
+            for k in range(min(4, len(text), len(before)), 0, -1):
+                if before.endswith(text[:k]):
+                    text = text[k:]
+                    glue = True
+                    break
         if text:
-            out.append(text)
+            out.append((text, glue))
             prev = row
     return out
 
@@ -480,12 +487,14 @@ def _drop_shared_characters(rows: Sequence[Row]) -> list[str]:
 _HYPHENS = "-\u2010\u2011"
 
 
-def _join_lines(texts: Sequence[str]) -> str:
+def _join_lines(parts: Sequence[tuple[str, bool]]) -> str:
     """Join with a space. A hyphen written at the end of a line and again at the start of the
     next (``One-`` / ``-Pager``) is one hyphen, with nothing around it."""
-    out = texts[0]
-    for text in texts[1:]:
-        if out[-1] in _HYPHENS and text[:1] == out[-1]:
+    out = parts[0][0]
+    for text, glue in parts[1:]:
+        if glue:
+            out += text
+        elif out[-1] in _HYPHENS and text[:1] == out[-1]:
             out += text[1:]
         else:
             out += " " + text
@@ -500,9 +509,10 @@ def compose(rows: Sequence[Row], uri: str | None) -> str | None:
     punctuation and the scheme), so the address is used as it is. If they are only the start of
     the address, or the text is cut short with an ellipsis, they are joined without a space.
     """
-    texts = _drop_shared_characters(rows)
-    if not texts:
+    parts = _drop_shared_characters(rows)
+    if not parts:
         return None
+    texts = [t for t, _ in parts]
     if len(texts) > 1 and uri is not None and not any(re.search(r"\s", t) for t in texts):
         glued = "".join(texts)
         target = _skeleton(_bare(uri))
@@ -512,12 +522,12 @@ def compose(rows: Sequence[Row], uri: str | None) -> str | None:
             if head and target.startswith(head):
                 return clean_text(uri)
         else:
-            mine = _skeleton(_SCHEME.sub("", glued))
+            mine = _skeleton(_ANY_SCHEME.sub("", glued, count=1))
             if mine and mine == target:
                 return clean_text(uri)
             if mine and mine in target:
                 return clean_text(glued)
-    return _snap_to_uri(clean_text(_join_lines(texts)), uri)
+    return _snap_to_uri(clean_text(_join_lines(parts)), uri)
 
 
 def _snap_to_uri(text: str | None, uri: str | None) -> str | None:
