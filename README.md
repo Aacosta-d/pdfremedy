@@ -33,6 +33,23 @@ this order.
 Right-to-left link text is not used (the URL is), because the extracted text would be in visual
 order. Links with no text and no URL are reported.
 
+## Results so far
+
+Run on 333 PDFs from 41 US public universities (one more was rejected because it is locked
+against changes), with no `--lang` or `--title` given:
+
+| | Before | After |
+|---|---|---|
+| PDFs with undescribed links (7.18.5-2) | 170 | 9 |
+| PDFs with a wrong `CIDSet` (7.21.4.2-2) | 159 | 0 |
+| PDFs with text in an unknown language (7.2-34) | 71 | 19 |
+| PDFs that do not show their title (7.1-10) | 145 | 120 |
+| PDFs that pass every automated PDF/UA-1 check | 2 | 7 |
+
+262 of the 333 files improved. No file changed how it renders or what its text says, and no
+rule got worse. Few files pass everything because untagged decoration, fonts and alt text are
+not covered. The full data is in `bench/results/`.
+
 ## Usage
 
 ```sh
@@ -41,8 +58,8 @@ pdfremedy fix report.pdf -o fixed.pdf    # input is never modified
 pdfremedy fix report.pdf --dry-run       # show the changes only
 ```
 
-Options for `fix`: `--lang TAG`, `--title TEXT` (up to 200 characters, no control characters; also accepted by `check`), `--skip NAME` (repeatable), `--dry-run`, `--force` (overwrite
-an existing output), `--no-verify` (skip veraPDF), `--json`, `--max-pages N`, `--max-mb N`
+Options for `fix`: `--lang TAG`, `--title TEXT` (up to 200 characters; `check` takes both too),
+`--skip NAME` (repeatable), `--dry-run`, `--force` (overwrite an existing output), `--no-verify` (skip veraPDF), `--json`, `--max-pages N`, `--max-mb N`
 (0 means no limit; it must be a finite number). The output can never be the input file, also through a link. A new output file gets the permissions a new file normally gets. With `--force` the file keeps its old permissions.
 
 Files with a signature that has a value are rejected, wherever it sits: in the form fields or in a widget on a page. An empty signature field is fine. If the form is too deep to search, the file is rejected too. Pages with an unusually large amount of content (many nested form draws, or content that inflates to hundreds of megabytes) are not read, and the report says so.
@@ -135,7 +152,7 @@ consistent and stays a valid PDF, and counts veraPDF PDF/UA-1 failures before an
 uv run python -m bench manifest build --from <phase0 manifest.csv>   # already committed
 uv run python -m bench corpus download            # fetch PDFs listed in bench/corpus/manifest.csv
 uv run python -m bench corpus link --from <dir>   # or reuse local copies, sha256-verified
-uv run python -m bench run --passes none --jobs 6 [--dpi 150] [--limit N]
+uv run python -m bench run --passes all --jobs 6 [--dpi 150] [--limit N]   # or --passes none
 uv run python -m bench compare-phase0 bench/results/<run>.json
 uv run python -m bench diff A.json B.json         # markdown diff of two runs
 ```

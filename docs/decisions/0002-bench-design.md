@@ -91,6 +91,6 @@ On text: pdfminer.six orders text by layout analysis (`LAParams`). poppler's `pd
 
 `bench/results/2026-12-15-51d2f2c-none.json`, zero passes, 72 dpi: 334 of 334 files `unchanged`, no errors, 16,069 pages. 2 of 334 pass PDF/UA-1. `compare-phase0` reports no mismatch with the Phase 0 measurements, per file and per rule.
 
-## Known limitation
+## Comparing qpdf warnings after a rewrite
 
-`qpdf --check` warnings are compared with file paths and offsets removed, but many still contain object numbers (`object 6 0`). A pass that makes pikepdf rewrite the file can renumber objects, so an old warning may look new and be reported as a regression. The zero-pass run cannot show this because its output is a byte copy. Check it with the first real pass, before trusting the qpdf column.
+Saving a PDF renumbers its objects, so object numbers are removed from `qpdf --check` warnings before they are compared. The number of warnings of each kind still counts. The first run with real passes rewrote most of the corpus and reported no qpdf regression.

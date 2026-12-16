@@ -79,3 +79,11 @@ pikepdf writes a random `/ID` by default. The output is saved with `deterministi
 - **Rejected files** get their own category, `rejected`, and count in the denominators.
 - **qpdf warnings** are compared without object numbers, since saving renumbers objects. The number of warnings of each kind still counts.
 - **Input measurements are cached** by file hash, tool versions and settings. The input never changes between runs, and measuring it is about half of the 77 minutes. The zero-pass control never uses the cache.
+
+## Results (2026-12-15)
+
+`bench/results/2026-12-16-3941745-*.json`, all six passes, 72 dpi, no `--lang` or `--title`: 257 files improved, 5 now pass every automated check, 71 unchanged, 1 rejected. No regression of any kind and no errors.
+
+- Failed checks went from 3.80 to 2.03 million, but **that total should not be used as a headline**. Rule 7.2-34 counts every piece of text in an unknown language, so it is most of the total. Without it the total goes from 518 to 446 thousand, 14% less. One 328-page catalog holds 1.5 million of the checks that remain. Counts of PDFs per rule describe the effect better.
+- That catalog also holds 3,017 of the 3,041 links still without a description. It is a directory of people's names, the detector is not confident, and it abstains. Running it with `--lang en` is the intended answer, so the threshold stays as it is.
+- Language detection was compared with the language that 259 files already declare: 192 detected, all in agreement, and 67 abstentions. Nearly all of the corpus is in English, so this says little about other languages.
