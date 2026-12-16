@@ -419,7 +419,8 @@ def test_hostile_text_never_reaches_the_terminal(
             return PassResult(changes=(Note(HOSTILE, 1),), pending=(Note(HOSTILE),))
 
     monkeypatch.setattr("pdfremedy.fixes.REGISTRY", {"hostile": Hostile})
-    src = english_pdf(tmp_path, name="a\x1b[2Jb.pdf")
+    # Windows does not allow control characters in file names.
+    src = english_pdf(tmp_path, name="ab.pdf" if sys.platform == "win32" else "a\x1b[2Jb.pdf")
     for args in (["check", src], ["fix", src, "--dry-run"]):
         r = invoke(*args)
         assert "\x1b" not in r.output + r.stderr

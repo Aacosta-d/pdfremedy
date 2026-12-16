@@ -85,6 +85,9 @@ def test_key_ignores_versions_that_do_not_change_the_measurement() -> None:
     assert cache_key(other, 72, LAPARAMS) == cache_key(VERSIONS, 72, LAPARAMS)
 
 
+@pytest.mark.verapdf
+@pytest.mark.needs_pdftoppm
+@pytest.mark.needs_qpdf
 def test_key_works_with_the_real_versions() -> None:
     assert cache_key(tool_versions(), 72, laparams_dict())
 
