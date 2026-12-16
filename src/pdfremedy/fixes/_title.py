@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 import unicodedata
 from collections import Counter
 from collections.abc import Sequence
+from typing import Any
 
 from pdfremedy.fixes._pdfminer import Line
 
@@ -63,7 +65,7 @@ def alt_titles(xmp: bytes) -> dict[str, str]:
     """The ``dc:title`` language alternatives of an XMP packet, keyed by lower-case language
     tag (``x-default`` included). Parsed without entities, DTDs or network. Empty if there is
     no ``rdf:Alt`` title; raises on malformed XML."""
-    from lxml import etree
+    etree: Any = importlib.import_module("lxml.etree")  # untyped; pikepdf depends on it
 
     parser = etree.XMLParser(
         resolve_entities=False,

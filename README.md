@@ -24,11 +24,11 @@ this order.
 | Pass | What it does |
 |---|---|
 | `lang` | Sets the document language from `--lang`, an existing valid value, or detection. Detection abstains unless nearly all the text agrees. |
-| `title` | Keeps a good title, or takes a clearly dominant one from the top of page 1. Keeps `dc:title` and `Info/Title` equal and sets `DisplayDocTitle`. Needs a language. |
+| `title` | Keeps a good title. Otherwise it writes the one you give with `--title`. A title that stands out on page 1 is only suggested in the report, never written. Keeps `dc:title` and `Info/Title` equal, keeps titles in other languages, and sets `DisplayDocTitle`. Needs a language. |
 | `marked` | Sets `/Marked true` only when there is a structure tree and all page text is already in marked content. |
 | `tabs-order` | Sets `/Tabs /S` on pages with annotations, in tagged documents only. |
 | `cidset` | Removes `/CIDSet` from CID font descriptors. Files that claim PDF/A-1 are skipped. |
-| `link-contents` | Adds `/Contents` to links that have none: the text under the link, else its URL. Needs a language. Never replaces a description. |
+| `link-contents` | Adds `/Contents` to links that have none: the text under the link, else its URL. Takes whole words, gives the pieces of a link that wraps one shared description, and drops table-of-contents dots. Needs a language. Never replaces a description. |
 
 Right-to-left link text is not used (the URL is), because the extracted text would be in visual
 order. Links with no text and no URL are reported.
@@ -41,9 +41,11 @@ pdfremedy fix report.pdf -o fixed.pdf    # input is never modified
 pdfremedy fix report.pdf --dry-run       # show the changes only
 ```
 
-Options for `fix`: `--lang TAG`, `--skip NAME` (repeatable), `--dry-run`, `--force` (overwrite
+Options for `fix`: `--lang TAG`, `--title TEXT` (up to 200 characters, no control characters; also accepted by `check`), `--skip NAME` (repeatable), `--dry-run`, `--force` (overwrite
 an existing output), `--no-verify` (skip veraPDF), `--json`, `--max-pages N`, `--max-mb N`
-(0 means no limit). The output can never be the input file, also through a link.
+(0 means no limit; it must be a finite number). The output can never be the input file, also through a link. A new output file gets the permissions a new file normally gets. With `--force` the file keeps its old permissions.
+
+Files with a signature that has a value are rejected, wherever it sits: in the form fields or in a widget on a page. An empty signature field is fine. If the form is too deep to search, the file is rejected too. Pages with an unusually large amount of content (many nested form draws, or content that inflates to hundreds of megabytes) are not read, and the report says so.
 
 Output on a document made with LibreOffice (descriptions are cut here; the tool prints more):
 

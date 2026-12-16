@@ -115,7 +115,8 @@ def test_invalid_title_option_is_refused(tmp_path: Path, bad: str) -> None:
 def _alt_xmp(pdf: pikepdf.Pdf, entries: dict[str, str]) -> None:
     lis = "".join(f'<rdf:li xml:lang="{k}">{v}</rdf:li>' for k, v in entries.items())
     xml = (
-        '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
         '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
         '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">'
         f"<dc:title><rdf:Alt>{lis}</rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"

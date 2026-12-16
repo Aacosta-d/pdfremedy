@@ -65,7 +65,7 @@ def _temp_path(output_path: Path) -> Path:
             os.umask(umask)
             mode = 0o666 & ~umask
         with contextlib.suppress(OSError):
-            os.chmod(name, mode)
+            Path(name).chmod(mode)
     return Path(name)
 
 
