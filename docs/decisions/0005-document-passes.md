@@ -34,12 +34,14 @@ Passes run in a fixed order: `lang`, `title`, `marked`, `tabs-order`, `cidset`, 
 ### `title`
 
 - Keep a good existing title, from `dc:title` or `Info/Title`. Placeholders such as `Microsoft Word - doc1.docx`, `untitled` or a bare file name do not count.
-- Otherwise use the most prominent text at the top of page 1, only if one candidate clearly stands out. Otherwise report it.
+- Otherwise the user can give one with `--title`. If one block of text at the top of page 1 clearly stands out, the report suggests it, but the tool does not write it.
+- The first version did write it. Reading the 74 titles it took from page 1 in the corpus, about a quarter were wrong: "Texas", "AGENDA", "FLORIDA STATE UNIVERSITY", "Ripple Geometric Pattern". veraPDF accepts any of them, because it checks that a title exists and not that it fits. A wrong title also hides the problem from the next person who checks the file.
+- If `dc:title` has entries in several languages, a good one written by a person is never ignored because the default entry is a placeholder.
 - `dc:title` and `Info/Title` are kept equal, other XMP content is preserved, and `DisplayDocTitle` is set. Malformed XMP is left alone and reported.
 
 ### `marked`
 
-Set `/MarkInfo /Marked true` only when the structure tree has content and all text on the pages is already inside marked content. `Marked` tells readers to trust the tags. If part of the text is untagged, setting it can hide that text from a screen reader.
+Set `/MarkInfo /Marked true` only when the structure tree has content and all text on the pages is already inside marked content. `Marked` tells readers to trust the tags. If part of the text is untagged, setting it can hide that text from a screen reader. Being inside marked content is not enough: the structure tree must reference that MCID on that page.
 
 ### `tabs-order`
 
@@ -54,11 +56,18 @@ Remove `/CIDSet` from CID font descriptors. It is optional in PDF 1.7 and deprec
 - Applies to link annotations with no `/Contents`. Existing descriptions are never replaced.
 - Use the text under the link. If there is none, use the URL. If there is neither (an internal link over an image), report it.
 - Text with unmapped glyphs is not used.
+- Words are taken whole. A word belongs to the link if at least half of its letters are inside the link area.
+- A link that wraps is often stored as several annotations with the same target. Adjacent pieces get the same, complete description. Otherwise one link reads as "schedule of deferred" and then "examinations".
+- Leader dots from tables of contents are dropped, and ligatures such as "ﬁ" are written as letters.
 - It runs on untagged documents too. The plan limited all link work to tagged ones, but only the `Link` structure element (Phase 3) needs a structure tree. The description does not.
 
 ### Files that are rejected
 
-Exit code 3, nothing written: signed files, files that need a password, encrypted files whose permissions forbid changes, and files over the size or page limits. A signature counts only if a signature field has a value. In the corpus, 16 files set `SigFlags` and none is signed, so the flag alone is not enough.
+Exit code 3, nothing written: signed files, files that need a password, encrypted files whose permissions forbid changes, and files over the size or page limits. A signature counts only if it has a value. In the corpus, 16 files set `SigFlags` and none is signed, so the flag alone is not enough. Signature values are looked for in the form fields and in the page annotations. If the form is too deep to search completely, the file is rejected, since a signature could be hidden there.
+
+### Hostile files
+
+Work is bounded by counting, not by a clock: decoded stream size, operators, and how many times nested forms are drawn. A timeout would make the result depend on how fast the computer is. Over a limit, the passes that read page text change nothing and report it.
 
 ### Deterministic output
 
