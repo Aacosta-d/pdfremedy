@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pikepdf
-from pdfminer.layout import LAParams, LTAnno, LTChar, LTTextLine
+from pdfminer.layout import LAParams, LTChar, LTTextLine
 from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 
@@ -133,12 +133,73 @@ def to_layout_space(rect: Rect, mediabox: Sequence[float], rotate: int) -> Rect:
     return (min(xs), min(ys), max(xs), max(ys))
 
 
+_LEADER = re.compile(r"(?:[._·…][ \t]*){4,}")
+_LIGATURES = {
+    "ﬀ": "ff",
+    "ﬁ": "fi",
+    "ﬂ": "fl",
+    "ﬃ": "ffi",
+    "ﬄ": "ffl",
+    "ﬅ": "st",
+    "ﬆ": "st",
+}
+_URLISH = re.compile(r"(?:(?:https?|ftp)://\S+|www\.\S+|mailto:\S+|[^\s@]+@[^\s@]+\.[^\s@]+)")
+_BRACKETS = (("(", ")"), ("[", "]"), ("{", "}"))
+_QUOTE_PAIRS = (
+    ("\u201c", "\u201d"),
+    ("\u2018", "\u2019"),
+    ("\u00ab", "\u00bb"),
+    ("\u2039", "\u203a"),
+)
+
+
+def _strip_ends(text: str) -> str:
+    """Remove punctuation that is left over at the ends of a cut-out piece of text: commas,
+    semicolons and colons, and brackets or quotes that have no partner."""
+    while True:
+        before = text
+        text = text.strip().strip(",;:").strip()
+        if not text:
+            return text
+        for opener, closer in _BRACKETS:
+            if text.endswith(closer) and text.count(closer) > text.count(opener):
+                text = text[:-1]
+            elif text.startswith(opener) and text.count(opener) > text.count(closer):
+                text = text[1:]
+        for opener, closer in _QUOTE_PAIRS:
+            if text.startswith(closer) or text.endswith(opener):
+                text = text[1:] if text.startswith(closer) else text[:-1]
+            elif text.startswith(opener) and text.count(opener) > text.count(closer):
+                text = text[1:]
+            elif text.endswith(closer) and text.count(closer) > text.count(opener):
+                text = text[:-1]
+        if text.count('"') % 2 == 1:
+            if text.startswith('"'):
+                text = text[1:]
+            elif text.endswith('"'):
+                text = text[:-1]
+        if text == before:
+            return text
+
+
+def tidy(text: str) -> str:
+    """Latin ligatures as letters, leader runs (``.....``) as one space, stray punctuation off
+    the ends. A final ``.`` is dropped only from a web address or an e-mail address."""
+    text = "".join(_LIGATURES.get(ch, ch) for ch in text)
+    text = _LEADER.sub(" ", text)
+    text = _strip_ends(_SPACES.sub(" ", text))
+    if text.endswith(".") and not text.endswith("..") and _URLISH.fullmatch(text):
+        text = text[:-1]
+    return text
+
+
 def clean_text(raw: str) -> str | None:
     """Tidy text taken from the page and return it, or None if it is not fit to describe a link.
 
     Rejected: ``(cid:`` markers (unmapped glyphs), control, private-use, unassigned or
     surrogate characters, U+FFFD, bidi overrides, any strong right-to-left character (pdfminer
-    gives visual order, so the text would be reversed), no letter or digit, over ``MAX_TEXT``.
+    gives visual order, so the text would be reversed), no letter or digit (also after
+    :func:`tidy`), over ``MAX_TEXT``.
     """
     if "(cid:" in raw:
         return None
@@ -150,6 +211,7 @@ def clean_text(raw: str) -> str | None:
             return None
         if unicodedata.category(ch) in _BAD_CATEGORIES or unicodedata.bidirectional(ch) in _RTL:
             return None
+    text = tidy(text)
     if not any(ch.isalnum() for ch in text):
         return None
     return text
@@ -172,56 +234,128 @@ def clean_uri(raw: str) -> str | None:
     return text
 
 
+_UNSPACED = ("CJK", "HIRAGANA", "KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR")
+
+
+def _is_unspaced_script(ch: str) -> bool:
+    """True for scripts written without spaces between words: each character stands alone."""
+    try:
+        return unicodedata.name(ch[0]).startswith(_UNSPACED)
+    except (ValueError, IndexError):
+        return False
+
+
+def _is_word_text(text: str) -> bool:
+    return bool(text) and all(
+        (c.isalnum() or unicodedata.category(c).startswith("M")) and not _is_unspaced_script(c)
+        for c in text
+    )
+
+
 @dataclass(frozen=True)
-class _Piece:
-    y: float
-    height: float
-    x: float
+class Row:
+    """Text of one visual line inside a link, with where it is (layout space)."""
+
     text: str
+    y: float  # vertical centre
+    height: float
+    x0: float
+    x1: float
 
 
-def _inside(ch: LTChar, regions: Sequence[Rect]) -> bool:
+def _centre_inside(ch: LTChar, regions: Sequence[Rect]) -> bool:
     cx = (ch.x0 + ch.x1) / 2
     cy = (ch.y0 + ch.y1) / 2
     return any(r[0] <= cx <= r[2] and r[1] <= cy <= r[3] for r in regions)
 
 
-def _line_piece(line: LTTextLine, regions: Sequence[Rect]) -> _Piece | None:
-    out: list[str] = []
-    ys: list[float] = []
-    heights: list[float] = []
-    xs: list[float] = []
-    gap = False  # a space or skipped character since the last included character
+def _units(line: LTTextLine) -> Iterator[list[LTChar] | None]:
+    """The line as words and single characters. A word is a maximal run of letters and digits
+    (combining marks, and apostrophes between letters, belong to it). ``None`` marks a space
+    the layout put between characters."""
+    elems: list[LTChar | None] = []
     for node in line:
-        if isinstance(node, LTAnno):
-            gap = gap or node.get_text() == " "
-        else:  # LTChar (LTAnno is the only other kind a text line holds)
-            if _inside(node, regions):
-                if gap and out and not out[-1].isspace():
-                    out.append(" ")
-                gap = False
-                out.append(node.get_text())
-                ys.append((node.y0 + node.y1) / 2)
-                heights.append(float(node.y1 - node.y0))
-                xs.append(float(node.x0))
-            else:
-                gap = True
-    if not out:
+        if isinstance(node, LTChar):
+            elems.append(node)
+        elif node.get_text() == " ":
+            elems.append(None)
+    word = [e is not None and _is_word_text(e.get_text()) for e in elems]
+    for i, e in enumerate(elems):
+        if (
+            e is not None
+            and e.get_text() in ("'", "\u2019")
+            and 0 < i < len(elems) - 1
+            and word[i - 1]
+            and word[i + 1]
+        ):
+            word[i] = True
+    run: list[LTChar] = []
+    for e, w in zip(elems, word, strict=True):
+        if e is not None and w:
+            run.append(e)
+            continue
+        if run:
+            yield run
+            run = []
+        yield None if e is None else [e]
+    if run:
+        yield run
+
+
+def _line_row(line: LTTextLine, regions: Sequence[Rect]) -> Row | None:
+    out: list[str] = []
+    chars: list[LTChar] = []
+    gap = False  # a space or skipped unit since the last included character
+    for unit in _units(line):
+        if unit is None:
+            gap = True
+            continue
+        inside = sum(_centre_inside(ch, regions) for ch in unit)
+        is_word = len(unit) > 1 or _is_word_text(unit[0].get_text())
+        keep = 2 * inside >= len(unit) if is_word else inside > 0
+        if not keep:
+            gap = True
+            continue
+        if gap and out and not out[-1].isspace():
+            out.append(" ")
+        gap = False
+        out.extend(ch.get_text() for ch in unit)
+        chars.extend(unit)
+    if not chars:
         return None
-    return _Piece(sum(ys) / len(ys), max(heights), min(xs), "".join(out))
+    ys = [(c.y0 + c.y1) / 2 for c in chars]
+    return Row(
+        "".join(out),
+        sum(ys) / len(ys),
+        max(float(c.y1 - c.y0) for c in chars),
+        float(min(c.x0 for c in chars)),
+        float(max(c.x1 for c in chars)),
+    )
 
 
-def _join(pieces: list[_Piece]) -> str:
-    """Join pieces top to bottom, left to right. Pieces whose vertical centres are within half a
-    line height belong to the same visual line."""
-    pieces.sort(key=lambda p: -p.y)
-    rows: list[list[_Piece]] = []
-    for p in pieces:
-        if rows and abs(rows[-1][0].y - p.y) <= 0.5 * max(rows[-1][0].height, p.height):
-            rows[-1].append(p)
+def _rows(rows: list[Row]) -> list[Row]:
+    """Top to bottom, left to right. Pieces whose vertical centres are within half a line
+    height are one visual line."""
+    rows = sorted(rows, key=lambda p: -p.y)
+    lines: list[list[Row]] = []
+    for p in rows:
+        if lines and abs(lines[-1][0].y - p.y) <= 0.5 * max(lines[-1][0].height, p.height):
+            lines[-1].append(p)
         else:
-            rows.append([p])
-    return " ".join(p.text for row in rows for p in sorted(row, key=lambda q: q.x))
+            lines.append([p])
+    out: list[Row] = []
+    for line in lines:
+        line.sort(key=lambda q: q.x0)
+        out.append(
+            Row(
+                " ".join(p.text for p in line),
+                sum(p.y for p in line) / len(line),
+                max(p.height for p in line),
+                min(p.x0 for p in line),
+                max(p.x1 for p in line),
+            )
+        )
+    return out
 
 
 def _text_lines(layout: Any) -> Iterator[LTTextLine]:
@@ -238,9 +372,8 @@ def _text_lines(layout: Any) -> Iterator[LTTextLine]:
             stack.extend(reversed(list(node)))
 
 
-def text_in_regions(lines: Iterable[LTTextLine], regions: Sequence[Rect]) -> str:
-    pieces = [p for line in lines if (p := _line_piece(line, regions)) is not None]
-    return _join(pieces)
+def rows_in_regions(lines: Iterable[LTTextLine], regions: Sequence[Rect]) -> list[Row]:
+    return _rows([r for line in lines if (r := _line_row(line, regions)) is not None])
 
 
 @dataclass(frozen=True)
@@ -252,17 +385,17 @@ class Request:
     regions: list[list[Rect]]
 
 
-def extract(path: Path, requests: Sequence[Request]) -> dict[tuple[int, int], str | None]:
+def extract(path: Path, requests: Sequence[Request]) -> dict[tuple[int, int], list[Row]]:
     """Text for each requested link, keyed by ``(page_index, i)``.
 
     A missing key means the page could not be read (pdfminer failed or the page did not match).
-    A None value means the link has no usable text. Only the requested pages are interpreted,
-    in one pass over the file.
+    An empty list means no text is under the link. Only the requested pages are interpreted, in
+    one pass over the file.
     """
     from pdfminer.converter import PDFPageAggregator
 
     wanted = {r.page_index: r for r in requests}
-    out: dict[tuple[int, int], str | None] = {}
+    out: dict[tuple[int, int], list[Row]] = {}
     if not wanted:
         return out
     rsrc = PDFResourceManager()
@@ -285,7 +418,7 @@ def extract(path: Path, requests: Sequence[Request]) -> dict[tuple[int, int], st
                     mediabox = page.mediabox
                     for i, regions in enumerate(req.regions):
                         moved = [to_layout_space(r, mediabox, rotate) for r in regions]
-                        out[(index, i)] = clean_text(text_in_regions(lines, moved))
+                        out[(index, i)] = rows_in_regions(lines, moved)
                 except Exception:  # noqa: S112  (a page pdfminer cannot read: no text for it)
                     continue
         except Exception:  # noqa: S110  (a file pdfminer cannot read: keep what we have)
@@ -305,3 +438,84 @@ def uri_of(annot: Any) -> str | None:
         return clean_uri(str(value))
     except Exception:
         return None
+
+
+# ---- pieces of one wrapped link
+
+_SCHEME = re.compile(r"^(?:[a-z][a-z0-9+.-]*://|mailto:)", re.IGNORECASE)
+_ELLIPSIS = re.compile(r"(?:…|\.{3})$")
+
+
+def _bare(url: str) -> str:
+    """A web address without its scheme and trailing slash, in lower case, for comparing."""
+    return _SCHEME.sub("", url.strip()).rstrip("/").lower()
+
+
+def compose(rows: Sequence[Row], uri: str | None) -> str | None:
+    """One description from the lines of a link, or of the pieces of a wrapped link.
+
+    Lines are joined with a space, except when they are one web or e-mail address that wrapped:
+    then the pieces are joined as they are. That is the case when they have no spaces and,
+    put together, they are the link's address, or the start of it when the text is cut short
+    with an ellipsis (the address is used then).
+    """
+    texts = [r.text.strip() for r in rows if r.text.strip()]
+    if not texts:
+        return None
+    if len(texts) > 1 and uri is not None and not any(re.search(r"\s", t) for t in texts):
+        glued = "".join(texts)
+        target = _bare(uri)
+        cut = _ELLIPSIS.search(glued)
+        if cut is not None:
+            head = _bare(glued[: cut.start()])
+            if head and target.startswith(head):
+                return clean_text(uri)
+        elif _bare(glued) in target:
+            return clean_text(glued)
+    return clean_text(" ".join(texts))
+
+
+def _dest_key(dest: Any) -> Any:
+    """A comparable form of a destination (name, string or explicit array)."""
+    if isinstance(dest, pikepdf.Name | pikepdf.String):
+        try:
+            return ("n", str(dest))
+        except Exception:
+            return None
+    if isinstance(dest, pikepdf.Array):
+        parts: list[Any] = []
+        for item in dest:
+            if isinstance(item, pikepdf.Dictionary | pikepdf.Stream):
+                parts.append(("o", item.objgen))
+            else:
+                parts.append(("v", str(item)))
+        return ("a", tuple(parts))
+    return None
+
+
+def target_key(annot: Any) -> Any:
+    """What a link points at, for telling whether two links go to the same place: the action's
+    type with its ``/URI`` or ``/D``, or ``/Dest``. None when there is nothing to compare."""
+    action = get(annot, "/A")
+    if action is not None:
+        kind = get(action, "/S")
+        if kind == pikepdf.Name.URI:
+            value = get(action, "/URI")
+            try:
+                return ("uri", str(value)) if isinstance(value, pikepdf.String) else None
+            except Exception:
+                return None
+        dest = _dest_key(get(action, "/D"))
+        return None if dest is None or not isinstance(kind, pikepdf.Name) else (str(kind), dest)
+    dest = _dest_key(get(annot, "/Dest"))
+    return None if dest is None else ("dest", dest)
+
+
+def continues(prev: Row, nxt: Row) -> bool:
+    """True if ``nxt`` looks like the next piece of a link that wrapped after ``prev``: on the
+    same line within half a line height, or on the line below starting further left."""
+    h = max(prev.height, nxt.height)
+    if abs(prev.y - nxt.y) <= 0.5 * h:
+        return -h <= nxt.x0 - prev.x1 <= 0.5 * h
+    below = prev.y - nxt.y
+    return 0.5 * h < below <= 2 * h and nxt.x0 < prev.x1
