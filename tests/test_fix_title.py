@@ -20,7 +20,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pikepdf import Dictionary, Name
 
-from pdfremedy.core.model import Context
+from pdfremedy.core.model import Context, Options
 from pdfremedy.core.pipeline import PipelineResult, run_pipeline
 from pdfremedy.fixes import _title
 from pdfremedy.fixes.title import TitlePass
@@ -36,8 +36,15 @@ def _doc(content: str | None = None, lang: str | None = "en") -> pikepdf.Pdf:
     return pdf
 
 
-def _run(pdf: pikepdf.Pdf, tmp_path: Path, name: str = "doc.pdf") -> PipelineResult:
-    return run_pipeline([TitlePass()], save(pdf, tmp_path / name), tmp_path / "out.pdf")
+def _run(
+    pdf: pikepdf.Pdf, tmp_path: Path, name: str = "doc.pdf", title: str | None = None
+) -> PipelineResult:
+    return run_pipeline(
+        [TitlePass()],
+        save(pdf, tmp_path / name),
+        tmp_path / "out.pdf",
+        options=Options(title=title),
+    )
 
 
 def _state(path: Path) -> dict[str, Any]:
@@ -54,8 +61,17 @@ def _state(path: Path) -> dict[str, Any]:
         return out
 
 
-def test_uses_the_prominent_text_on_page_one(tmp_path: Path) -> None:
+def test_page_one_is_only_suggested_never_written(tmp_path: Path) -> None:
     res = _run(_doc(), tmp_path)
+    assert not res.changed
+    note = res.results["title"].pending[0].message
+    assert note == (
+        f"No usable title. Page 1 suggests '{TITLE}'; to use it, run again with --title '{TITLE}'."
+    )
+
+
+def test_title_option_writes_xmp_info_and_display_flag(tmp_path: Path) -> None:
+    res = _run(_doc(), tmp_path, title=TITLE)
     assert res.changed
     st_ = _state(tmp_path / "out.pdf")
     assert st_["dc"] == TITLE
@@ -63,15 +79,116 @@ def test_uses_the_prominent_text_on_page_one(tmp_path: Path) -> None:
     assert st_["ddt"] is True
 
 
+def test_title_option_overrides_a_good_title(tmp_path: Path) -> None:
+    pdf = _doc()
+    set_info(pdf, "An older good title")
+    set_xmp(pdf, dc__title="An older good title")
+    _run(pdf, tmp_path, title="The one I want")
+    st_ = _state(tmp_path / "out.pdf")
+    assert st_["dc"] == st_["info"] == "The one I want"
+
+
+def test_title_option_is_normalized_and_idempotent(tmp_path: Path) -> None:
+    _run(_doc(), tmp_path, title="  Spaced   title ")
+    assert _state(tmp_path / "out.pdf")["dc"] == "Spaced title"
+    again = run_pipeline(
+        [TitlePass()],
+        tmp_path / "out.pdf",
+        tmp_path / "again.pdf",
+        options=Options(title="Spaced title"),
+    )
+    assert not again.changed
+
+
+def test_title_option_needs_a_language(tmp_path: Path) -> None:
+    res = _run(_doc(lang=None), tmp_path, title=TITLE)
+    assert not res.changed
+    assert "--lang" in res.results["title"].pending[0].message
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "x" * 201, "a\x07b", "a\nb"])
+def test_invalid_title_option_is_refused(tmp_path: Path, bad: str) -> None:
+    with pytest.raises(ValueError, match="--title"):
+        _run(_doc(), tmp_path, title=bad)
+
+
+def _alt_xmp(pdf: pikepdf.Pdf, entries: dict[str, str]) -> None:
+    lis = "".join(f'<rdf:li xml:lang="{k}">{v}</rdf:li>' for k, v in entries.items())
+    xml = (
+        '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        f"<dc:title><rdf:Alt>{lis}</rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"
+        '<?xpacket end="w"?>'
+    )
+    pdf.Root.Metadata = pdf.make_stream(xml.encode(), Type=Name.Metadata, Subtype=Name.XML)
+
+
+def _alts_of(path: Path) -> dict[str, str]:
+    with pikepdf.open(path) as pdf:
+        return _title.alt_titles(pdf.Root.Metadata.read_bytes())
+
+
+def test_language_entry_replaces_a_placeholder_default_and_others_are_kept(
+    tmp_path: Path,
+) -> None:
+    pdf = _doc(lang="es-MX")
+    _alt_xmp(pdf, {"x-default": "untitled", "es": "Informe anual", "fr": "Rapport annuel"})
+    res = _run(pdf, tmp_path)
+    assert res.changed
+    assert _alts_of(tmp_path / "out.pdf") == {
+        "x-default": "Informe anual",
+        "es": "Informe anual",
+        "fr": "Rapport annuel",
+    }
+    assert _state(tmp_path / "out.pdf")["info"] == "Informe anual"
+
+
+def test_missing_default_uses_the_entry_for_the_language(tmp_path: Path) -> None:
+    pdf = _doc(lang="es")
+    _alt_xmp(pdf, {"es": "Informe anual", "de": "Jahresbericht"})
+    _run(pdf, tmp_path)
+    alts = _alts_of(tmp_path / "out.pdf")
+    assert alts["x-default"] == "Informe anual"
+    assert alts["de"] == "Jahresbericht"
+
+
+def test_good_entries_only_in_other_languages_are_left_alone_and_reported(
+    tmp_path: Path,
+) -> None:
+    pdf = _doc(lang="en")
+    _alt_xmp(pdf, {"x-default": "untitled", "fr": "Rapport annuel"})
+    res = _run(pdf, tmp_path)
+    assert not res.changed
+    assert "other languages" in res.results["title"].pending[0].message
+
+
+def test_title_option_keeps_other_alt_entries(tmp_path: Path) -> None:
+    pdf = _doc(lang="en")
+    _alt_xmp(pdf, {"x-default": "untitled", "fr": "Rapport annuel"})
+    _run(pdf, tmp_path, title="Annual report")
+    assert _alts_of(tmp_path / "out.pdf") == {"x-default": "Annual report", "fr": "Rapport annuel"}
+
+
+def test_entities_in_xmp_are_not_expanded() -> None:
+    xml = (
+        b'<?xml version="1.0"?><!DOCTYPE r [<!ENTITY e SYSTEM "file:///etc/passwd">]>'
+        b'<r xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" '
+        b'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title><rdf:Alt>'
+        b"<rdf:li>&e;</rdf:li></rdf:Alt></dc:title></r>"
+    )
+    assert "root:" not in "".join(_title.alt_titles(xml).values())
+
+
 def test_does_not_stamp_producer_or_dates(tmp_path: Path) -> None:
-    _run(_doc(), tmp_path)
+    _run(_doc(), tmp_path, title=TITLE)
     st_ = _state(tmp_path / "out.pdf")
     assert st_["info_keys"] == ["/Title"]
     assert not any("Producer" in k or "MetadataDate" in k or "ModifyDate" in k for k in st_["xmp"])
 
 
 def test_second_run_changes_nothing(tmp_path: Path) -> None:
-    _run(_doc(), tmp_path)
+    _run(_doc(), tmp_path, title=TITLE)
     again = run_pipeline([TitlePass()], tmp_path / "out.pdf", tmp_path / "again.pdf")
     assert not again.changed
 
@@ -82,8 +199,8 @@ def test_merges_consecutive_lines_of_the_same_size(tmp_path: Path) -> None:
         + "\n"
         + text_ops(paragraph(EN, 1500)[:10], size=10, top=600)
     )
-    _run(_doc(content), tmp_path)
-    assert _state(tmp_path / "out.pdf")["dc"] == "Public Transport in the Northern Region"
+    res = _run(_doc(content), tmp_path)
+    assert "Public Transport in the Northern Region" in res.results["title"].pending[0].message
 
 
 @pytest.mark.parametrize(
@@ -110,14 +227,14 @@ def test_placeholder_titles_are_replaced(tmp_path: Path, placeholder: str) -> No
     pdf = _doc()
     set_info(pdf, placeholder)
     set_xmp(pdf, dc__title=placeholder)
-    assert _run(pdf, tmp_path).changed
+    assert _run(pdf, tmp_path, title=TITLE).changed
     assert _state(tmp_path / "out.pdf")["dc"] == TITLE
 
 
 def test_file_name_as_title_is_a_placeholder(tmp_path: Path) -> None:
     pdf = _doc()
     set_info(pdf, "my_report-2021")
-    assert _run(pdf, tmp_path, name="my_report-2021.pdf").changed
+    assert _run(pdf, tmp_path, name="my_report-2021.pdf", title=TITLE).changed
     assert _state(tmp_path / "out.pdf")["dc"] == TITLE
 
 
@@ -163,7 +280,7 @@ def test_bom_mojibake_and_non_letters_are_not_good(bad: str) -> None:
 def test_other_xmp_content_is_preserved(tmp_path: Path) -> None:
     pdf = _doc()
     set_xmp(pdf, xmp__CreatorTool="Writer", dc__creator=["Ana"], dc__description="About")
-    _run(pdf, tmp_path)
+    _run(pdf, tmp_path, title=TITLE)
     xmp = _state(tmp_path / "out.pdf")["xmp"]
     assert xmp["{http://ns.adobe.com/xap/1.0/}CreatorTool"] == "Writer"
     assert xmp["{http://purl.org/dc/elements/1.1/}creator"] == ["Ana"]
@@ -174,7 +291,7 @@ def test_other_xmp_content_is_preserved(tmp_path: Path) -> None:
 def test_other_viewer_preferences_are_preserved(tmp_path: Path) -> None:
     pdf = _doc()
     pdf.Root.ViewerPreferences = Dictionary(HideToolbar=True, DisplayDocTitle=False)
-    _run(pdf, tmp_path)
+    _run(pdf, tmp_path, title=TITLE)
     with pikepdf.open(tmp_path / "out.pdf") as out:
         assert out.Root.ViewerPreferences.HideToolbar is True
         assert out.Root.ViewerPreferences.DisplayDocTitle is True
@@ -238,7 +355,7 @@ def test_info_of_the_wrong_type_is_left_alone(tmp_path: Path) -> None:
 def test_empty_metadata_stream_counts_as_absent(tmp_path: Path) -> None:
     pdf = _doc()
     pdf.Root.Metadata = pdf.make_stream(b"", Type=Name.Metadata, Subtype=Name.XML)
-    assert _run(pdf, tmp_path).changed
+    assert _run(pdf, tmp_path, title=TITLE).changed
     assert _state(tmp_path / "out.pdf")["dc"] == TITLE
 
 

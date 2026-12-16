@@ -25,13 +25,33 @@ def _text(value: Any) -> str | None:
     return None
 
 
+def _alts(metadata: Any, fallback: str | None) -> dict[str, str]:
+    """``dc:title`` alternatives by language. Without an ``rdf:Alt``, the value pikepdf read
+    counts as the default one."""
+    found: dict[str, str] = {}
+    if isinstance(metadata, pikepdf.Stream):
+        try:
+            found = _title.alt_titles(metadata.read_bytes())
+        except Exception:
+            found = {}
+    if not found and fallback is not None:
+        found = {"x-default": fallback}
+    return found
+
+
 class TitlePass:
     """Give the document a title that a person can recognise.
 
     PDF/UA-1 7.1 wants a title in XMP (``dc:title``) and ``DisplayDocTitle`` true. A good
     existing title is kept, from ``dc:title`` or Info /Title; placeholders such as
-    "Microsoft Word - doc1.docx" or the file name do not count. Otherwise the most prominent
-    text at the top of page 1 is used, only if one block clearly stands out.
+    "Microsoft Word - doc1.docx" or the file name do not count. ``--title`` overrides
+    everything. Text found on page 1 is only a suggestion in the report: it is never written,
+    since about a quarter of such guesses were wrong in the corpus.
+
+    ``dc:title`` has one entry per language. If the default entry is a placeholder or missing
+    and an entry for the document's language is good, that one becomes the default; other
+    entries are never changed. If only entries in other languages are good, nothing is
+    written and the report says so.
 
     ``dc:title`` and Info /Title are kept equal and other XMP content is preserved. Writing
     them needs a valid /Lang, since a title in an unknown language trades one failure for
@@ -45,6 +65,7 @@ class TitlePass:
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
         stem = ctx.source.stem
         pending: list[Note] = []
+        explicit = None if ctx.options.title is None else _title.validate_title(ctx.options.title)
 
         # ---- read everything first; touch nothing until the picture is clear
         metadata = get(pdf.Root, "/Metadata")
@@ -67,21 +88,45 @@ class TitlePass:
         except Exception as e:
             return _stop(f"The XMP metadata could not be read ({type(e).__name__}); left alone.")
         info_raw = _text(get(info, "/Title"))
+        alts = _alts(metadata, dc_raw)
+        if "x-default" in alts:
+            dc_raw = alts["x-default"]
+        elif alts:
+            dc_raw = None  # entries in other languages only
 
         dc_good = dc_raw is not None and _title.is_good_title(dc_raw, stem)
         info_good = info_raw is not None and _title.is_good_title(info_raw, stem)
+        lang = existing_lang(pdf)
         title: str | None = None
         source = ""
-        if dc_good and dc_raw is not None:
+        if explicit is not None:
+            title, source = explicit, "--title"
+        elif dc_good and dc_raw is not None:
             title, source = _title.normalize_title(dc_raw), "XMP"
-        elif info_good and info_raw is not None:
+        elif lang is not None and not dc_good:
+            primary = lang.split("-", 1)[0].lower()
+            others = {
+                k: v for k, v in alts.items() if k != "x-default" and _title.is_good_title(v, stem)
+            }
+            match = next((v for k, v in others.items() if k.split("-", 1)[0] == primary), None)
+            if match is not None:
+                title, source = _title.normalize_title(match), f"the {primary!r} XMP entry"
+            elif others and not info_good:
+                pending.append(
+                    Note(
+                        "dc:title has titles in other languages but none for the document "
+                        f"language ({lang!r}); left alone. Use --title."
+                    )
+                )
+                return PassResult((), tuple(pending))
+        if title is None and info_good and info_raw is not None:
             title, source = _title.normalize_title(info_raw), "Info"
 
         changes: list[Note] = []
         show_ok = is_true(get(prefs, "/DisplayDocTitle"))
 
-        if existing_lang(pdf) is None:
-            if dc_good and title is not None:
+        if lang is None:
+            if explicit is None and dc_good and title is not None:
                 if prefs_ok and not show_ok:
                     _set_display_doc_title(pdf, prefs)
                     changes.append(Note("Set DisplayDocTitle to true."))
@@ -97,23 +142,30 @@ class TitlePass:
             too_much = bounds_of(pdf, ctx).problem([0])
             if too_much is not None:
                 pending.append(
-                    Note(f"No good title, and page 1 has too much content to read ({too_much}).", 1)
+                    Note(f"No usable title; page 1 has too much content to read ({too_much}).", 1)
                 )
                 return PassResult((), tuple(pending))
             try:
                 lines, height = _pdfminer.first_page_lines(ctx.source)
             except Exception as e:
                 pending.append(
-                    Note(f"No good title and page 1 could not be read ({type(e).__name__}).", 1)
+                    Note(f"No usable title and page 1 could not be read ({type(e).__name__}).", 1)
                 )
                 return PassResult((), tuple(pending))
-            title = _title.pick_candidate(lines, height, stem)
-            if title is None:
+            suggestion = _title.pick_candidate(lines, height, stem)
+            if suggestion is None:
                 pending.append(
-                    Note("No good title, and no text on page 1 clearly stands out as one.", 1)
+                    Note("No usable title, and no text on page 1 clearly stands out as one.", 1)
                 )
-                return PassResult((), tuple(pending))
-            source = "page 1"
+            else:
+                pending.append(
+                    Note(
+                        f"No usable title. Page 1 suggests '{suggestion}'; to use it, run "
+                        f"again with --title '{suggestion}'.",
+                        1,
+                    )
+                )
+            return PassResult((), tuple(pending))
 
         # ---- write
         if dc_raw != title or not dc_present:

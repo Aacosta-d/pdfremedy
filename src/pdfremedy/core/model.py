@@ -14,6 +14,7 @@ class Options:
     """What the user asked for."""
 
     lang: str | None = None
+    title: str | None = None
 
 
 @dataclass(frozen=True)

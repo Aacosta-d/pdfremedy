@@ -41,6 +41,46 @@ def normalize_title(raw: str) -> str:
     return _WHITESPACE.sub(" ", kept).strip()
 
 
+def validate_title(raw: str) -> str:
+    """The title a person asked for, normalized. Raises ValueError for an empty one, one over
+    ``MAX_LENGTH`` characters, or one with control characters (a newline or tab counts)."""
+    if any(unicodedata.category(ch) == "Cc" for ch in raw):
+        raise ValueError("--title cannot contain control characters.")
+    title = normalize_title(raw)
+    if not title:
+        raise ValueError("--title cannot be empty.")
+    if len(title) > MAX_LENGTH:
+        raise ValueError(f"--title is {len(title)} characters; the limit is {MAX_LENGTH}.")
+    return title
+
+
+_DC = "http://purl.org/dc/elements/1.1/"
+_RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+_XML = "http://www.w3.org/XML/1998/namespace"
+
+
+def alt_titles(xmp: bytes) -> dict[str, str]:
+    """The ``dc:title`` language alternatives of an XMP packet, keyed by lower-case language
+    tag (``x-default`` included). Parsed without entities, DTDs or network. Empty if there is
+    no ``rdf:Alt`` title; raises on malformed XML."""
+    from lxml import etree
+
+    parser = etree.XMLParser(
+        resolve_entities=False,
+        no_network=True,
+        load_dtd=False,
+        dtd_validation=False,
+        huge_tree=False,
+    )
+    root = etree.fromstring(xmp, parser)
+    out: dict[str, str] = {}
+    for title in root.iter(f"{{{_DC}}}title"):
+        for item in title.iter(f"{{{_RDF}}}li"):
+            lang = (item.get(f"{{{_XML}}}lang") or "x-default").lower()
+            out.setdefault(lang, "".join(item.itertext()))
+    return out
+
+
 def _is_file_name(title: str, stem: str) -> bool:
     """``fall_2026-final`` in ``fall_2026-final.pdf`` is a file name, not a title. A title with
     spaces is kept even if the file was named after it."""
