@@ -453,3 +453,50 @@ def test_no_network_is_touched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert invoke("check", src).exit_code == 1
     assert invoke("fix", src, "-o", tmp_path / "o.pdf").exit_code in (0, 1)
     assert (tmp_path / "o.pdf").exists()
+
+
+@pytest.mark.parametrize("bad", ["inf", "nan", "-1", "-inf"])
+def test_max_mb_must_be_a_finite_non_negative_number(tmp_path: Path, bad: str) -> None:
+    src = english_pdf(tmp_path)
+    for cmd in ("check", "fix"):
+        args = [cmd, src, "--max-mb", bad]
+        if cmd == "fix":
+            args.append("--dry-run")
+        assert invoke(*args).exit_code == 2
+
+
+def test_title_option_is_written(tmp_path: Path) -> None:
+    src = english_pdf(tmp_path)
+    out = tmp_path / "out.pdf"
+    r = invoke("fix", src, "-o", out, "--title", "My Report", "--no-verify")
+    assert r.exit_code in (0, 1)
+    with pikepdf.open(out) as pdf:
+        assert str(pdf.docinfo["/Title"]) == "My Report"
+
+
+def test_title_option_is_used_by_check(tmp_path: Path) -> None:
+    r = invoke("check", english_pdf(tmp_path), "--title", "My Report", "--json")
+    data = json.loads(r.stdout)
+    assert any("My Report" in c["message"] for c in data["passes"]["title"]["changes"])
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "x" * 201, "a\x07b"])
+def test_invalid_title_exits_2(tmp_path: Path, bad: str) -> None:
+    src = english_pdf(tmp_path)
+    assert invoke("check", src, "--title", bad).exit_code == 2
+    assert invoke("fix", src, "--dry-run", "--title", bad).exit_code == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+def test_new_output_gets_the_umask_mode_and_force_keeps_the_old_mode(tmp_path: Path) -> None:
+    src = english_pdf(tmp_path)
+    old = os.umask(0o022)
+    try:
+        out = tmp_path / "new.pdf"
+        assert invoke("fix", src, "-o", out, "--no-verify").exit_code in (0, 1)
+        assert stat.S_IMODE(out.stat().st_mode) == 0o644
+        out.chmod(0o640)
+        assert invoke("fix", src, "-o", out, "--force", "--no-verify").exit_code in (0, 1)
+        assert stat.S_IMODE(out.stat().st_mode) == 0o640
+    finally:
+        os.umask(old)

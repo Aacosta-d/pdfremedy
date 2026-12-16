@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import stat
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -54,6 +55,17 @@ class PipelineResult:
 def _temp_path(output_path: Path) -> Path:
     fd, name = tempfile.mkstemp(dir=output_path.parent, prefix=".pdfremedy-", suffix=".tmp")
     os.close(fd)
+    # mkstemp makes a 0600 file. A new output gets the permissions any new file would get; an
+    # output that is being replaced keeps the mode of the file it replaces.
+    if os.name == "posix":
+        try:
+            mode = stat.S_IMODE(output_path.stat().st_mode)
+        except OSError:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        with contextlib.suppress(OSError):
+            os.chmod(name, mode)
     return Path(name)
 
 

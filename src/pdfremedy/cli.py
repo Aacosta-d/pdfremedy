@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import sys
 from pathlib import Path
 from typing import NoReturn
@@ -20,6 +21,7 @@ from pdfremedy import __version__, fixes, report, verapdf
 from pdfremedy.core.guards import Limits
 from pdfremedy.core.model import Options, Pass, Rejected
 from pdfremedy.core.pipeline import PipelineResult, run_pipeline
+from pdfremedy.fixes._title import validate_title
 from pdfremedy.fixes.lang import is_valid_lang
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
@@ -70,12 +72,23 @@ def _check_input(file: Path) -> None:
 
 
 def _limits(max_pages: int, max_mb: float) -> Limits:
+    if not math.isfinite(max_mb):
+        _fail("--max-mb must be a finite number.")
     if max_pages < 0 or max_mb < 0:
         _fail("--max-pages and --max-mb cannot be negative.")
     return Limits(
         max_bytes=int(max_mb * 1024 * 1024) if max_mb else None,
         max_pages=max_pages or None,
     )
+
+
+def _title_option(title: str | None) -> str | None:
+    if title is None:
+        return None
+    try:
+        return validate_title(title)
+    except ValueError as e:
+        _fail(str(e))
 
 
 def _same_file(a: Path, b: Path) -> bool:
@@ -138,6 +151,7 @@ def _pending(result: PipelineResult) -> bool:
 def check(
     file: Path = typer.Argument(..., help="PDF file to inspect. It is never written."),
     lang: str | None = typer.Option(None, "--lang", help="Assume this document language."),
+    title: str | None = typer.Option(None, "--title", help="Use this document title."),
     json_out: bool = _JSON,
     max_pages: int = _MAX_PAGES,
     max_mb: float = _MAX_MB,
@@ -147,7 +161,7 @@ def check(
     limits = _limits(max_pages, max_mb)
     if lang is not None and not is_valid_lang(lang):
         _fail(f"--lang {lang!r} is not a valid BCP 47 language tag.")
-    result = _run(_passes([]), file, None, Options(lang=lang), limits)
+    result = _run(_passes([]), file, None, Options(lang=lang, title=_title_option(title)), limits)
     exe, ver, before, err = _vera(file)
     v = report.Verification(exe is not None, ver, before, None, err)
     fixable = {r for make in fixes.REGISTRY.values() for r in make().rules}
@@ -184,6 +198,7 @@ def fix(
     file: Path = typer.Argument(..., help="PDF file to fix. It is never modified."),
     output: Path | None = typer.Option(None, "-o", "--output", help="Where to write the result."),
     lang: str | None = typer.Option(None, "--lang", help="Document language, e.g. en or es-MX."),
+    title: str | None = typer.Option(None, "--title", help="Document title (max 200 characters)."),
     skip: list[str] = typer.Option([], "--skip", help="Pass to skip. Can be repeated."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show the changes; write nothing."),
     force: bool = typer.Option(False, "--force", help="Overwrite an existing output file."),
@@ -210,7 +225,7 @@ def fix(
         if output.exists() and not force and not dry_run:
             _fail(f"{output} exists. Use --force to overwrite it.")
     target = None if dry_run else output
-    result = _run(passes, file, target, Options(lang=lang), limits)
+    result = _run(passes, file, target, Options(lang=lang, title=_title_option(title)), limits)
 
     v = report.Verification(False)
     if target is not None and not no_verify:
