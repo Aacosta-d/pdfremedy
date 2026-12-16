@@ -169,3 +169,27 @@ def test_leaders_in_a_table_of_contents_line(tmp_path: Path) -> None:
 def test_text_that_is_only_dots_uses_the_url(tmp_path: Path) -> None:
     content = text_at(40, 700, "." * 30)
     assert _described(tmp_path, content, [[38, 695, 400, 712]]) == [URI]
+
+
+def test_email_cut_short_by_the_link_area_is_completed(tmp_path: Path) -> None:
+    content = text_at(40, 700, "write to help@camden.rutgers.edu today")
+    # the area stops inside "rutgers.edu"
+    got = _described(
+        tmp_path, content, [[30, 695, 140, 712]], uris=["mailto:help@camden.rutgers.edu"]
+    )
+    assert got == ["write to help@camden.rutgers.edu"]
+
+
+def test_web_address_cut_inside_a_word_is_completed(tmp_path: Path) -> None:
+    uri = "https://example.com/rosters/search.html"
+    content = text_at(40, 700, "see https://example.com/rosters/search.html now")
+    got = _described(tmp_path, content, [[30, 695, 216, 712]], uris=[uri])
+    assert got[0].endswith(uri)
+
+
+def test_short_domain_text_is_not_replaced_by_a_longer_url(tmp_path: Path) -> None:
+    content = text_at(40, 700, "www.example.com")
+    got = _described(
+        tmp_path, content, [[30, 695, 200, 712]], uris=["https://www.example.com/deep/page"]
+    )
+    assert got == ["www.example.com"]

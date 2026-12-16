@@ -472,7 +472,31 @@ def compose(rows: Sequence[Row], uri: str | None) -> str | None:
                 return clean_text(uri)
         elif _bare(glued) in target:
             return clean_text(glued)
-    return clean_text(" ".join(texts))
+    return _snap_to_uri(clean_text(" ".join(texts)), uri)
+
+
+def _snap_to_uri(text: str | None, uri: str | None) -> str | None:
+    """If the text ends in the start of the link's own address (the link area stopped short),
+    finish it with the address. E-mail addresses are always completed; a web address only when
+    the cut falls inside a word of it."""
+    if text is None or uri is None:
+        return text
+    full = clean_uri(uri)
+    if full is None:
+        return text
+    head, _, last = text.rpartition(" ")
+    last = last.rstrip(",;:")
+    if len(last) < 6 or re.search(r"[./@]", last) is None:
+        return text
+    want, have = _bare(full), _bare(last)
+    if not want.startswith(have) or want == have:
+        return text
+    # trailing slashes were dropped by _bare; compare the true next character
+    rest = want[len(have) :]
+    if "@" not in last and not (rest[0].isalnum() and not last.endswith("/")):
+        return text
+    snapped = f"{head} {full}" if head else full
+    return clean_text(snapped)
 
 
 def _dest_key(dest: Any) -> Any:
