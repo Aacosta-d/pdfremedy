@@ -55,7 +55,7 @@ def test_lang_title_marked_tabs(tmp_path: Path) -> None:
     before = failed_rules(src)
     assert {"7.2-34", "7.1-8", "7.1-10", "6.2-1", "7.18.3-1"} <= before
     out = tmp_path / "out.pdf"
-    fix(src, ["lang", "title", "marked", "tabs-order"], out, lang="en")
+    fix(src, ["lang", "title", "marked", "tabs-order"], out, lang="en", title="Annual Report")
     after = failed_rules(out)
     assert not ({"7.2-34", "7.1-10", "6.2-1", "7.18.3-1", "7.1-8"} & after), after
 
