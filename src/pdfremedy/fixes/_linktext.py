@@ -144,6 +144,7 @@ _LIGATURES = {
     "ﬆ": "st",
 }
 _URLISH = re.compile(r"(?:(?:https?|ftp)://\S+|www\.\S+|mailto:\S+|[^\s@]+@[^\s@]+\.[^\s@]+)")
+_ONLY_SCHEME = re.compile(r"(?:https?|ftp)(?::/{0,2})?|mailto:?", re.IGNORECASE)
 _BRACKETS = (("(", ")"), ("[", "]"), ("{", "}"))
 _QUOTE_PAIRS = (
     ("\u201c", "\u201d"),
@@ -212,7 +213,7 @@ def clean_text(raw: str) -> str | None:
         if unicodedata.category(ch) in _BAD_CATEGORIES or unicodedata.bidirectional(ch) in _RTL:
             return None
     text = tidy(text)
-    if not any(ch.isalnum() for ch in text):
+    if not any(ch.isalnum() for ch in text) or _ONLY_SCHEME.fullmatch(text):
         return None
     return text
 

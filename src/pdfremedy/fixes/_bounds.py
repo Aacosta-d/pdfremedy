@@ -12,8 +12,9 @@ For every page this computes, with memoization over form XObjects:
 
 Decoded size is measured without inflating more than the cap allows: ``zlib.decompressobj``
 with ``max_length`` for FlateDecode (one filter, optionally behind ASCIIHex or ASCII85), the raw
-size for an unfiltered stream, and a pessimistic 64 times the raw size for any other filter
-(RunLength, LZW and so on). Predictors are ignored, since they change the size by a few bytes.
+size for an unfiltered stream, and the worst case for RunLength and LZW. Any other filter or
+chain counts as over the cap. Predictors are ignored, since they change the size by a few
+bytes.
 
 Form draws are counted with a regular expression over the decoded bytes (``/Name Do``), not
 with a content parser, so the check can run before any parser sees the data. A name inside a
@@ -38,12 +39,13 @@ MAX_FORM_DRAWS_PER_PAGE = 100_000
 MAX_PAGE_BYTES = 64 * 1024 * 1024
 MAX_DOCUMENT_BYTES = 512 * 1024 * 1024
 MAX_CONTENT_STREAMS = 10_000  # per page
-EXOTIC_RATIO = 64
+RUN_LENGTH_RATIO = 64  # the most RunLengthDecode can expand
+LZW_RATIO = 1400  # the most LZWDecode can expand, with its 4096-entry table
 _CHUNK = 1 << 20
 _SPACE = rb"\x00\t\n\f\r "
 _REGULAR = rb"[^" + _SPACE + rb"()<>\[\]{}/%]"
 _DO = re.compile(
-    rb"/((?:" + _REGULAR + rb"|#[0-9A-Fa-f]{2})+)[" + _SPACE + rb"]+Do(?!" + _REGULAR + rb")"
+    rb"/((?:" + _REGULAR + rb")+)(?:[" + _SPACE + rb"]|%[^\r\n]*[\r\n])+Do(?!" + _REGULAR + rb")"
 )
 _NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
 
@@ -93,7 +95,7 @@ def decoded_size(stream: Any, cap: int) -> int:
         return cap + 1
     filters = _filters(stream)
     if filters is None:
-        return max(len(raw) * EXOTIC_RATIO, cap + 1) if raw else 0
+        return cap + 1
     if not filters:
         return len(raw)
     data = raw
@@ -102,7 +104,7 @@ def decoded_size(stream: Any, cap: int) -> int:
             try:
                 data = binascii.unhexlify(re.sub(rb"[^0-9A-Fa-f]", b"", data.split(b">")[0]) + b"0")
             except (binascii.Error, ValueError):
-                return len(raw) * EXOTIC_RATIO
+                return cap + 1
         elif name in ("/ASCII85Decode", "/A85"):
             try:
                 body = data.strip()
@@ -110,9 +112,13 @@ def decoded_size(stream: Any, cap: int) -> int:
                 body = body.split(b"~>")[0]
                 data = base64.a85decode(body, ignorechars=b" \t\n\r\x00\x0c")
             except (ValueError, binascii.Error):
-                return len(raw) * EXOTIC_RATIO
+                return cap + 1
+        elif name == filters[-1] and name in ("/RunLengthDecode", "/RL"):
+            return len(data) * RUN_LENGTH_RATIO
+        elif name == filters[-1] and name in ("/LZWDecode", "/LZW"):
+            return len(data) * LZW_RATIO
         else:
-            return len(raw) * EXOTIC_RATIO
+            return cap + 1
     if filters[-1] in ("/FlateDecode", "/Fl"):
         return _inflate_size(data, cap)
     return len(data)

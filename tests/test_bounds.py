@@ -89,3 +89,18 @@ def test_read_stream_refuses_an_inflation_bomb() -> None:
     assert read_stream(s, limit=1000) is None
     ok = pdf.make_stream(zlib.compress(b"abc"), Filter=Name.FlateDecode)
     assert read_stream(ok) == b"abc"
+
+
+def test_a_comment_cannot_hide_a_form_draw() -> None:
+    assert _bounds._DO.findall(b"/F1 Do /F2 % x\n Do /F3%y\r\rDo /F4 Dot") == [b"F1", b"F2", b"F3"]
+
+
+def test_filter_chains_that_cannot_be_measured_are_over_the_cap() -> None:
+    pdf = new_pdf()
+    for filters in (["/FlateDecode", "/FlateDecode"], ["/LZWDecode", "/FlateDecode"]):
+        s = pdf.make_stream(b"x" * 100)
+        s.Filter = pikepdf.Array([Name(f) for f in filters])
+        assert _bounds.decoded_size(s, 10_000_000) > 10_000_000
+    s = pdf.make_stream(b"x" * 100)
+    s.Filter = Name.LZWDecode
+    assert _bounds.decoded_size(s, 10_000_000) == 100 * _bounds.LZW_RATIO

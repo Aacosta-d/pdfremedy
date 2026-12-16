@@ -516,3 +516,8 @@ def test_rtl_text_is_not_written_reversed(tmp_path: Path) -> None:
     res, out = run(save(pdf, tmp_path / "rtl.pdf"))
     assert contents(out) == "https://example.com/"
     assert len(res.changes) == 1
+
+
+@pytest.mark.parametrize("text", ["https://", "http:", "HTTPS", "mailto:"])
+def test_a_bare_scheme_is_not_a_description(text: str) -> None:
+    assert _linktext.clean_text(text) is None
