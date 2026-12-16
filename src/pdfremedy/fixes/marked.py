@@ -7,7 +7,7 @@ from typing import ClassVar
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
-from pdfremedy.fixes._content import ScanLimit, has_marked_content_reference, scan_text
+from pdfremedy.fixes._content import ScanLimit, collect_references, scan_text
 from pdfremedy.fixes._util import get, is_dict, is_true
 
 
@@ -21,7 +21,9 @@ class MarkedPass:
     /Marked tells readers to trust the structure tree. If some text sits outside marked
     content, a screen reader that trusts the tags can skip it, so the flag is set only when
     the tree references marked content and every text-showing operator on every page is
-    inside marked content with an MCID or inside an /Artifact.
+    inside an /Artifact, or inside marked content whose MCID the tree references for that
+    page (and, for text in a Form XObject, for that stream). Anything that cannot be
+    verified is reported and left alone.
     """
 
     name: ClassVar[str] = "marked"
@@ -37,12 +39,13 @@ class MarkedPass:
         if is_true(get(info, "/Suspects")):
             return _pending("/MarkInfo says the tags are suspect; /Marked was not set.")
         try:
-            if not has_marked_content_reference(pdf):
+            refs = collect_references(pdf)
+            if not refs:
                 return _pending(
                     "The document has no structure tree that references page content; "
                     "/Marked was not set."
                 )
-            scan = scan_text(pdf)
+            scan = scan_text(pdf, refs)
         except ScanLimit as e:
             return _pending(
                 f"The document is too large to check safely ({e}); /Marked was not set."
@@ -58,6 +61,14 @@ class MarkedPass:
             first = scan.untagged[0]
             return _pending(
                 f"{len(scan.untagged)} page(s) show text outside marked content; "
+                "/Marked was not set.",
+                first,
+            )
+        if scan.unreferenced:
+            first = scan.unreferenced[0]
+            return _pending(
+                f"{len(scan.unreferenced)} page(s) show text in marked content that is not "
+                "referenced by the structure tree, or that cannot be checked; "
                 "/Marked was not set.",
                 first,
             )

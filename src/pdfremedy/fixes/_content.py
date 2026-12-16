@@ -24,33 +24,81 @@ class _Budget:
     left: int = MAX_OPERATORS
 
 
+# A reference to marked content: (page object id, stream object id or None for page content, MCID)
+Ref = tuple[tuple[int, int], tuple[int, int] | None, int]
+# What a stream's text needs from the tree: (stream key, MCID)
+_Need = tuple[tuple[int, int] | None, int]
+
+
 @dataclass
 class TextScan:
-    """Pages (1-based) with text outside marked content, and pages that could not be parsed."""
+    """Pages (1-based) with text outside marked content, pages that could not be parsed, and
+    pages whose marked-content text is not referenced from the structure tree."""
 
     untagged: list[int] = field(default_factory=lambda: [])
     unreadable: list[int] = field(default_factory=lambda: [])
+    unreferenced: list[int] = field(default_factory=lambda: [])
 
 
-def _is_mcid(props: Any) -> bool:
+@dataclass(frozen=True)
+class _Outer:
+    """Marked content enclosing a stream's content: an artifact, or the innermost MCID."""
+
+    artifact: bool = False
+    mcid: _Need | None = None
+
+
+@dataclass(frozen=True)
+class _Result:
+    ok: bool
+    needs: frozenset[_Need]
+    uses_outer: bool  # some text fell through to the enclosing MCID
+
+
+Memo = dict[tuple[tuple[int, int], bool, bool], _Result]
+
+
+def _mcid_of(props: Any) -> int | None:
     mcid = get(props, "/MCID")
-    return isinstance(mcid, int) and not isinstance(mcid, bool) and mcid >= 0
+    if isinstance(mcid, int) and not isinstance(mcid, bool) and mcid >= 0:
+        return mcid
+    return None
 
 
 def _scan_stream(
     stream: Any,
     resources: Any,
-    covered: int,
+    key: tuple[int, int] | None,
+    outer: _Outer,
     active: frozenset[tuple[int, int]],
     depth: int,
     budget: _Budget,
-) -> bool:
-    """True if every text-showing operator is covered. ``covered`` counts the enclosing
-    marked-content sequences that have an MCID or are artifacts."""
+    memo: Memo,
+) -> _Result:
+    """Scan one content stream. ``key`` identifies it for /Stm references (None for page
+    content). Marked content opened here belongs to this stream; ``outer`` is what encloses
+    the ``Do`` that drew it."""
     instructions = pikepdf.parse_content_stream(stream)
-    stack: list[bool] = []
-    good = covered
+    stack: list[tuple[bool, int | None]] = []  # (artifact, mcid) of each open sequence
+    needs: set[_Need] = set()
+    uses_outer = False
     props: Any = None
+    artifacts = 0
+
+    def cover() -> bool:
+        """Account for text shown here. False if nothing covers it."""
+        nonlocal uses_outer
+        if artifacts or outer.artifact:
+            return True
+        for _, mcid in reversed(stack):
+            if mcid is not None:
+                needs.add((key, mcid))
+                return True
+        if outer.mcid is None:
+            return False
+        uses_outer = True
+        return True
+
     for instr in instructions:
         if not isinstance(instr, pikepdf.ContentStreamInstruction):
             continue
@@ -59,24 +107,25 @@ def _scan_stream(
             raise ScanLimit("too many operators")
         op = str(instr.operator)
         if op in _SHOW:
-            if good == 0:
-                return False
+            if not cover():
+                return _Result(False, frozenset(), False)
         elif op == "BMC" or op == "BDC":
             operands = instr.operands
             tag = operands[0] if operands else None
-            ok = tag == pikepdf.Name.Artifact
-            if op == "BDC" and len(operands) == 2 and not ok:
+            artifact = tag == pikepdf.Name.Artifact
+            mcid: int | None = None
+            if op == "BDC" and len(operands) == 2 and not artifact:
                 operand = operands[1]
                 if isinstance(operand, pikepdf.Name):
                     if props is None:
                         props = get(resources, "/Properties")
                     operand = get(props, str(operand))
-                ok = _is_mcid(operand)
-            stack.append(ok)
-            good += ok
+                mcid = _mcid_of(operand)
+            stack.append((artifact, mcid))
+            artifacts += artifact
         elif op == "EMC":
             if stack:
-                good -= stack.pop()
+                artifacts -= stack.pop()[0]
         elif op == "Do" and len(instr.operands) == 1:
             name = instr.operands[0]
             if not isinstance(name, pikepdf.Name):
@@ -92,23 +141,62 @@ def _scan_stream(
             inner = get(form, "/Resources")
             if not is_dict(inner):
                 inner = resources
-            if not _scan_stream(form, inner, good, active | {og}, depth + 1, budget):
-                return False
-    return True
+            here_artifact = bool(artifacts) or outer.artifact
+            here_mcid: _Need | None = None
+            for _, m in reversed(stack):
+                if m is not None:
+                    here_mcid = (key, m)
+                    break
+            if here_mcid is None:
+                here_mcid = outer.mcid
+            ctx = _Outer(here_artifact, here_mcid)
+            memo_key = (og, ctx.artifact, ctx.mcid is not None)
+            res = memo.get(memo_key) if og != (0, 0) else None
+            if res is None:
+                res = _scan_stream(
+                    form,
+                    inner,
+                    og if og != (0, 0) else None,
+                    ctx,
+                    active | {og},
+                    depth + 1,
+                    budget,
+                    memo,
+                )
+                if og != (0, 0):
+                    memo[memo_key] = res
+            if not res.ok:
+                return res
+            needs |= res.needs
+            if res.uses_outer and not here_artifact and here_mcid is not None:
+                # the form's text is covered by the MCID that was open at the Do
+                if any(m is not None for _, m in stack):
+                    needs.add(here_mcid)
+                else:
+                    uses_outer = True
+    return _Result(True, frozenset(needs), uses_outer)
 
 
-def scan_text(pdf: pikepdf.Pdf) -> TextScan:
+def scan_text(pdf: pikepdf.Pdf, refs: frozenset[Ref] | None = None) -> TextScan:
     """Find pages whose text-showing operators are not all inside marked content with an MCID
-    or an /Artifact, looking inside Form XObjects reached by ``Do``."""
+    or an /Artifact, looking inside Form XObjects reached by ``Do``. With ``refs`` (see
+    :func:`collect_references`), also find pages whose marked-content text is in an MCID the
+    structure tree does not reference for that page (and stream)."""
     result = TextScan()
     budget = _Budget()
+    memo: Memo = {}
     for number, page in enumerate(pdf.pages, start=1):
         try:
             if get(page.obj, "/Contents") is None:
                 continue
             resources = inherited(page.obj, "/Resources")
-            if not _scan_stream(page, resources, 0, frozenset(), 0, budget):
+            res = _scan_stream(page, resources, None, _Outer(), frozenset(), 0, budget, memo)
+            if not res.ok:
                 result.untagged.append(number)
+            elif refs is not None:
+                pg = page.obj.objgen
+                if any((pg, stm, mcid) not in refs for stm, mcid in res.needs):
+                    result.unreferenced.append(number)
         except ScanLimit:
             raise
         except Exception:
@@ -116,42 +204,57 @@ def scan_text(pdf: pikepdf.Pdf) -> TextScan:
     return result
 
 
-def has_marked_content_reference(pdf: pikepdf.Pdf) -> bool:
-    """True if the structure tree references marked content (an integer /K or an /MCR)."""
+def _objgen(obj: Any) -> tuple[int, int] | None:
+    if not is_dict(obj):
+        return None
+    og = obj.objgen
+    return None if og == (0, 0) else og
+
+
+def collect_references(pdf: pikepdf.Pdf) -> frozenset[Ref]:
+    """Every (page, stream, MCID) the structure tree points at. An integer /K belongs to the
+    nearest ancestor /Pg and to the page's own content; an /MCR needs its own /Pg and may name
+    a form with /Stm. Items without a usable page are not references."""
     root = get(pdf.Root, "/StructTreeRoot")
     if not is_dict(root):
-        return False
-    visited: set[tuple[int, int]] = set()
-    stack: list[tuple[Any, int]] = [(root, 0)]
+        return frozenset()
+    refs: set[Ref] = set()
+    visited: set[tuple[tuple[int, int], tuple[int, int] | None]] = set()
+    # (node, nearest /Pg objgen)
+    stack: list[tuple[Any, tuple[int, int] | None, int]] = [(root, None, 0)]
     nodes = 0
     while stack:
-        node, depth = stack.pop()
+        node, pg, depth = stack.pop()
         nodes += 1
         if nodes > MAX_TREE_NODES or depth > MAX_DEPTH * 8:
             raise ScanLimit("structure tree too large or too deep")
         if isinstance(node, bool):
             continue
         if isinstance(node, int):
-            if depth > 0:
-                return True
+            if depth > 0 and pg is not None and node >= 0:
+                refs.add((pg, None, node))
             continue
         if isinstance(node, pikepdf.Array):
-            stack.extend((child, depth + 1) for child in node)
+            stack.extend((child, pg, depth + 1) for child in node)
             continue
         if not is_dict(node):
             continue
         og = node.objgen
         if og != (0, 0):
-            if og in visited:
+            if (og, pg) in visited:
                 continue
-            visited.add(og)
-        if get(node, "/Type") == pikepdf.Name.MCR:
-            if isinstance(get(node, "/MCID"), int):
-                return True
+            visited.add((og, pg))
+        kind = get(node, "/Type")
+        if kind == pikepdf.Name.MCR:
+            mcid = get(node, "/MCID")
+            own = _objgen(get(node, "/Pg"))
+            if isinstance(mcid, int) and not isinstance(mcid, bool) and mcid >= 0 and own:
+                refs.add((own, _objgen(get(node, "/Stm")), mcid))
             continue
-        if get(node, "/Type") == pikepdf.Name.OBJR:
+        if kind == pikepdf.Name.OBJR:
             continue
+        own_pg = _objgen(get(node, "/Pg"))
         kids = get(node, "/K")
         if kids is not None:
-            stack.append((kids, depth + 1))
-    return False
+            stack.append((kids, own_pg or pg, depth + 1))
+    return frozenset(refs)

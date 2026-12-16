@@ -160,11 +160,102 @@ def test_form_called_inside_marked_content_is_covered(tmp_path: Path) -> None:
     assert _run(pdf, tmp_path).changed
 
 
-def test_form_with_its_own_marked_content(tmp_path: Path) -> None:
-    pdf = tagged_pdf([tagged_text(TEXT) + "\n/Fm0 Do"])
+def _tree(pdf: pikepdf.Pdf, kids: list[Any], elem_pg: Any = None) -> None:
+    """A structure tree whose single element has ``kids`` as /K (and /Pg if given)."""
+    root = pdf.make_indirect(Dictionary(Type=Name.StructTreeRoot))
+    elem = pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.P, P=root, K=kids))
+    if elem_pg is not None:
+        elem.Pg = elem_pg
+    root.K = elem
+    pdf.Root.StructTreeRoot = root
+
+
+def _mcr(pg: Any, mcid: int, stm: Any = None) -> Dictionary:
+    d = Dictionary(Type=Name.MCR, MCID=mcid)
+    if pg is not None:
+        d.Pg = pg
+    if stm is not None:
+        d.Stm = stm
+    return d
+
+
+def test_form_with_its_own_marked_content_needs_an_stm_reference(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    page = add_page(pdf, tagged_text(TEXT) + "\n/Fm0 Do")
     form = _form(pdf, tagged_text(TEXT, mcid=1))
-    pdf.pages[0].Resources.XObject = Dictionary(Fm0=form)
+    page.Resources.XObject = Dictionary(Fm0=form)
+    _tree(pdf, [0, _mcr(page.obj, 1, form)], page.obj)
     assert _run(pdf, tmp_path).changed
+
+
+def test_form_mcid_referenced_without_stm_is_not_verifiable(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    page = add_page(pdf, tagged_text(TEXT) + "\n/Fm0 Do")
+    page.Resources.XObject = Dictionary(Fm0=_form(pdf, tagged_text(TEXT, mcid=1)))
+    _tree(pdf, [0, 1], page.obj)
+    res = _run(pdf, tmp_path)
+    assert not res.changed
+    assert "not referenced" in res.results["marked"].pending[0].message
+
+
+def test_mcid_missing_from_the_tree_blocks(tmp_path: Path) -> None:
+    res = _run(tagged_pdf([tagged_text(TEXT, mcid=5)], [[0]]), tmp_path)
+    assert not res.changed
+    assert "not referenced" in res.results["marked"].pending[0].message
+
+
+def test_mcid_referenced_for_another_page_blocks(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    add_page(pdf, tagged_text(TEXT))
+    p2 = add_page(pdf, "q Q")
+    _tree(pdf, [0], p2.obj)
+    assert not _run(pdf, tmp_path).changed
+
+
+def test_pg_is_inherited_from_the_nearest_ancestor(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    page = add_page(pdf, tagged_text(TEXT))
+    other = add_page(pdf, "q Q")
+    root = pdf.make_indirect(Dictionary(Type=Name.StructTreeRoot))
+    outer = pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.Div, P=root, Pg=other.obj))
+    inner = pdf.make_indirect(
+        Dictionary(Type=Name.StructElem, S=Name.P, P=outer, Pg=page.obj, K=pikepdf.Array([0]))
+    )
+    outer.K = pikepdf.Array([inner])
+    root.K = outer
+    pdf.Root.StructTreeRoot = root
+    assert _run(pdf, tmp_path).changed
+
+
+def test_integer_k_without_any_pg_is_not_a_reference(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    add_page(pdf, tagged_text(TEXT))
+    _tree(pdf, [0])
+    assert not _run(pdf, tmp_path).changed
+
+
+def test_mcr_needs_its_own_pg(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    page = add_page(pdf, tagged_text(TEXT))
+    _tree(pdf, [_mcr(None, 0)], page.obj)
+    assert not _run(pdf, tmp_path).changed
+
+
+def test_artifact_text_needs_no_reference(tmp_path: Path) -> None:
+    content = tagged_text(TEXT) + "\n/Artifact <</MCID 7>> BDC BT /F1 9 Tf (n) Tj ET EMC"
+    assert _run(tagged_pdf([content]), tmp_path).changed
+
+
+def test_innermost_mcid_decides(tmp_path: Path) -> None:
+    unref_inner = "/P <</MCID 0>> BDC /Span <</MCID 9>> BDC BT /F1 9 Tf (a) Tj ET EMC EMC"
+    assert not _run(tagged_pdf([unref_inner]), tmp_path, "a.pdf").changed
+    unref_outer = "/P <</MCID 9>> BDC /Span <</MCID 0>> BDC BT /F1 9 Tf (a) Tj ET EMC EMC"
+    assert _run(tagged_pdf([unref_outer]), tmp_path, "b.pdf").changed
+
+
+def test_unreferenced_mcid_without_text_is_fine(tmp_path: Path) -> None:
+    content = tagged_text(TEXT) + "\n/Figure <</MCID 4>> BDC q Q EMC"
+    assert _run(tagged_pdf([content]), tmp_path).changed
 
 
 def test_self_referencing_form_terminates(tmp_path: Path) -> None:
