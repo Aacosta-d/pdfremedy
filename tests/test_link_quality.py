@@ -193,3 +193,27 @@ def test_short_domain_text_is_not_replaced_by_a_longer_url(tmp_path: Path) -> No
         tmp_path, content, [[30, 695, 200, 712]], uris=["https://www.example.com/deep/page"]
     )
     assert got == ["www.example.com"]
+
+
+def test_wrapped_address_with_a_different_dash_and_a_shared_dot(tmp_path: Path) -> None:
+    uri = "https://example.com/doc/residence-classification.pdf"
+    # the wrapped address matches the target once dashes and dots are ignored
+    content = text_at(40, 700, "see https://example.com/doc/residence-") + text_at(
+        40, 688, "classification.pdf"
+    )
+    got = _described(tmp_path, content, [[58, 699, 400, 712], [38, 684, 150, 697]], uris=[uri, uri])
+    assert got == [uri, uri]
+
+
+def test_a_hyphen_repeated_at_the_line_break_is_written_once(tmp_path: Path) -> None:
+    # "One-" ends the first piece and "-Pager" starts the second
+    content = text_at(40, 700, "Pluralism One-") + text_at(40, 688, "-Pager")
+    got = _described(tmp_path, content, [[38, 698, 200, 712], [38, 684, 80, 697]])
+    assert got == ["Pluralism One-Pager"] * 2
+
+
+def test_a_character_in_two_link_areas_is_read_once(tmp_path: Path) -> None:
+    # the "-" (centre 66.1) is inside both areas
+    content = text_at(40, 700, "alpha-beta")
+    got = _described(tmp_path, content, [[38, 695, 67, 712], [66, 695, 100, 712]])
+    assert got == ["alpha-beta"] * 2

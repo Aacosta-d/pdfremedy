@@ -451,28 +451,73 @@ def _bare(url: str) -> str:
     return _SCHEME.sub("", url.strip()).rstrip("/").lower()
 
 
+def _skeleton(text: str) -> str:
+    """Only the letters and digits, in lower case: pieces of a wrapped address can differ from
+    the address in dashes, dots and slashes (a hyphen at a line end, a dot shown twice)."""
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
+def _drop_shared_characters(rows: Sequence[Row]) -> list[str]:
+    """Texts of the rows, where a character that sits in the link areas of two neighbouring
+    pieces (so two rows both read it) is kept once."""
+    out: list[str] = []
+    prev: Row | None = None
+    for row in rows:
+        text = row.text.strip()
+        if prev is not None and abs(prev.y - row.y) <= 0.5 * max(prev.height, row.height):
+            if row.x0 < prev.x1 - 0.1 * row.height:
+                before = out[-1]
+                for k in range(min(4, len(text), len(before)), 0, -1):
+                    if before.endswith(text[:k]):
+                        text = text[k:]
+                        break
+        if text:
+            out.append(text)
+            prev = row
+    return out
+
+
+_HYPHENS = "-\u2010\u2011"
+
+
+def _join_lines(texts: Sequence[str]) -> str:
+    """Join with a space. A hyphen written at the end of a line and again at the start of the
+    next (``One-`` / ``-Pager``) is one hyphen, with nothing around it."""
+    out = texts[0]
+    for text in texts[1:]:
+        if out[-1] in _HYPHENS and text[:1] == out[-1]:
+            out += text[1:]
+        else:
+            out += " " + text
+    return out
+
+
 def compose(rows: Sequence[Row], uri: str | None) -> str | None:
     """One description from the lines of a link, or of the pieces of a wrapped link.
 
     Lines are joined with a space, except when they are one web or e-mail address that wrapped:
-    then the pieces are joined as they are. That is the case when they have no spaces and,
-    put together, they are the link's address, or the start of it when the text is cut short
-    with an ellipsis (the address is used then).
+    then the pieces have no spaces and, put together, they are the link's address (ignoring
+    punctuation and the scheme), so the address is used as it is. If they are only the start of
+    the address, or the text is cut short with an ellipsis, they are joined without a space.
     """
-    texts = [r.text.strip() for r in rows if r.text.strip()]
+    texts = _drop_shared_characters(rows)
     if not texts:
         return None
     if len(texts) > 1 and uri is not None and not any(re.search(r"\s", t) for t in texts):
         glued = "".join(texts)
-        target = _bare(uri)
+        target = _skeleton(_bare(uri))
         cut = _ELLIPSIS.search(glued)
         if cut is not None:
-            head = _bare(glued[: cut.start()])
+            head = _skeleton(glued[: cut.start()])
             if head and target.startswith(head):
                 return clean_text(uri)
-        elif _bare(glued) in target:
-            return clean_text(glued)
-    return _snap_to_uri(clean_text(" ".join(texts)), uri)
+        else:
+            mine = _skeleton(_SCHEME.sub("", glued))
+            if mine and mine == target:
+                return clean_text(uri)
+            if mine and mine in target:
+                return clean_text(glued)
+    return _snap_to_uri(clean_text(_join_lines(texts)), uri)
 
 
 def _snap_to_uri(text: str | None, uri: str | None) -> str | None:
