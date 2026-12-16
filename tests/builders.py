@@ -161,3 +161,43 @@ def title_page(
     """A page with a big title near the top and body text below it."""
     body = text_ops(paragraph(EN, 1500)[:body_lines], size=10, top=600)
     return f"{text_ops([title], size=title_size, top=740)}\n{body}"
+
+
+def forms_exp(levels: int = 22, text: str | None = None) -> Pdf:
+    """One page whose content draws a chain of ``levels`` forms, each drawing the next twice
+    (2**levels draws in all). ``text`` is shown on the page too."""
+    body = text if text is not None else text_ops(paragraph(EN, 1500)[:6])
+    pdf = new_pdf()
+    page = add_page(pdf, f"{body}\n/Fm0 Do")
+    forms = [
+        pdf.make_stream(
+            b"/Fm0 Do /Fm0 Do",
+            Type=Name.XObject,
+            Subtype=Name.Form,
+            BBox=[0, 0, 10, 10],
+        )
+        for _ in range(levels)
+    ]
+    for i, form in enumerate(forms):
+        form.Resources = Dictionary(
+            XObject=Dictionary(Fm0=forms[i + 1]) if i + 1 < levels else Dictionary()
+        )
+    page.Resources.XObject = Dictionary(Fm0=forms[0])
+    return pdf
+
+
+def bomb(path: Path, megabytes: int = 400, text: str | None = None) -> Path:
+    """A one-page file whose content inflates to ``megabytes`` MB of spaces after the text."""
+    import zlib
+
+    body = text if text is not None else text_ops(paragraph(EN, 1500)[:6])
+    comp = zlib.compressobj(9)
+    chunks = [comp.compress(body.encode("latin-1") + b"\n")]
+    block = b" " * (1 << 20)
+    for _ in range(megabytes):
+        chunks.append(comp.compress(block))
+    chunks.append(comp.flush())
+    pdf = new_pdf()
+    page = add_page(pdf, "q Q")
+    page.Contents = pdf.make_stream(b"".join(chunks), Filter=Name.FlateDecode)
+    return save(pdf, path)

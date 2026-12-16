@@ -9,6 +9,7 @@ import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes import _linktext
+from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._util import get, is_dict
 from pdfremedy.fixes.lang import existing_lang
 
@@ -95,7 +96,12 @@ class LinkContentsPass:
             )
             return PassResult(pending=(*pending, note))
 
-        texts = self._texts(ctx, links)
+        texts = self._texts(pdf, ctx, links)
+        too_much = bounds_of(pdf, ctx).problem(sorted({link.page - 1 for link in links}))
+        if too_much is not None:
+            pending.append(
+                Note(f"Too much content to read ({too_much}); links there use their URL.")
+            )
         changes: list[Note] = []
         lost: dict[int, int] = {}
         for link, text in zip(links, texts, strict=True):
@@ -118,12 +124,17 @@ class LinkContentsPass:
         return PassResult(tuple(changes), tuple(pending))
 
     @staticmethod
-    def _texts(ctx: Context, links: list[_Link]) -> list[str | None]:
-        """Text under each link, or None. One pdfminer pass over the pages that need it."""
+    def _texts(pdf: pikepdf.Pdf, ctx: Context, links: list[_Link]) -> list[str | None]:
+        """Text under each link, or None. One pdfminer pass over the pages that need it. Pages
+        over the work bounds are not read; their links fall back to the URL."""
         by_page: dict[int, list[int]] = {}
         for i, link in enumerate(links):
             if link.regions is not None and link.objid > 0:
                 by_page.setdefault(link.page - 1, []).append(i)
+        bounds = bounds_of(pdf, ctx)
+        if by_page and bounds.document_problem() is not None:
+            return [None] * len(links)
+        by_page = {p: idx for p, idx in by_page.items() if bounds.page_problem(p) is None}
         requests = [
             _linktext.Request(
                 page_index=p,

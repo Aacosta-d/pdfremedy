@@ -8,6 +8,7 @@ import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes import _pdfminer, _title
+from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._util import get, is_dict, is_true
 from pdfremedy.fixes.lang import existing_lang
 
@@ -93,6 +94,12 @@ class TitlePass:
             return PassResult(tuple(changes), tuple(pending))
 
         if title is None:
+            too_much = bounds_of(pdf, ctx).problem([0])
+            if too_much is not None:
+                pending.append(
+                    Note(f"No good title, and page 1 has too much content to read ({too_much}).", 1)
+                )
+                return PassResult((), tuple(pending))
             try:
                 lines, height = _pdfminer.first_page_lines(ctx.source)
             except Exception as e:

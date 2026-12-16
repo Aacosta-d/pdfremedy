@@ -9,6 +9,8 @@ import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes import _langdetect
+from pdfremedy.fixes._bounds import bounds_of
+from pdfremedy.fixes._pdfminer import sample_page_indexes
 from pdfremedy.fixes._util import get
 
 _ALNUM = "[a-z0-9]"
@@ -65,6 +67,16 @@ class LangPass:
             return PassResult(changes=(Note(f"Set the document language to {requested!r}."),))
         if current is not None:
             return PassResult()
+        too_much = bounds_of(pdf, ctx).problem(sample_page_indexes(len(pdf.pages)))
+        if too_much is not None:
+            return PassResult(
+                pending=(
+                    Note(
+                        f"The document language is missing and there is too much content to "
+                        f"read safely ({too_much}). Use --lang."
+                    ),
+                )
+            )
         try:
             found = _langdetect.detect(ctx.source, len(pdf.pages))
         except Exception as e:

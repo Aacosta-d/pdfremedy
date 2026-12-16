@@ -22,6 +22,8 @@ class Context:
 
     source: Path
     options: Options = field(default_factory=Options)
+    # Scratch space shared by the passes of one run (for example work bounds computed once).
+    cache: dict[str, object] = field(default_factory=lambda: {}, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

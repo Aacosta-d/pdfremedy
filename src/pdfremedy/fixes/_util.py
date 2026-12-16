@@ -56,6 +56,10 @@ def read_stream(obj: Any, limit: int = 64 * 1024 * 1024) -> bytes | None:
     """Decoded bytes of a stream, or None if it is not a stream, is too big or cannot decode."""
     if not isinstance(obj, pikepdf.Stream):
         return None
+    from pdfremedy.fixes._bounds import decoded_size  # here to avoid an import cycle
+
+    if decoded_size(obj, limit) > limit:
+        return None  # measured without inflating past the limit
     try:
         data = obj.read_bytes()
     except Exception:

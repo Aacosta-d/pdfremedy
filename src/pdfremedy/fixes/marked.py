@@ -7,6 +7,7 @@ from typing import ClassVar
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
+from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit, collect_references, scan_text
 from pdfremedy.fixes._util import get, is_dict, is_true
 
@@ -30,7 +31,6 @@ class MarkedPass:
     rules: ClassVar[tuple[str, ...]] = ("6.2-1",)
 
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
-        del ctx
         info = get(pdf.Root, "/MarkInfo")
         if info is not None and not is_dict(info):
             return _pending("/MarkInfo is not a dictionary; left alone.")
@@ -38,6 +38,11 @@ class MarkedPass:
             return PassResult()
         if is_true(get(info, "/Suspects")):
             return _pending("/MarkInfo says the tags are suspect; /Marked was not set.")
+        too_much = bounds_of(pdf, ctx).problem()
+        if too_much is not None:
+            return _pending(
+                f"There is too much content to check safely ({too_much}); /Marked was not set."
+            )
         try:
             refs = collect_references(pdf)
             if not refs:
