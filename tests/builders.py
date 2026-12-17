@@ -203,6 +203,150 @@ def bomb(path: Path, megabytes: int = 400, text: str | None = None) -> Path:
     return save(pdf, path)
 
 
+def text_at(x: float, y: float, s: str, size: float = 10) -> str:
+    return f"BT /F1 {size} Tf {x} {y} Td ({esc(s)}) Tj ET\n"
+
+
+def tagged_at(mcid: int, x: float, y: float, s: str, tag: str = "P") -> str:
+    """One line of text inside marked content with the given MCID."""
+    return f"/{tag} <</MCID {mcid}>> BDC\n{text_at(x, y, s)}EMC\n"
+
+
+class StructDoc:
+    """A one-page tagged document: Document -> elements, with the page's ``/ParentTree`` array.
+
+    ``owners[m]`` is the index of the element that owns MCID ``m``. ``style`` is how an
+    element lists its marked content in ``/K``: ``array`` (integers in an array), ``single``
+    (one integer, when it owns exactly one MCID), ``mcr`` (MCR dictionaries in an array).
+    """
+
+    def __init__(
+        self,
+        content: str,
+        owners: Sequence[int],
+        *,
+        style: str = "array",
+        tags: Sequence[str] | None = None,
+        rolemap: dict[str, str] | None = None,
+        tree: str = "flat",
+        rotate: int | None = None,
+    ) -> None:
+        self.pdf = new_pdf()
+        self.page = add_page(self.pdf, content)
+        if rotate is not None:
+            self.page.obj.Rotate = rotate
+        self.root = self.pdf.make_indirect(Dictionary(Type=Name.StructTreeRoot))
+        self.doc = self.pdf.make_indirect(
+            Dictionary(Type=Name.StructElem, S=Name.Document, P=self.root)
+        )
+        count = max(owners) + 1 if owners else 0
+        self.elems: list[pikepdf.Object] = []
+        for i in range(count):
+            mine = [m for m, o in enumerate(owners) if o == i]
+            if style == "single" and len(mine) == 1:
+                k: object = mine[0]
+            elif style == "mcr":
+                k = Array([Dictionary(Type=Name.MCR, MCID=m, Pg=self.page.obj) for m in mine])
+            else:
+                k = Array(mine)
+            tag = tags[i] if tags is not None else "P"
+            self.elems.append(
+                self.pdf.make_indirect(
+                    Dictionary(
+                        Type=Name.StructElem,
+                        S=Name(f"/{tag}"),
+                        P=self.doc,
+                        Pg=self.page.obj,
+                        K=k,
+                    )
+                )
+            )
+        self.doc.K = Array(self.elems)
+        self.root.K = Array([self.doc])
+        if rolemap:
+            self.root.RoleMap = Dictionary({f"/{k}": Name(f"/{v}") for k, v in rolemap.items()})
+        self.page.obj.StructParents = 0
+        self.nums: list[object] = [0, Array([self.elems[o] for o in owners])]
+        self.tree_style = tree
+        self.next_key = 1
+        self.pdf.Root.StructTreeRoot = self.root
+        self.flush()
+
+    def flush(self) -> None:
+        """(Re)write the ``/ParentTree`` from ``self.nums``, flat or as a Kids/Limits tree."""
+        self.root.ParentTreeNextKey = self.next_key
+        pairs = list(zip(self.nums[0::2], self.nums[1::2], strict=True))
+        if self.tree_style == "kids":
+            leaves = []
+            for i in range(0, len(pairs), 2):
+                chunk = pairs[i : i + 2]
+                flat = [x for p in chunk for x in p]
+                leaves.append(
+                    self.pdf.make_indirect(
+                        Dictionary(Limits=Array([chunk[0][0], chunk[-1][0]]), Nums=Array(flat))
+                    )
+                )
+            self.root.ParentTree = self.pdf.make_indirect(Dictionary(Kids=Array(leaves)))
+        else:
+            self.root.ParentTree = self.pdf.make_indirect(Dictionary(Nums=Array(self.nums)))
+
+    def add_annot(
+        self, rect: Sequence[float], *, key: int | None = None, entry: object | None = None
+    ) -> pikepdf.Object:
+        """A link annotation on the page. With ``key``, it gets that /StructParent and, if
+        ``entry`` is given, that /ParentTree entry."""
+        annot = self.pdf.make_indirect(
+            Dictionary(
+                Type=Name.Annot,
+                Subtype=Name.Link,
+                Rect=Array(list(rect)),
+                Border=[0, 0, 0],
+                A=Dictionary(S=Name.URI, URI=String("https://example.com/")),
+            )
+        )
+        if "/Annots" not in self.page.obj:
+            self.page.obj.Annots = Array()
+        self.page.obj.Annots.append(annot)
+        if key is not None:
+            annot.StructParent = key
+            if entry is not None:
+                self.nums += [key, entry]
+                self.next_key = max(self.next_key, key + 1)
+                self.flush()
+        return annot
+
+    def objr(self, annot: pikepdf.Object) -> pikepdf.Dictionary:
+        return Dictionary(Type=Name.OBJR, Obj=annot, Pg=self.page.obj)
+
+    def reference_link(
+        self, rect: Sequence[float], *, key: int, tag: str = "Reference", k: str = "single"
+    ) -> tuple[pikepdf.Object, pikepdf.Object]:
+        """A link whose parent is an element of type ``tag`` holding only its OBJR
+        (``k``: ``single`` dictionary, ``array``, or ``indirect`` OBJR)."""
+        annot = self.add_annot(rect)
+        annot.StructParent = key
+        objr = self.objr(annot)
+        if k == "indirect":
+            objr = self.pdf.make_indirect(objr)
+        parent = self.pdf.make_indirect(
+            Dictionary(
+                Type=Name.StructElem,
+                S=Name(f"/{tag}"),
+                P=self.doc,
+                Pg=self.page.obj,
+                K=Array([5, objr]) if k == "array" else objr,
+            )
+        )
+        self.doc.K.append(parent)
+        self.nums += [key, parent]
+        self.next_key = max(self.next_key, key + 1)
+        self.flush()
+        return annot, parent
+
+    def save(self, path: Path) -> Path:
+        return save(self.pdf, path)
+
+
 # ---- pages for the artifacts-graphics tests -------------------------------------------------
 
 

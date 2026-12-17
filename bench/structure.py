@@ -5,6 +5,10 @@
 - dangling: a structure-tree reference (integer /K or /MCR dict) to an MCID that is not
   present in the page content.
 
+- broken annotation reference: an annotation with a /StructParent whose /ParentTree entry is
+  missing, or is not a structure element whose /K holds an /OBJR for that annotation (directly
+  or in an array). Annotations of any subtype count; an annotation shared by pages counts once.
+
 Marked content inside form XObjects is out of scope: MCRs with /Stm are skipped.
 """
 
@@ -18,6 +22,7 @@ from typing import Any
 import pikepdf
 
 MAX_DEPTH = 256
+MAX_ANNOTS = 500_000  # per document; over it the count is flagged unreliable
 
 
 @dataclass(frozen=True)
@@ -27,6 +32,7 @@ class StructureCounts:
     tagged: bool
     content_parse_errors: int = 0
     depth_cap_hits: int = 0
+    broken_annot_refs: int = 0
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -35,6 +41,7 @@ class StructureCounts:
             "tagged": self.tagged,
             "content_parse_errors": self.content_parse_errors,
             "depth_cap_hits": self.depth_cap_hits,
+            "broken_annot_refs": self.broken_annot_refs,
         }
 
 
@@ -42,6 +49,7 @@ def is_regression(before: StructureCounts, after: StructureCounts) -> bool:
     return (
         after.orphans > before.orphans
         or after.dangling > before.dangling
+        or after.broken_annot_refs > before.broken_annot_refs
         or (before.tagged and not after.tagged)
     )
 
@@ -130,6 +138,62 @@ def _collect_refs(root: pikepdf.Dictionary) -> tuple[dict[tuple[int, int], set[i
     return refs, unresolved, cap_hits
 
 
+def _has_objr_for(elem: Any, annot_og: tuple[int, int]) -> bool:
+    """True if ``elem``'s /K is an /OBJR for the annotation, or an array holding one."""
+    if not isinstance(elem, pikepdf.Dictionary):
+        return False
+    kids = elem.get("/K")
+    items = list(kids) if isinstance(kids, pikepdf.Array) else [kids]
+    for item in items:
+        if not isinstance(item, pikepdf.Dictionary) or item.get("/Type") != pikepdf.Name.OBJR:
+            continue
+        target = item.get("/Obj")
+        if isinstance(target, pikepdf.Dictionary | pikepdf.Stream) and target.objgen == annot_og:
+            return True
+    return False
+
+
+def _broken_annot_refs(pdf: pikepdf.Pdf, root: pikepdf.Dictionary) -> tuple[int, int]:
+    """(annotations whose /StructParent does not lead back to them, cap hits)."""
+    tree: pikepdf.NumberTree | None = None
+    parent_tree = root.get("/ParentTree")
+    if isinstance(parent_tree, pikepdf.Dictionary):
+        try:
+            tree = pikepdf.NumberTree(parent_tree)
+        except Exception:
+            tree = None
+    broken = 0
+    seen: set[tuple[int, int]] = set()
+    total = 0
+    for page in pdf.pages:
+        annots = page.obj.get("/Annots")
+        if not isinstance(annots, pikepdf.Array):
+            continue
+        for annot in annots:
+            total += 1
+            if total > MAX_ANNOTS:
+                return broken, 1
+            if not isinstance(annot, pikepdf.Dictionary):
+                continue
+            key: Any = annot.get("/StructParent")
+            if not isinstance(key, int) or isinstance(key, bool):
+                continue
+            og = annot.objgen
+            if og != (0, 0):
+                if og in seen:
+                    continue
+                seen.add(og)
+            entry: Any = None
+            if tree is not None:
+                try:
+                    entry = tree[int(key)]
+                except Exception:
+                    entry = None
+            if og == (0, 0) or not _has_objr_for(entry, og):
+                broken += 1
+    return broken, 0
+
+
 def structure_counts(pdf: pikepdf.Pdf) -> StructureCounts:
     root = pdf.Root.get("/StructTreeRoot")
     if not isinstance(root, pikepdf.Dictionary):
@@ -145,7 +209,8 @@ def structure_counts(pdf: pikepdf.Pdf) -> StructureCounts:
         orphans += len(used - referenced)
         refs[og] = referenced - used  # keep only dangling MCIDs for this page
     dangling = unresolved + sum(len(mcids) for mcids in refs.values())
-    return StructureCounts(orphans, dangling, True, parse_errors, cap_hits)
+    broken, annot_caps = _broken_annot_refs(pdf, root)
+    return StructureCounts(orphans, dangling, True, parse_errors, cap_hits + annot_caps, broken)
 
 
 def inspect_pdf(path: Path) -> tuple[int, StructureCounts]:

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pikepdf
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -94,3 +95,87 @@ def test_counts_match_set_arithmetic(content: set[int], tree: set[int]) -> None:
         _, c = inspect_pdf(p)
     assert c.orphans == len(content - tree)
     assert c.dangling == len(tree - content)
+
+
+def _link_pdf(tmp_path: Path, *, how: str) -> Path:
+    """A tagged page with one link. ``how``: ok, array, no-entry, no-tree, wrong-obj, no-objr,
+    no-struct-parent, kids-ok."""
+    pdf = pikepdf.new()
+    pdf.add_blank_page()
+    page = pdf.pages[0]
+    annot = pdf.make_indirect(
+        pikepdf.Dictionary(Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Link, Rect=[0, 0, 9, 9])
+    )
+    other = pdf.make_indirect(
+        pikepdf.Dictionary(Type=pikepdf.Name.Annot, Subtype=pikepdf.Name.Link, Rect=[0, 0, 9, 9])
+    )
+    page.obj.Annots = pikepdf.Array([annot])
+    root = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.StructTreeRoot))
+    doc = pdf.make_indirect(
+        pikepdf.Dictionary(Type=pikepdf.Name.StructElem, S=pikepdf.Name.Document, P=root)
+    )
+    target = other if how == "wrong-obj" else annot
+    objr = pikepdf.Dictionary(Type=pikepdf.Name.OBJR, Obj=target, Pg=page.obj)
+    elem = pdf.make_indirect(
+        pikepdf.Dictionary(Type=pikepdf.Name.StructElem, S=pikepdf.Name.Link, P=doc)
+    )
+    if how == "array":
+        elem.K = pikepdf.Array([5, objr])
+    elif how == "no-objr":
+        elem.K = pikepdf.Array([5])
+    else:
+        elem.K = objr
+    doc.K = pikepdf.Array([elem])
+    root.K = pikepdf.Array([doc])
+    if how != "no-struct-parent":
+        annot.StructParent = 3
+    if how == "kids-ok":
+        leaf = pdf.make_indirect(pikepdf.Dictionary(Limits=[3, 3], Nums=[3, elem]))
+        root.ParentTree = pdf.make_indirect(pikepdf.Dictionary(Kids=[leaf]))
+    elif how != "no-tree":
+        entries = [] if how == "no-entry" else [3, elem]
+        root.ParentTree = pdf.make_indirect(pikepdf.Dictionary(Nums=entries))
+    pdf.Root.StructTreeRoot = root
+    path = tmp_path / "link.pdf"
+    pdf.save(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("how", "broken"),
+    [
+        ("ok", 0),
+        ("array", 0),
+        ("kids-ok", 0),
+        ("no-struct-parent", 0),
+        ("no-entry", 1),
+        ("no-tree", 1),
+        ("wrong-obj", 1),
+        ("no-objr", 1),
+    ],
+)
+def test_broken_annot_refs(tmp_path: Path, how: str, broken: int) -> None:
+    _, c = inspect_pdf(_link_pdf(tmp_path, how=how))
+    assert c.broken_annot_refs == broken
+
+
+def test_shared_annotation_counts_once(tmp_path: Path) -> None:
+    path = _link_pdf(tmp_path, how="no-entry")
+    with pikepdf.open(path, allow_overwriting_input=True) as pdf:
+        pdf.add_blank_page()
+        pdf.pages[1].obj.Annots = pikepdf.Array([pdf.pages[0].obj.Annots[0]])
+        pdf.save(path)
+    _, c = inspect_pdf(path)
+    assert c.broken_annot_refs == 1
+
+
+def test_broken_refs_are_a_regression_and_old_results_load() -> None:
+    a = StructureCounts(0, 0, True, broken_annot_refs=2)
+    assert not is_regression(a, StructureCounts(0, 0, True, broken_annot_refs=2))
+    assert not is_regression(a, StructureCounts(0, 0, True, broken_annot_refs=0))
+    assert is_regression(a, StructureCounts(0, 0, True, broken_annot_refs=3))
+    from bench.results import _structure
+
+    old = {"orphans": 1, "dangling": 2, "tagged": True}  # a result file from before the field
+    assert _structure(old).broken_annot_refs == 0
+    assert a.to_json()["broken_annot_refs"] == 2

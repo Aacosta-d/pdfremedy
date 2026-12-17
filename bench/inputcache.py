@@ -30,7 +30,7 @@ from typing import Any
 from bench.structure import StructureCounts, is_unreliable
 
 # Bump when the shape or the meaning of an entry changes.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 # Tool versions that influence what is measured. veraPDF has its own cache; Pillow only writes
 # the diff images.
 KEY_TOOLS = ("pdftoppm", "pdftotext", "pdfinfo", "qpdf", "pdfminer.six", "pikepdf", "python")
@@ -78,6 +78,7 @@ def is_clean(side: Any) -> bool:
                 st["tagged"],
                 st.get("content_parse_errors", 0),
                 st.get("depth_cap_hits", 0),
+                st.get("broken_annot_refs", 0),
             )
         )
     except (KeyError, TypeError):
