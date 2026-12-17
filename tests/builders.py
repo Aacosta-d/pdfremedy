@@ -245,3 +245,20 @@ def render(path: Path, dpi: int = 72) -> list[tuple[tuple[int, int], bytes]]:
                 rgb = im.convert("RGB")
                 pages.append((rgb.size, rgb.tobytes()))
     return pages
+
+
+def add_parent_tree(pdf: Pdf) -> None:
+    """A /ParentTree (and /StructParents on each page) for a tree made by ``tag_pdf``, which
+    veraPDF needs before it accepts the MCIDs as tagged."""
+    root = pdf.Root.StructTreeRoot
+    nums: list[object] = []
+    doc = root.K[0]
+    for key, page in enumerate(pdf.pages):
+        by_mcid: dict[int, pikepdf.Object] = {}
+        for kid in doc.K:
+            if kid.Pg.objgen == page.obj.objgen:
+                by_mcid[int(kid.K)] = kid
+        page.obj.StructParents = key
+        nums += [key, Array([by_mcid[m] for m in sorted(by_mcid)])]
+    root.ParentTree = pdf.make_indirect(Dictionary(Nums=Array(nums)))
+    root.ParentTreeNextKey = len(pdf.pages)
