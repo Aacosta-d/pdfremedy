@@ -15,11 +15,14 @@ from typing import Any
 
 import pikepdf
 
-from pdfremedy.fixes._content import MAX_FORM_DEPTH, MAX_OPERATORS, ScanLimit
+from pdfremedy.fixes._content import MAX_FORM_DEPTH, ScanLimit
 from pdfremedy.fixes._linktext import number
 from pdfremedy.fixes._util import get, is_dict
 
 THIN = 2.0  # points
+
+
+MAX_OPERATORS = 1_000_000  # per document; the interpreter costs about 10 us an operator
 
 
 @dataclass

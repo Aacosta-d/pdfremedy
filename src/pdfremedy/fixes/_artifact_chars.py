@@ -21,7 +21,8 @@ from pdfminer.psparser import PSLiteral
 
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
 
-MAX_CHARS_PER_PAGE = 1_000_000
+MAX_CHARS_PER_PAGE = 50_000
+MAX_CHARS_PER_DOCUMENT = 300_000  # pdfminer needs about 50 us a character
 MAX_CHECKS = 20_000_000  # (rectangle, character) pairs looked at for one page
 
 
@@ -46,9 +47,14 @@ def _tagged(tag: Any, props: Any, properties: Any) -> bool:
     return False
 
 
+class TooMuchText(Exception):
+    """The page, or the document, has more characters than the pass will look at."""
+
+
 class _Recorder(PDFPageAggregator):
     def __init__(self, rsrcmgr: PDFResourceManager) -> None:
         super().__init__(rsrcmgr, laparams=None)
+        self.spent = 0  # characters of the pages already read
         self.stack: list[bool] = []
         self.centres: list[tuple[float, float, bool]] = []
         self.properties: Any = None
@@ -68,13 +74,16 @@ class _Recorder(PDFPageAggregator):
             self.stack.pop()
 
     def render_char(self, *args: Any, **kwargs: Any) -> float:
+        if len(self.centres) >= MAX_CHARS_PER_PAGE or self.spent + len(self.centres) >= (
+            MAX_CHARS_PER_DOCUMENT
+        ):
+            raise TooMuchText
         adv = super().render_char(*args, **kwargs)
-        if len(self.centres) < MAX_CHARS_PER_PAGE:
-            objs: Any = getattr(self.cur_item, "_objs", [])
-            item = objs[-1] if objs else None
-            if isinstance(item, LTChar):
-                x0, y0, x1, y1 = item.bbox
-                self.centres.append(((x0 + x1) / 2, (y0 + y1) / 2, any(self.stack)))
+        objs: Any = getattr(self.cur_item, "_objs", [])
+        item = objs[-1] if objs else None
+        if isinstance(item, LTChar):
+            x0, y0, x1, y1 = item.bbox
+            self.centres.append(((x0 + x1) / 2, (y0 + y1) / 2, any(self.stack)))
         return adv
 
 
@@ -86,7 +95,6 @@ class PageChars:
     rotate: int
     xs: list[float]
     centres: list[tuple[float, float, bool]]
-    truncated: bool
 
     def inside(self, user_rect: Rect, budget: list[int]) -> tuple[int, int] | None:
         """``(characters, untagged characters)`` whose centre is inside ``user_rect`` (default
@@ -130,12 +138,12 @@ def read_chars(path: Path, pages: dict[int, int]) -> dict[int, PageChars]:
                         continue
                     rotate = page.rotate if page.rotate in (90, 180, 270) else 0
                     order = sorted(device.centres, key=lambda c: c[0])
+                    device.spent += len(device.centres)
                     out[index] = PageChars(
                         (mb[0], mb[1], mb[2], mb[3]),
                         rotate,
                         [c[0] for c in order],
                         order,
-                        len(device.centres) >= MAX_CHARS_PER_PAGE,
                     )
                 except Exception:  # noqa: S112  (a page pdfminer cannot read stays unread)
                     continue

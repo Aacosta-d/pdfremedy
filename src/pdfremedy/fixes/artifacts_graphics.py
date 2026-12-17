@@ -157,8 +157,9 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
             instructions = list(pikepdf.parse_content_stream(page))
             scan = scan_page(instructions, resources, budget, form_memo)
         except ScanLimit:
-            skipped.append(Note(_TOO_MUCH, number))
-            break  # the document budget is spent: later pages would not be read either
+            # the document budget is spent: no later page can be read either
+            skipped.extend(Note(_TOO_MUCH, n + 1) for n in range(index, len(pdf.pages)))
+            break
         except Exception:
             skipped.append(Note("Page left alone: its content could not be read.", number))
             continue
@@ -206,8 +207,6 @@ def _check_page(pdf: pikepdf.Pdf, p: PageAnalysis, chars: PageChars | None) -> s
         return "Page left alone: the page size could not be read."
     if not same_box(ours, chars.mediabox) or ours_rotate != chars.rotate:
         return "Page left alone: the text positions do not match the page."
-    if chars.truncated:
-        return "Page left alone: too much text to check."
     budget = [20_000_000]
     for span in p.scan.boxes:
         got = chars.inside(span.bbox, budget)
