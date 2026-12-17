@@ -29,6 +29,7 @@ this order.
 | `tabs-order` | Sets `/Tabs /S` on pages with annotations, in tagged documents only. |
 | `cidset` | Removes `/CIDSet` from CID font descriptors. Files that claim PDF/A-1 are skipped. |
 | `link-contents` | Adds `/Contents` to links that have none: the text under the link, else its URL. Takes whole words, gives the pieces of a link that wraps one shared description, and drops table-of-contents dots. Needs a language. Never replaces a description. |
+| `artifacts-graphics` | In tagged documents, marks as artifacts the rules, borders and shading that sit outside any marked content: thin straight lines, thin filled rectangles, and filled rectangles that hold only tagged text. Charts, logos, images, untagged text and anything inside a form are left alone and counted in the report. |
 
 Right-to-left link text is not used (the URL is), because the extracted text would be in visual
 order. Links with no text and no URL are reported.
