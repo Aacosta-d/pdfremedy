@@ -22,6 +22,7 @@ import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes._artifact_chars import PageChars, read_chars, same_box
+from pdfremedy.fixes._artifact_patterns import dense_groups
 from pdfremedy.fixes._artifact_scan import Budget, Counts, PageScan, Span, scan_page
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit
@@ -48,6 +49,11 @@ class PageAnalysis:
     rects_untagged_text: int = 0
     left: list[Rect] = field(default_factory=lambda: [])
     """Boxes of the untagged paths the pass did not mark (for the review tool)."""
+    patterns: int = 0
+    """Groups of many parallel lines that were left alone."""
+    pattern_lines: int = 0
+    through_text: int = 0
+    """Horizontal lines left alone because they cross text at mid height."""
 
 
 def _groups(decorative: list[Span], instructions: list[Any]) -> list[tuple[int, int]]:
@@ -83,7 +89,13 @@ def _rewrite(instructions: list[Any], decorative: list[Span]) -> bytes:
     return pikepdf.unparse_content_stream(out)
 
 
-def _describe(counts: Counts, rects_no_text: int, rects_untagged_text: int) -> str | None:
+def _describe(
+    counts: Counts,
+    rects_no_text: int,
+    rects_untagged_text: int,
+    patterns: int = 0,
+    through_text: int = 0,
+) -> str | None:
     parts: list[str] = []
 
     def add(n: int, one: str, many: str) -> None:
@@ -92,6 +104,16 @@ def _describe(counts: Counts, rects_no_text: int, rects_untagged_text: int) -> s
 
     add(rects_no_text, "rectangle with no text", "rectangles with no text")
     add(rects_untagged_text, "rectangle behind untagged text", "rectangles behind untagged text")
+    add(
+        patterns,
+        "pattern of many parallel lines (they may be barcodes)",
+        "patterns of many parallel lines (they may be barcodes)",
+    )
+    add(
+        through_text,
+        "line through text (they may be strikethrough)",
+        "lines through text (they may be strikethrough)",
+    )
     add(counts.curves, "curve", "curves")
     add(counts.other_paths, "other path", "other paths")
     add(counts.images, "image", "images")
@@ -119,7 +141,7 @@ class ArtifactsGraphicsPass:
         pages, skipped = analyse(pdf, ctx)
         total = Counts()
         changes: list[Note] = []
-        rects_no_text = rects_untagged = 0
+        rects_no_text = rects_untagged = patterns = through_text = 0
         for p in pages:
             if p.decorative:
                 data = zlib.compress(_rewrite(p.instructions, p.decorative), 9)
@@ -131,8 +153,10 @@ class ArtifactsGraphicsPass:
             total.add(p.scan.counts)
             rects_no_text += p.rects_no_text
             rects_untagged += p.rects_untagged_text
+            patterns += p.patterns
+            through_text += p.through_text
         pending = list(skipped)
-        summary = _describe(total, rects_no_text, rects_untagged)
+        summary = _describe(total, rects_no_text, rects_untagged, patterns, through_text)
         if summary is not None:
             pending.append(Note(summary))
         pending.sort(key=lambda n: (n.page is None, n.page or 0))
@@ -166,9 +190,25 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
         if scan.problem is not None:
             skipped.append(Note(f"Page left alone: {scan.problem}.", number))
             continue
-        pages.append(PageAnalysis(index, scan, instructions, list(scan.thin), left=list(scan.left)))
+        page_analysis = PageAnalysis(
+            index, scan, instructions, list(scan.thin), left=list(scan.left)
+        )
+        _drop_patterns(page_analysis)
+        pages.append(page_analysis)
     _resolve_boxes(pdf, ctx, pages, skipped)
     return pages, skipped
+
+
+def _drop_patterns(p: PageAnalysis) -> None:
+    """Rule 4: candidates that sit in a dense group of parallel ones are not decorative."""
+    groups = dense_groups([s.bbox for s in p.decorative])
+    if not groups:
+        return
+    dense = {i for g in groups for i in g}
+    p.left.extend(s.bbox for i, s in enumerate(p.decorative) if i in dense)
+    p.decorative = [s for i, s in enumerate(p.decorative) if i not in dense]
+    p.patterns = len(groups)
+    p.pattern_lines = len(dense)
 
 
 def _resolve_boxes(

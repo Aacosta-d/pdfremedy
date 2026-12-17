@@ -62,3 +62,34 @@ def test_line_width_is_restored_by_q(tmp_path: Path) -> None:
 
 def test_short_line_is_left(tmp_path: Path) -> None:
     untouched(tmp_path, f"{TEXT}\n50 600 m 54 600 l S")
+
+
+def test_barcode_of_parallel_thin_rectangles_is_left_and_counted(tmp_path: Path) -> None:
+    bars = " ".join(f"{100 + 2 * i} 100 1 40 re f" for i in range(20))
+    res = untouched(tmp_path, f"{TEXT}\n{bars}")
+    assert "1 pattern of many parallel lines (they may be barcodes)" in res.pending[-1].message
+
+
+def test_barcode_of_stroked_lines_is_left(tmp_path: Path) -> None:
+    bars = " ".join(f"{100 + 2 * i} 100 m {100 + 2 * i} 140 l S" for i in range(12))
+    untouched(tmp_path, f"{TEXT}\n{bars}")
+
+
+def test_eleven_parallel_lines_are_still_marked(tmp_path: Path) -> None:
+    bars = " ".join(f"{100 + 2 * i} 100 m {100 + 2 * i} 140 l S" for i in range(11))
+    _, _, out = run(tmp_path, f"{TEXT}\n{bars}")
+    assert artifacts(out) >= 1
+
+
+def test_table_borders_are_marked(tmp_path: Path) -> None:
+    rows = " ".join(f"50 {y} m 550 {y} l S" for y in (500, 520, 540))
+    cols = " ".join(f"{x} 500 m {x} 540 l S" for x in (50, 200, 350, 550))
+    cell = tagged_run("Cell", 60, 510)
+    res, _, out = run(tmp_path, f"{cell}\n{rows} {cols}")
+    assert res.changes[0].message == "Marked 7 decorative path(s) as artifacts."
+    assert artifacts(out) >= 1
+
+
+def test_double_rule_is_marked(tmp_path: Path) -> None:
+    res, _, _ = run(tmp_path, f"{TEXT}\n50 600 m 550 600 l S 50 602 m 550 602 l S")
+    assert res.changes[0].message == "Marked 2 decorative path(s) as artifacts."
