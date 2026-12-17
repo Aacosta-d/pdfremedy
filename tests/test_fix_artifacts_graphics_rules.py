@@ -120,3 +120,44 @@ def test_unreadable_text_leaves_a_page_with_horizontal_lines_alone(
     assert res.changes == ()
     assert out.read_bytes() == src.read_bytes()
     assert res.pending[0].page == 1
+
+
+NEAR = "next to a graphic that was left alone"
+
+
+def test_qr_modules_merged_into_runs_are_left_with_the_grid(tmp_path: Path) -> None:
+    squares = " ".join(f"{100 + 2 * i} {100 + 2 * j} 1 1 re f" for i in range(6) for j in range(9))
+    runs = " ".join(f"{100 + 3 * i} 118 1.1 8 re f" for i in range(3))
+    res = untouched(tmp_path, f"{TEXT}\n{squares}\n{runs}")
+    assert "3 lines or rectangles next to a graphic that was left alone" in res.pending[-1].message
+
+
+def test_axis_touching_the_bars_of_a_chart_is_left(tmp_path: Path) -> None:
+    bars = " ".join(f"{60 + 40 * i} 100 20 {30 + 10 * i} re f" for i in range(4))
+    res = untouched(tmp_path, f"{TEXT}\n{bars}\n50 100 m 250 100 l S")
+    assert "1 line or rectangle " + NEAR in res.pending[-1].message
+
+
+def test_table_borders_and_cell_shading_next_to_tagged_text_are_marked(tmp_path: Path) -> None:
+    rows = " ".join(f"50 {y} m 550 {y} l S" for y in (500, 520, 540))
+    cell = tagged_run("Cell", 60, 510)
+    res, _, out = run(tmp_path, f"{cell}\n{rows}\n55 505 200 14 re f")
+    assert res.changes and artifacts(out) >= 1
+    assert all(NEAR not in n.message for n in res.pending)
+
+
+def test_page_rule_far_from_a_graphic_is_marked(tmp_path: Path) -> None:
+    curves = " ".join(
+        f"{100 + 30 * i} 400 m {105 + 30 * i} 420 {115 + 30 * i} 420 {120 + 30 * i} 400 c S"
+        for i in range(4)
+    )
+    res, _, out = run(tmp_path, f"{TEXT}\n{curves}\n50 100 m 550 100 l S")
+    assert res.changes and artifacts(out) == 1
+
+
+def test_underline_next_to_one_icon_curve_is_marked(tmp_path: Path) -> None:
+    res, _, out = run(
+        tmp_path, f"{TEXT}\n45 698 m 125 698 l S\n100 690 m 105 695 110 695 115 690 c S"
+    )
+    assert res.changes and artifacts(out) == 1
+    assert all(NEAR not in n.message for n in res.pending)

@@ -22,6 +22,10 @@ Candidates of rules 1 and 2 are still left alone when they are
   lines through text. This needs the text positions, so a page with horizontal candidates
   whose text cannot be read is left alone.
 
+Candidates of every rule are also left alone when they sit within 3 pt of three or more other
+untagged paths that were left alone (a QR code, a chart, an icon), counted as lines or
+rectangles next to a graphic. Images and shadings are not counted as neighbours.
+
 Everything else is left as it is and counted in the report.
 """
 
@@ -35,6 +39,7 @@ import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes._artifact_chars import PageChars, read_chars, same_box
+from pdfremedy.fixes._artifact_near import near_graphics
 from pdfremedy.fixes._artifact_patterns import dense_groups
 from pdfremedy.fixes._artifact_scan import Budget, Counts, PageScan, Span, scan_page
 from pdfremedy.fixes._bounds import bounds_of
@@ -49,6 +54,7 @@ _BETWEEN = frozenset(
 )
 
 
+_NEAR_CAPPED = "Too many marks to compare on this page: every line and rectangle was left alone."
 _TOO_MUCH = "Page left alone: too much content to read safely."
 
 
@@ -67,6 +73,10 @@ class PageAnalysis:
     pattern_lines: int = 0
     through_text: int = 0
     """Horizontal lines left alone because they cross text at mid height."""
+    near_graphic: int = 0
+    """Candidates left alone because they sit next to a graphic that was left alone."""
+    near_capped: bool = False
+    """The neighbour check needed too many comparisons: every candidate was left alone."""
 
 
 def _groups(decorative: list[Span], instructions: list[Any]) -> list[tuple[int, int]]:
@@ -108,6 +118,7 @@ def _describe(
     rects_untagged_text: int,
     patterns: int = 0,
     through_text: int = 0,
+    near_graphic: int = 0,
 ) -> str | None:
     parts: list[str] = []
 
@@ -126,6 +137,11 @@ def _describe(
         through_text,
         "line through text (they may be strikethrough)",
         "lines through text (they may be strikethrough)",
+    )
+    add(
+        near_graphic,
+        "line or rectangle next to a graphic that was left alone",
+        "lines or rectangles next to a graphic that was left alone",
     )
     add(counts.curves, "curve", "curves")
     add(counts.other_paths, "other path", "other paths")
@@ -154,7 +170,7 @@ class ArtifactsGraphicsPass:
         pages, skipped = analyse(pdf, ctx)
         total = Counts()
         changes: list[Note] = []
-        rects_no_text = rects_untagged = patterns = through_text = 0
+        rects_no_text = rects_untagged = patterns = through_text = near = 0
         for p in pages:
             if p.decorative:
                 data = zlib.compress(_rewrite(p.instructions, p.decorative), 9)
@@ -168,8 +184,11 @@ class ArtifactsGraphicsPass:
             rects_untagged += p.rects_untagged_text
             patterns += p.patterns
             through_text += p.through_text
+            near += p.near_graphic
+            if p.near_capped:
+                skipped.append(Note(_NEAR_CAPPED, p.index + 1))
         pending = list(skipped)
-        summary = _describe(total, rects_no_text, rects_untagged, patterns, through_text)
+        summary = _describe(total, rects_no_text, rects_untagged, patterns, through_text, near)
         if summary is not None:
             pending.append(Note(summary))
         pending.sort(key=lambda n: (n.page is None, n.page or 0))
@@ -206,10 +225,28 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
         page_analysis = PageAnalysis(
             index, scan, instructions, list(scan.thin), left=list(scan.left)
         )
-        _drop_patterns(page_analysis)
         pages.append(page_analysis)
     _resolve_boxes(pdf, ctx, pages, skipped)
+    for page_analysis in pages:
+        _drop_near_graphics(page_analysis)
+        _drop_patterns(page_analysis)
     return pages, skipped
+
+
+def _drop_near_graphics(p: PageAnalysis) -> None:
+    """Rule 6: candidates next to three or more untagged paths that were left alone are part
+    of a graphic. One round: the boxes left alone are those from the rules above."""
+    if not p.decorative or not p.left:
+        return
+    near = near_graphics([s.bbox for s in p.decorative], p.left)
+    if near is None:
+        near = set(range(len(p.decorative)))
+        p.near_capped = True
+    if not near:
+        return
+    p.left.extend(s.bbox for i, s in enumerate(p.decorative) if i in near)
+    p.decorative = [s for i, s in enumerate(p.decorative) if i not in near]
+    p.near_graphic = len(near)
 
 
 def _drop_patterns(p: PageAnalysis) -> None:
