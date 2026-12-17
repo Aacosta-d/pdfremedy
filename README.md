@@ -29,6 +29,7 @@ this order.
 | `tabs-order` | Sets `/Tabs /S` on pages with annotations, in tagged documents only. |
 | `cidset` | Removes `/CIDSet` from CID font descriptors. Files that claim PDF/A-1 are skipped. |
 | `link-contents` | Adds `/Contents` to links that have none: the text under the link, else its URL. Takes whole words, gives the pieces of a link that wraps one shared description, and drops table-of-contents dots. Needs a language. Never replaces a description. |
+| `link-struct` | Puts each link inside a `Link` structure element (7.18.5-1), in tagged documents with a `/ParentTree`. A link filed under another element, such as `Reference` in a Word table of contents, gets a `Link` around its annotation. A link missing from the tree is added next to the text under it, when all of that text belongs to one element. Links with no tagged text under them, or with text in several elements, are reported. If the `/ParentTree` is damaged, nothing is changed. Nothing is removed from the tree. |
 
 Right-to-left link text is not used (the URL is), because the extracted text would be in visual
 order. Links with no text and no URL are reported.

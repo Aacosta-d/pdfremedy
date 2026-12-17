@@ -175,7 +175,7 @@ def _broken_annot_refs(pdf: pikepdf.Pdf, root: pikepdf.Dictionary) -> tuple[int,
                 return broken, 1
             if not isinstance(annot, pikepdf.Dictionary):
                 continue
-            key = annot.get("/StructParent")
+            key: Any = annot.get("/StructParent")
             if not isinstance(key, int) or isinstance(key, bool):
                 continue
             og = annot.objgen
