@@ -1,0 +1,218 @@
+"""Mark decorative graphics as artifacts in tagged documents.
+
+See docs/decisions/0006-artifacts-and-link-structure.md. A painted path that is outside any
+marked content becomes ``/Artifact`` marked content only when it is
+
+1. a straight line, stroked, whose bounding box is at most 2 pt across;
+2. a filled rectangle whose bounding box is at most 2 pt across;
+3. a filled rectangle (axis-aligned, thicker than 2 pt) with text inside, all of it tagged.
+
+"Across" is measured after the current matrix, in default user space, and the line width is
+not looked at. Filled and stroked rectangles (``B``, ``b``) count like filled ones, when they
+come from ``re``. Everything else is left as it is and counted in the report.
+"""
+
+from __future__ import annotations
+
+import zlib
+from dataclasses import dataclass
+from typing import Any, ClassVar
+
+import pikepdf
+
+from pdfremedy.core.model import Context, Note, PassResult
+from pdfremedy.fixes._artifact_chars import PageChars, read_chars, same_box
+from pdfremedy.fixes._artifact_scan import Budget, Counts, PageScan, Span, scan_page
+from pdfremedy.fixes._bounds import bounds_of
+from pdfremedy.fixes._content import ScanLimit
+from pdfremedy.fixes._util import inherited, struct_root
+
+# Operators that may sit between two decorative paths that share one sequence.
+_BETWEEN = frozenset(
+    {"w", "J", "j", "M", "d", "ri", "i", "gs", "CS", "cs", "SC", "SCN"}
+    | {"sc", "scn", "G", "g", "RG", "rg", "K", "k"}
+)
+
+
+_TOO_MUCH = "Page left alone: too much content to read safely."
+
+
+@dataclass
+class _Page:
+    index: int
+    scan: PageScan
+    instructions: list[Any]
+    decorative: list[Span]
+    rects_no_text: int = 0
+    rects_untagged_text: int = 0
+
+
+def _groups(decorative: list[Span], instructions: list[Any]) -> list[tuple[int, int]]:
+    """Ranges (first construction operator, painting operator) to wrap, merging neighbours
+    that have only color or line-style operators between them."""
+    out: list[tuple[int, int]] = []
+    for span in sorted(decorative, key=lambda s: s.start):
+        if out:
+            first, last = out[-1]
+            between = instructions[last + 1 : span.start]
+            if all(
+                isinstance(i, pikepdf.ContentStreamInstruction) and str(i.operator) in _BETWEEN
+                for i in between
+            ):
+                out[-1] = (first, span.end)
+                continue
+        out.append((span.start, span.end))
+    return out
+
+
+def _rewrite(instructions: list[Any], decorative: list[Span]) -> bytes:
+    begin = pikepdf.ContentStreamInstruction([pikepdf.Name.Artifact], pikepdf.Operator("BMC"))
+    end = pikepdf.ContentStreamInstruction([], pikepdf.Operator("EMC"))
+    starts = {a for a, _ in _groups(decorative, instructions)}
+    ends = {b for _, b in _groups(decorative, instructions)}
+    out: list[Any] = []
+    for i, instr in enumerate(instructions):
+        if i in starts:
+            out.append(begin)
+        out.append(instr)
+        if i in ends:
+            out.append(end)
+    return pikepdf.unparse_content_stream(out)
+
+
+def _describe(counts: Counts, rects_no_text: int, rects_untagged_text: int) -> str | None:
+    parts: list[str] = []
+
+    def add(n: int, one: str, many: str) -> None:
+        if n:
+            parts.append(f"{n} {one if n == 1 else many}")
+
+    add(rects_no_text, "rectangle with no text", "rectangles with no text")
+    add(rects_untagged_text, "rectangle behind untagged text", "rectangles behind untagged text")
+    add(counts.curves, "curve", "curves")
+    add(counts.other_paths, "other path", "other paths")
+    add(counts.images, "image", "images")
+    add(counts.shadings, "shading", "shadings")
+    add(counts.untagged_text, "untagged text string", "untagged text strings")
+    add(counts.in_forms, "item in forms", "items in forms")
+    if not parts:
+        return None
+    return (
+        "Left untagged: "
+        + ", ".join(parts)
+        + " (they may be charts, logos or content; tag them or mark them as artifacts by hand)."
+    )
+
+
+class ArtifactsGraphicsPass:
+    """Mark rules, borders and cell shading as artifacts so PDF/UA 7.1-3 stops flagging them."""
+
+    name: ClassVar[str] = "artifacts-graphics"
+    rules: ClassVar[tuple[str, ...]] = ("7.1-3",)
+
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
+        if struct_root(pdf) is None:
+            return PassResult()
+        bounds = bounds_of(pdf, ctx)
+        budget = Budget()
+        form_memo: dict[tuple[int, int], Counts] = {}
+        pages: list[_Page] = []
+        skipped: list[Note] = []
+        total = Counts()
+        for index, page in enumerate(pdf.pages):
+            number = index + 1
+            try:
+                if bounds.problem([index]) is not None:
+                    skipped.append(
+                        Note("Page left alone: too much content to read safely.", number)
+                    )
+                    continue
+                resources = inherited(page.obj, "/Resources")
+                instructions = list(pikepdf.parse_content_stream(page))
+                scan = scan_page(instructions, resources, budget, form_memo)
+            except ScanLimit:
+                skipped.append(Note(_TOO_MUCH, number))
+                break  # the document budget is spent: later pages would not be read either
+            except Exception:
+                skipped.append(Note("Page left alone: its content could not be read.", number))
+                continue
+            if scan.problem is not None:
+                skipped.append(Note(f"Page left alone: {scan.problem}.", number))
+                continue
+            pages.append(_Page(index, scan, instructions, list(scan.thin)))
+
+        self._resolve_boxes(pdf, ctx, pages, skipped)
+
+        changes: list[Note] = []
+        rects_no_text = rects_untagged = 0
+        for p in pages:
+            if p.decorative:
+                data = zlib.compress(_rewrite(p.instructions, p.decorative), 9)
+                stream = pdf.make_stream(data)
+                stream["/Filter"] = pikepdf.Name.FlateDecode
+                pdf.pages[p.index].obj["/Contents"] = stream
+                n = len(p.decorative)
+                changes.append(Note(f"Marked {n} decorative path(s) as artifacts.", p.index + 1))
+            total.add(p.scan.counts)
+            rects_no_text += p.rects_no_text
+            rects_untagged += p.rects_untagged_text
+        pending = list(skipped)
+        summary = _describe(total, rects_no_text, rects_untagged)
+        if summary is not None:
+            pending.append(Note(summary))
+        pending.sort(key=lambda n: (n.page is None, n.page or 0))
+        return PassResult(tuple(changes), tuple(pending))
+
+    @staticmethod
+    def _resolve_boxes(
+        pdf: pikepdf.Pdf, ctx: Context, pages: list[_Page], skipped: list[Note]
+    ) -> None:
+        """Rule 3: decide the rectangles thicker than 2 pt from the text inside them. A page
+        that has such rectangles and whose text positions cannot be matched is left alone."""
+        wanted = {p.index: p.scan for p in pages if p.scan.boxes}
+        if not wanted:
+            return
+        objids = {i: pdf.pages[i].obj.objgen[0] for i in wanted}
+        found = read_chars(ctx.source, objids)
+        dropped: set[int] = set()
+        for p in pages:
+            if p.index not in wanted:
+                continue
+            chars = found.get(p.index)
+            note = _check_page(pdf, p, chars)
+            if note is not None:
+                skipped.append(Note(note, p.index + 1))
+                dropped.add(p.index)
+        pages[:] = [p for p in pages if p.index not in dropped]
+
+
+def _check_page(pdf: pikepdf.Pdf, p: _Page, chars: PageChars | None) -> str | None:
+    """Apply rule 3 to one page. Returns why the page must be left alone, or None."""
+    if chars is None:
+        return "Page left alone: the text positions could not be read."
+    obj = pdf.pages[p.index].obj
+    box = inherited(obj, "/MediaBox")
+    try:
+        ours = [float(v) for v in box]
+        rotate = inherited(obj, "/Rotate")
+        ours_rotate = (int(rotate) if rotate is not None else 0) % 360
+        ours_rotate = ours_rotate if ours_rotate in (90, 180, 270) else 0
+    except Exception:
+        return "Page left alone: the page size could not be read."
+    if not same_box(ours, chars.mediabox) or ours_rotate != chars.rotate:
+        return "Page left alone: the text positions do not match the page."
+    if chars.truncated:
+        return "Page left alone: too much text to check."
+    budget = [20_000_000]
+    for span in p.scan.boxes:
+        got = chars.inside(span.bbox, budget)
+        if got is None:
+            return "Page left alone: too much text to check."
+        total, untagged = got
+        if total and not untagged:
+            p.decorative.append(span)
+        elif total:
+            p.rects_untagged_text += 1
+        else:
+            p.rects_no_text += 1
+    return None

@@ -1,0 +1,148 @@
+"""Where the characters of a page are, and whether each one is inside marked content.
+
+pdfminer tracks the text matrix, fonts and widths, which the pass does not want to redo. A
+subclass of its page aggregator records, for every character it renders, the centre of the
+character (in pdfminer's page space) and whether a tagged or artifact sequence encloses it.
+"""
+
+from __future__ import annotations
+
+import bisect
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from pdfminer.converter import PDFPageAggregator
+from pdfminer.layout import LTChar
+from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
+from pdfminer.pdfpage import PDFPage
+from pdfminer.psparser import PSLiteral
+
+from pdfremedy.fixes._linktext import Rect, number, to_layout_space
+
+MAX_CHARS_PER_PAGE = 1_000_000
+MAX_CHECKS = 20_000_000  # (rectangle, character) pairs looked at for one page
+
+
+def _resolve(obj: Any) -> Any:
+    resolve = getattr(obj, "resolve", None)
+    return resolve() if callable(resolve) else obj
+
+
+def _lookup(mapping: Any, key: str) -> Any:
+    return _resolve(mapping.get(key)) if isinstance(mapping, dict) else None  # pyright: ignore[reportUnknownMemberType]
+
+
+def _tagged(tag: Any, props: Any, properties: Any) -> bool:
+    """True if the sequence is an artifact or carries an MCID."""
+    if isinstance(tag, PSLiteral) and tag.name == "Artifact":
+        return True
+    if isinstance(props, PSLiteral):  # a name in the page's /Properties
+        props = _lookup(properties, str(props.name))
+    if isinstance(props, dict):
+        n = number(_lookup(props, "MCID"))
+        return n is not None and n >= 0
+    return False
+
+
+class _Recorder(PDFPageAggregator):
+    def __init__(self, rsrcmgr: PDFResourceManager) -> None:
+        super().__init__(rsrcmgr, laparams=None)
+        self.stack: list[bool] = []
+        self.centres: list[tuple[float, float, bool]] = []
+        self.properties: Any = None
+
+    def begin_page(self, page: Any, ctm: Any) -> None:
+        super().begin_page(page, ctm)
+        self.stack = []
+        self.centres = []
+        res: Any = getattr(page, "resources", None)
+        self.properties = _lookup(res, "Properties")
+
+    def begin_tag(self, tag: Any, props: Any = None) -> None:
+        self.stack.append(_tagged(tag, props, self.properties))
+
+    def end_tag(self) -> None:
+        if self.stack:
+            self.stack.pop()
+
+    def render_char(self, *args: Any, **kwargs: Any) -> float:
+        adv = super().render_char(*args, **kwargs)
+        if len(self.centres) < MAX_CHARS_PER_PAGE:
+            objs: Any = getattr(self.cur_item, "_objs", [])
+            item = objs[-1] if objs else None
+            if isinstance(item, LTChar):
+                x0, y0, x1, y1 = item.bbox
+                self.centres.append(((x0 + x1) / 2, (y0 + y1) / 2, any(self.stack)))
+        return adv
+
+
+@dataclass(frozen=True)
+class PageChars:
+    """Characters of one page in pdfminer's page space, sorted by x, with the page's boxes."""
+
+    mediabox: tuple[float, float, float, float]
+    rotate: int
+    xs: list[float]
+    centres: list[tuple[float, float, bool]]
+    truncated: bool
+
+    def inside(self, user_rect: Rect, budget: list[int]) -> tuple[int, int] | None:
+        """``(characters, untagged characters)`` whose centre is inside ``user_rect`` (default
+        user space). None when ``budget`` (one element, shared by the page) runs out."""
+        x0, y0, x1, y1 = to_layout_space(user_rect, self.mediabox, self.rotate)
+        lo = bisect.bisect_left(self.xs, x0)
+        hi = bisect.bisect_right(self.xs, x1)
+        budget[0] -= hi - lo
+        if budget[0] < 0:
+            return None
+        total = untagged = 0
+        for i in range(lo, hi):
+            _, cy, covered = self.centres[i]
+            if y0 <= cy <= y1:
+                total += 1
+                untagged += not covered
+        return total, untagged
+
+
+def read_chars(path: Path, pages: dict[int, int]) -> dict[int, PageChars]:
+    """Characters for the requested pages. ``pages`` maps a 0-based index to the object number
+    of the page, which must match what pdfminer finds there. Missing keys could not be read."""
+    out: dict[int, PageChars] = {}
+    if not pages:
+        return out
+    rsrc = PDFResourceManager()
+    device = _Recorder(rsrc)
+    interp = PDFPageInterpreter(rsrc, device)
+    last = max(pages)
+    try:
+        with path.open("rb") as fh:
+            for index, page in enumerate(PDFPage.get_pages(fh, check_extractable=False)):
+                if index > last:
+                    break
+                if pages.get(index) != page.pageid:
+                    continue
+                try:
+                    interp.process_page(page)
+                    mb = tuple(float(v) for v in page.mediabox)
+                    if len(mb) != 4:
+                        continue
+                    rotate = page.rotate if page.rotate in (90, 180, 270) else 0
+                    order = sorted(device.centres, key=lambda c: c[0])
+                    out[index] = PageChars(
+                        (mb[0], mb[1], mb[2], mb[3]),
+                        rotate,
+                        [c[0] for c in order],
+                        order,
+                        len(device.centres) >= MAX_CHARS_PER_PAGE,
+                    )
+                except Exception:  # noqa: S112  (a page pdfminer cannot read stays unread)
+                    continue
+    except Exception:  # noqa: S110  (a file pdfminer cannot read: keep what we have)
+        pass
+    return out
+
+
+def same_box(a: Sequence[float], b: Sequence[float]) -> bool:
+    return len(a) == 4 and len(b) == 4 and all(abs(x - y) < 1e-3 for x, y in zip(a, b, strict=True))

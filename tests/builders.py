@@ -201,3 +201,47 @@ def bomb(path: Path, megabytes: int = 400, text: str | None = None) -> Path:
     page = add_page(pdf, "q Q")
     page.Contents = pdf.make_stream(b"".join(chunks), Filter=Name.FlateDecode)
     return save(pdf, path)
+
+
+# ---- pages for the artifacts-graphics tests -------------------------------------------------
+
+
+def tagged_run(text: str, x: float, y: float, mcid: int = 0, size: float = 12) -> str:
+    """One short tagged text string at (x, y)."""
+    return f"/P <</MCID {mcid}>> BDC BT /F1 {size} Tf {x} {y} Td ({esc(text)}) Tj ET EMC"
+
+
+def loose_run(text: str, x: float, y: float, size: float = 12) -> str:
+    """One short text string that is not inside marked content."""
+    return f"BT /F1 {size} Tf {x} {y} Td ({esc(text)}) Tj ET"
+
+
+def operators(path: Path, page: int = 0) -> list[tuple[str, tuple[str, ...]]]:
+    """(operator, operands as text) for every instruction of a page's content."""
+    out: list[tuple[str, tuple[str, ...]]] = []
+    with pikepdf.open(path) as pdf:
+        for ins in pikepdf.parse_content_stream(pdf.pages[page]):
+            if isinstance(ins, pikepdf.ContentStreamInlineImage):
+                out.append(("BI", ()))
+            else:
+                out.append((str(ins.operator), tuple(str(o) for o in ins.operands)))
+    return out
+
+
+def render(path: Path, dpi: int = 72) -> list[tuple[tuple[int, int], bytes]]:
+    """Pixels of every page, rendered with pdftoppm."""
+    import subprocess
+    import tempfile
+
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run(
+            ["pdftoppm", "-r", str(dpi), "-png", str(path), f"{d}/p"], check=True, timeout=120
+        )
+        pages: list[tuple[tuple[int, int], bytes]] = []
+        for f in sorted(Path(d).glob("p-*.png")):
+            with Image.open(f) as im:
+                rgb = im.convert("RGB")
+                pages.append((rgb.size, rgb.tobytes()))
+    return pages

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from pdfremedy.core.model import Pass
+from pdfremedy.fixes.artifacts_graphics import ArtifactsGraphicsPass
 from pdfremedy.fixes.cidset import CidSetPass
 from pdfremedy.fixes.lang import LangPass
 from pdfremedy.fixes.link_contents import LinkContentsPass
@@ -19,4 +20,5 @@ REGISTRY: dict[str, Callable[[], Pass]] = {
     TabsOrderPass.name: TabsOrderPass,
     CidSetPass.name: CidSetPass,
     LinkContentsPass.name: LinkContentsPass,
+    ArtifactsGraphicsPass.name: ArtifactsGraphicsPass,
 }
