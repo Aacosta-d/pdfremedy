@@ -1,0 +1,64 @@
+"""artifacts-graphics: the conservative limits of rules 1 and 2 (shape, line width, dense
+patterns, lines through text)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from builders import operators, save, tagged_pdf, tagged_run
+from pikepdf import Dictionary
+
+from pdfremedy.core.model import PassResult
+from pdfremedy.core.pipeline import run_pipeline
+from pdfremedy.fixes.artifacts_graphics import ArtifactsGraphicsPass
+
+TEXT = tagged_run("Hello world", 50, 700)
+
+
+def run(tmp_path: Path, content: str) -> tuple[PassResult, Path, Path]:
+    src = save(tagged_pdf([content]), tmp_path / "in.pdf")
+    out = tmp_path / "out.pdf"
+    res = run_pipeline([ArtifactsGraphicsPass()], src, out)
+    return res.results["artifacts-graphics"], src, out
+
+
+def artifacts(path: Path) -> int:
+    return sum(1 for op, args in operators(path) if op == "BMC" and args == ("/Artifact",))
+
+
+def untouched(tmp_path: Path, content: str) -> PassResult:
+    res, src, out = run(tmp_path, content)
+    assert res.changes == ()
+    assert out.read_bytes() == src.read_bytes()
+    return res
+
+
+def test_qr_like_grid_of_tiny_squares_is_left(tmp_path: Path) -> None:
+    cells = " ".join(f"{100 + 2 * i} {100 + 2 * j} 1 1 re f" for i in range(10) for j in range(10))
+    untouched(tmp_path, f"{TEXT}\n{cells}")
+
+
+def test_short_thin_rectangle_is_left(tmp_path: Path) -> None:
+    untouched(tmp_path, "100 100 5 1 re f 200 200 30 6 re f")
+
+
+def test_wide_stroked_line_is_left(tmp_path: Path) -> None:
+    untouched(tmp_path, f"{TEXT}\n20 w 50 600 m 550 600 l S")
+
+
+def test_line_width_from_graphics_state_and_matrix_counts(tmp_path: Path) -> None:
+    pdf = tagged_pdf(["/G0 gs 50 600 m 550 600 l S", "q 10 0 0 10 0 0 cm 5 60 m 55 60 l S Q"])
+    pdf.pages[0].Resources.ExtGState = Dictionary(G0=Dictionary(LW=12))
+    src = save(pdf, tmp_path / "in.pdf")
+    out = tmp_path / "out.pdf"
+    res = run_pipeline([ArtifactsGraphicsPass()], src, out).results["artifacts-graphics"]
+    assert res.changes == ()  # page 1 by /LW, page 2 by 1 pt x 10
+
+
+def test_line_width_is_restored_by_q(tmp_path: Path) -> None:
+    _, _, out = run(tmp_path, f"{TEXT}\nq 20 w Q 50 600 m 550 600 l S")
+    assert artifacts(out) == 1
+
+
+def test_short_line_is_left(tmp_path: Path) -> None:
+    untouched(tmp_path, f"{TEXT}\n50 600 m 54 600 l S")

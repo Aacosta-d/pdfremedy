@@ -9,6 +9,7 @@ Positions are in default user space: every point goes through the current matrix
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -20,6 +21,8 @@ from pdfremedy.fixes._linktext import number
 from pdfremedy.fixes._util import get, is_dict
 
 THIN = 2.0  # points
+MIN_LINE = 6.0  # points: a shorter mark is a dot or a speck, not a rule
+LINE_RATIO = 5.0  # a rule is at least this many times longer than it is thick
 
 
 MAX_OPERATORS = 1_000_000  # per document; the interpreter costs about 10 us an operator
@@ -125,6 +128,10 @@ class PageScan:
     counts: Counts = field(default_factory=Counts)
     left: list[Rect] = field(default_factory=lambda: [])
     """Boxes of the paths counted in ``counts`` (curves, other paths); for the review tool."""
+    rejected_rects: int = 0
+    """Thin rectangles that are not line-like (too short or too square): rule 2."""
+    rejected_lines: int = 0
+    """Straight lines that are too wide once the line width counts, or too short: rule 1."""
     problem: str | None = None
 
 
@@ -237,7 +244,14 @@ def _is_rectangle(pts: Sequence[tuple[float, float]]) -> bool:
     return True
 
 
-def _classify(path: _Path, op: str, index: int, scan: PageScan) -> None:
+def line_scale(ctm: Matrix) -> float:
+    """A conservative factor for how much the matrix magnifies a length: the larger of the
+    area scale and the scale along each axis."""
+    a, b, c, d = ctm[:4]
+    return max(math.sqrt(abs(a * d - b * c)), math.hypot(a, b), math.hypot(c, d))
+
+
+def _classify(path: _Path, op: str, index: int, scan: PageScan, ctm: Matrix, width: float) -> None:
     """Decide what a painted path outside marked content is, and record it."""
     if path.subs == 0:
         return
@@ -257,17 +271,29 @@ def _classify(path: _Path, op: str, index: int, scan: PageScan) -> None:
     # Rule 1: a single straight segment, stroked.
     if not path.is_re and len(pts) == 2 and op in _STROKE:
         box = _bbox(pts)
-        if min(box[2] - box[0], box[3] - box[1]) <= THIN + _EPS:
-            scan.thin.append(Span(path.start, index, box))
-        else:
+        short = min(box[2] - box[0], box[3] - box[1])
+        if short > THIN + _EPS:
             leave("other_paths")
+            return
+        length = math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
+        if max(short, abs(width) * line_scale(ctm)) > THIN + _EPS or length < MIN_LINE - _EPS:
+            scan.rejected_lines += 1
+            leave("other_paths")
+            return
+        scan.thin.append(Span(path.start, index, box))
         return
     fill_ok = op in _FILL | _FILL_STROKE if path.is_re else op in _FILL
     if fill_ok and (path.is_re or _is_rectangle(pts)):
         box = _bbox(pts)
         span = Span(path.start, index, box)
-        if min(box[2] - box[0], box[3] - box[1]) <= THIN + _EPS:
-            scan.thin.append(span)  # rule 2: thin, whatever its direction
+        short = min(box[2] - box[0], box[3] - box[1])
+        long = max(box[2] - box[0], box[3] - box[1])
+        if short <= THIN + _EPS:
+            if long >= LINE_RATIO * short - _EPS and long >= MIN_LINE - _EPS:
+                scan.thin.append(span)  # rule 2: line-like, whatever its direction
+            else:
+                scan.rejected_rects += 1  # a dot or a square, maybe part of a code
+                leave("other_paths")
         elif _is_rectangle(pts):
             scan.boxes.append(span)  # rule 3 needs the text on the page
         else:
@@ -333,6 +359,14 @@ def _count_form(
     return out
 
 
+def _ext_line_width(resources: Any, ops: Sequence[Any]) -> float | None:
+    """The /LW of the named ExtGState, if it has one."""
+    if len(ops) != 1 or not isinstance(ops[0], pikepdf.Name):
+        return None
+    state = get(get(resources, "/ExtGState"), str(ops[0]))
+    return number(get(state, "/LW")) if is_dict(state) else None
+
+
 def scan_page(
     instructions: Sequence[Any],
     resources: Any,
@@ -343,7 +377,8 @@ def scan_page(
     when the content cannot be trusted (unbalanced marked content, unreadable operands)."""
     scan = PageScan()
     ctm = IDENTITY
-    stack: list[Matrix] = []
+    stack: list[tuple[Matrix, float]] = []
+    width = 1.0  # line width, in the units of the matrix at the time of painting
     mc = 0
     in_text = False
     path: _Path | None = None
@@ -375,14 +410,22 @@ def scan_page(
                 finished, path = path, None
                 if op == "n" or mc or finished.in_text or in_text:
                     continue
-                _classify(finished, op, index, scan)
+                _classify(finished, op, index, scan, ctm, width)
                 continue
             path.broken = True  # something other than path building inside a path
         if op == "q":
-            stack.append(ctm)
+            stack.append((ctm, width))
         elif op == "Q":
             if stack:
-                ctm = stack.pop()
+                ctm, width = stack.pop()
+        elif op == "w":
+            v = _numbers(ops, 1)
+            if v is not None:
+                width = v[0]
+        elif op == "gs":
+            lw = _ext_line_width(resources, ops)
+            if lw is not None:
+                width = lw
         elif op == "cm":
             v = _numbers(ops, 6)
             if v is None:
