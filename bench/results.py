@@ -24,6 +24,7 @@ def _structure(d: dict[str, Any]) -> StructureCounts:
         d["tagged"],
         d.get("content_parse_errors", 0),
         d.get("depth_cap_hits", 0),
+        d.get("broken_annot_refs", 0),
     )
 
 
