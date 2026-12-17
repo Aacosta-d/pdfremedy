@@ -15,7 +15,7 @@ come from ``re``. Everything else is left as it is and counted in the report.
 from __future__ import annotations
 
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 import pikepdf
@@ -25,6 +25,7 @@ from pdfremedy.fixes._artifact_chars import PageChars, read_chars, same_box
 from pdfremedy.fixes._artifact_scan import Budget, Counts, PageScan, Span, scan_page
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit
+from pdfremedy.fixes._linktext import Rect
 from pdfremedy.fixes._util import inherited, struct_root
 
 # Operators that may sit between two decorative paths that share one sequence.
@@ -38,13 +39,15 @@ _TOO_MUCH = "Page left alone: too much content to read safely."
 
 
 @dataclass
-class _Page:
+class PageAnalysis:
     index: int
     scan: PageScan
     instructions: list[Any]
     decorative: list[Span]
     rects_no_text: int = 0
     rects_untagged_text: int = 0
+    left: list[Rect] = field(default_factory=lambda: [])
+    """Boxes of the untagged paths the pass did not mark (for the review tool)."""
 
 
 def _groups(decorative: list[Span], instructions: list[Any]) -> list[tuple[int, int]]:
@@ -113,36 +116,8 @@ class ArtifactsGraphicsPass:
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
         if struct_root(pdf) is None:
             return PassResult()
-        bounds = bounds_of(pdf, ctx)
-        budget = Budget()
-        form_memo: dict[tuple[int, int], Counts] = {}
-        pages: list[_Page] = []
-        skipped: list[Note] = []
+        pages, skipped = analyse(pdf, ctx)
         total = Counts()
-        for index, page in enumerate(pdf.pages):
-            number = index + 1
-            try:
-                if bounds.problem([index]) is not None:
-                    skipped.append(
-                        Note("Page left alone: too much content to read safely.", number)
-                    )
-                    continue
-                resources = inherited(page.obj, "/Resources")
-                instructions = list(pikepdf.parse_content_stream(page))
-                scan = scan_page(instructions, resources, budget, form_memo)
-            except ScanLimit:
-                skipped.append(Note(_TOO_MUCH, number))
-                break  # the document budget is spent: later pages would not be read either
-            except Exception:
-                skipped.append(Note("Page left alone: its content could not be read.", number))
-                continue
-            if scan.problem is not None:
-                skipped.append(Note(f"Page left alone: {scan.problem}.", number))
-                continue
-            pages.append(_Page(index, scan, instructions, list(scan.thin)))
-
-        self._resolve_boxes(pdf, ctx, pages, skipped)
-
         changes: list[Note] = []
         rects_no_text = rects_untagged = 0
         for p in pages:
@@ -163,30 +138,60 @@ class ArtifactsGraphicsPass:
         pending.sort(key=lambda n: (n.page is None, n.page or 0))
         return PassResult(tuple(changes), tuple(pending))
 
-    @staticmethod
-    def _resolve_boxes(
-        pdf: pikepdf.Pdf, ctx: Context, pages: list[_Page], skipped: list[Note]
-    ) -> None:
-        """Rule 3: decide the rectangles thicker than 2 pt from the text inside them. A page
-        that has such rectangles and whose text positions cannot be matched is left alone."""
-        wanted = {p.index: p.scan for p in pages if p.scan.boxes}
-        if not wanted:
-            return
-        objids = {i: pdf.pages[i].obj.objgen[0] for i in wanted}
-        found = read_chars(ctx.source, objids)
-        dropped: set[int] = set()
-        for p in pages:
-            if p.index not in wanted:
+
+def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[Note]]:
+    """Find what each readable page holds. Returns the pages that can be rewritten and a note
+    for every page that was left alone. Nothing in ``pdf`` changes."""
+    bounds = bounds_of(pdf, ctx)
+    budget = Budget()
+    form_memo: dict[tuple[int, int], Counts] = {}
+    pages: list[PageAnalysis] = []
+    skipped: list[Note] = []
+    for index, page in enumerate(pdf.pages):
+        number = index + 1
+        try:
+            if bounds.problem([index]) is not None:
+                skipped.append(Note(_TOO_MUCH, number))
                 continue
-            chars = found.get(p.index)
-            note = _check_page(pdf, p, chars)
-            if note is not None:
-                skipped.append(Note(note, p.index + 1))
-                dropped.add(p.index)
-        pages[:] = [p for p in pages if p.index not in dropped]
+            resources = inherited(page.obj, "/Resources")
+            instructions = list(pikepdf.parse_content_stream(page))
+            scan = scan_page(instructions, resources, budget, form_memo)
+        except ScanLimit:
+            skipped.append(Note(_TOO_MUCH, number))
+            break  # the document budget is spent: later pages would not be read either
+        except Exception:
+            skipped.append(Note("Page left alone: its content could not be read.", number))
+            continue
+        if scan.problem is not None:
+            skipped.append(Note(f"Page left alone: {scan.problem}.", number))
+            continue
+        pages.append(PageAnalysis(index, scan, instructions, list(scan.thin), left=list(scan.left)))
+    _resolve_boxes(pdf, ctx, pages, skipped)
+    return pages, skipped
 
 
-def _check_page(pdf: pikepdf.Pdf, p: _Page, chars: PageChars | None) -> str | None:
+def _resolve_boxes(
+    pdf: pikepdf.Pdf, ctx: Context, pages: list[PageAnalysis], skipped: list[Note]
+) -> None:
+    """Rule 3: decide the rectangles thicker than 2 pt from the text inside them. A page
+    that has such rectangles and whose text positions cannot be matched is left alone."""
+    wanted = {p.index: p.scan for p in pages if p.scan.boxes}
+    if not wanted:
+        return
+    objids = {i: pdf.pages[i].obj.objgen[0] for i in wanted}
+    found = read_chars(ctx.source, objids)
+    dropped: set[int] = set()
+    for p in pages:
+        if p.index not in wanted:
+            continue
+        note = _check_page(pdf, p, found.get(p.index))
+        if note is not None:
+            skipped.append(Note(note, p.index + 1))
+            dropped.add(p.index)
+    pages[:] = [p for p in pages if p.index not in dropped]
+
+
+def _check_page(pdf: pikepdf.Pdf, p: PageAnalysis, chars: PageChars | None) -> str | None:
     """Apply rule 3 to one page. Returns why the page must be left alone, or None."""
     if chars is None:
         return "Page left alone: the text positions could not be read."
@@ -211,8 +216,10 @@ def _check_page(pdf: pikepdf.Pdf, p: _Page, chars: PageChars | None) -> str | No
         total, untagged = got
         if total and not untagged:
             p.decorative.append(span)
-        elif total:
-            p.rects_untagged_text += 1
         else:
-            p.rects_no_text += 1
+            p.left.append(span.bbox)
+            if total:
+                p.rects_untagged_text += 1
+            else:
+                p.rects_no_text += 1
     return None

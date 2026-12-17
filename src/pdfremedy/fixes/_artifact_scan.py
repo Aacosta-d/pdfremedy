@@ -118,8 +118,10 @@ class PageScan:
     thin: list[Span] = field(default_factory=lambda: [])
     """Decorative without looking at text (rules 1 and 2)."""
     boxes: list[Span] = field(default_factory=lambda: [])
-    """Axis-aligned filled rectangles thicker than 2 pt; if only tagged text is in them."""
+    """Filled rectangles thicker than 2 pt: decorative if only tagged text is in them."""
     counts: Counts = field(default_factory=Counts)
+    left: list[Rect] = field(default_factory=lambda: [])
+    """Boxes of the paths counted in ``counts`` (curves, other paths); for the review tool."""
     problem: str | None = None
 
 
@@ -135,8 +137,29 @@ class _Path:
     curve: bool = False
     clip: bool = False
     broken: bool = False
+    box: Rect | None = None  # hull of every point, control points included
+
+    def _grow(self, x: float, y: float) -> None:
+        b = self.box
+        self.box = (
+            (x, y, x, y) if b is None else (min(b[0], x), min(b[1], y), max(b[2], x), max(b[3], y))
+        )
 
     def build(self, op: str, ops: Sequence[Any], ctm: Matrix) -> None:
+        count = {"m": 2, "l": 2, "c": 6, "v": 4, "y": 4}.get(op)
+        if count is not None:
+            nums = _numbers(ops, count) or []
+            for i in range(0, len(nums), 2):
+                self._grow(*_apply(ctm, nums[i], nums[i + 1]))
+        elif op == "re":
+            nums = _numbers(ops, 4)
+            if nums is not None:
+                x, y, w, h = nums
+                for cx, cy in ((x, y), (x + w, y), (x + w, y + h), (x, y + h)):
+                    self._grow(*_apply(ctm, cx, cy))
+        self._build(op, ops, ctm)
+
+    def _build(self, op: str, ops: Sequence[Any], ctm: Matrix) -> None:
         if op == "m":
             v = _numbers(ops, 2)
             if v is None:
@@ -215,14 +238,17 @@ def _classify(path: _Path, op: str, index: int, scan: PageScan) -> None:
     """Decide what a painted path outside marked content is, and record it."""
     if path.subs == 0:
         return
-    if path.broken or path.clip:
-        scan.counts.other_paths += 1
+
+    def leave(kind: str) -> None:
+        setattr(scan.counts, kind, getattr(scan.counts, kind) + 1)
+        if path.box is not None:
+            scan.left.append(path.box)
+
+    if path.broken or path.clip or path.subs != 1:
+        leave("other_paths")
         return
     if path.curve:
-        scan.counts.curves += 1
-        return
-    if path.subs != 1:
-        scan.counts.other_paths += 1
+        leave("curves")
         return
     pts = path.pts
     # Rule 1: a single straight segment, stroked.
@@ -230,8 +256,8 @@ def _classify(path: _Path, op: str, index: int, scan: PageScan) -> None:
         box = _bbox(pts)
         if min(box[2] - box[0], box[3] - box[1]) <= THIN + _EPS:
             scan.thin.append(Span(path.start, index, box))
-            return
-        scan.counts.other_paths += 1
+        else:
+            leave("other_paths")
         return
     fill_ok = op in _FILL | _FILL_STROKE if path.is_re else op in _FILL
     if fill_ok and (path.is_re or _is_rectangle(pts)):
@@ -242,9 +268,9 @@ def _classify(path: _Path, op: str, index: int, scan: PageScan) -> None:
         elif _is_rectangle(pts):
             scan.boxes.append(span)  # rule 3 needs the text on the page
         else:
-            scan.counts.other_paths += 1  # a re under a rotation or shear
+            leave("other_paths")  # a re under a rotation or shear
         return
-    scan.counts.other_paths += 1
+    leave("other_paths")
 
 
 def _count_form(
