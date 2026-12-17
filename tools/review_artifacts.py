@@ -1,12 +1,15 @@
 """Draw what the artifacts-graphics pass would mark, to check by eye that nothing carries meaning.
 
-    uv run python tools/review_artifacts.py DIR_OR_FILE [--sample 20 --seed 1] [--out DIR]
+    uv run python tools/review_artifacts.py DIR_OR_FILE [--sample 20 --seed 1] [--ids ID ...]
+        [--out DIR]
 
 For each PDF the pass runs in memory (nothing is written to the file). Every page it changes is
 rendered with pdftoppm at 72 dpi, and the paths it would mark as artifacts are outlined in red.
 Untagged paths it leaves alone (rectangles with no text, curves, other shapes) are outlined in
 blue. PNGs go to --out (default ./review-artifacts). With --sample N, files are taken in a
-seeded random order until N of them have a page the pass changes.
+seeded random order until N of them have a page the pass changes. With --ids, only files
+whose name contains one of the ids are reviewed. Lines the pass leaves alone because they are
+part of a dense pattern or cross text are outlined in blue too.
 """
 
 from __future__ import annotations
@@ -120,6 +123,7 @@ def main() -> int:
     ap.add_argument("target", type=Path, help="a PDF or a folder of PDFs")
     ap.add_argument("--sample", type=int, default=0, help="stop after N files that change")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--ids", nargs="+", default=[], help="only files whose name has one of these")
     ap.add_argument("--max-mb", type=float, default=8.0, help="skip bigger files")
     ap.add_argument("--out", type=Path, default=Path("review-artifacts"))
     args = ap.parse_args()
@@ -130,6 +134,8 @@ def main() -> int:
             p for p in args.target.rglob("*.pdf") if p.stat().st_size <= args.max_mb * 1024 * 1024
         )
     )
+    if args.ids:
+        files = [f for f in files if any(i in f.name for i in args.ids)]
     if args.sample:
         random.Random(args.seed).shuffle(files)  # noqa: S311 (a reproducible sample)
     args.out.mkdir(parents=True, exist_ok=True)

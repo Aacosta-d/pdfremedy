@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from builders import operators, save, tagged_pdf, tagged_run
 from pikepdf import Dictionary
 
@@ -42,6 +43,23 @@ def test_short_thin_rectangle_is_left(tmp_path: Path) -> None:
     untouched(tmp_path, "100 100 5 1 re f 200 200 30 6 re f")
 
 
+def test_barcode_of_parallel_thin_rectangles_is_left_and_counted(tmp_path: Path) -> None:
+    bars = " ".join(f"{100 + 2 * i} 100 1 40 re f" for i in range(20))
+    res = untouched(tmp_path, f"{TEXT}\n{bars}")
+    assert "1 pattern of many parallel lines (they may be barcodes)" in res.pending[-1].message
+
+
+def test_barcode_of_stroked_lines_is_left(tmp_path: Path) -> None:
+    bars = " ".join(f"{100 + 2 * i} 100 m {100 + 2 * i} 140 l S" for i in range(12))
+    untouched(tmp_path, f"{TEXT}\n{bars}")
+
+
+def test_eleven_parallel_lines_are_still_marked(tmp_path: Path) -> None:
+    bars = " ".join(f"{100 + 2 * i} 100 m {100 + 2 * i} 140 l S" for i in range(11))
+    _, _, out = run(tmp_path, f"{TEXT}\n{bars}")
+    assert artifacts(out) >= 1
+
+
 def test_wide_stroked_line_is_left(tmp_path: Path) -> None:
     untouched(tmp_path, f"{TEXT}\n20 w 50 600 m 550 600 l S")
 
@@ -64,21 +82,18 @@ def test_short_line_is_left(tmp_path: Path) -> None:
     untouched(tmp_path, f"{TEXT}\n50 600 m 54 600 l S")
 
 
-def test_barcode_of_parallel_thin_rectangles_is_left_and_counted(tmp_path: Path) -> None:
-    bars = " ".join(f"{100 + 2 * i} 100 1 40 re f" for i in range(20))
-    res = untouched(tmp_path, f"{TEXT}\n{bars}")
-    assert "1 pattern of many parallel lines (they may be barcodes)" in res.pending[-1].message
+def test_strikethrough_is_left_and_counted(tmp_path: Path) -> None:
+    res = untouched(tmp_path, f"{TEXT}\n0 0 0 RG 45 704 m 125 704 l S")
+    assert "1 line through text (they may be strikethrough)" in res.pending[-1].message
 
 
-def test_barcode_of_stroked_lines_is_left(tmp_path: Path) -> None:
-    bars = " ".join(f"{100 + 2 * i} 100 m {100 + 2 * i} 140 l S" for i in range(12))
-    untouched(tmp_path, f"{TEXT}\n{bars}")
+def test_strikethrough_rectangle_is_left(tmp_path: Path) -> None:
+    untouched(tmp_path, f"{TEXT}\n45 704 80 1 re f")
 
 
-def test_eleven_parallel_lines_are_still_marked(tmp_path: Path) -> None:
-    bars = " ".join(f"{100 + 2 * i} 100 m {100 + 2 * i} 140 l S" for i in range(11))
-    _, _, out = run(tmp_path, f"{TEXT}\n{bars}")
-    assert artifacts(out) >= 1
+def test_underline_below_the_baseline_is_marked(tmp_path: Path) -> None:
+    res, _, out = run(tmp_path, f"{TEXT}\n45 698 m 125 698 l S")
+    assert res.changes and artifacts(out) == 1
 
 
 def test_table_borders_are_marked(tmp_path: Path) -> None:
@@ -93,3 +108,15 @@ def test_table_borders_are_marked(tmp_path: Path) -> None:
 def test_double_rule_is_marked(tmp_path: Path) -> None:
     res, _, _ = run(tmp_path, f"{TEXT}\n50 600 m 550 600 l S 50 602 m 550 602 l S")
     assert res.changes[0].message == "Marked 2 decorative path(s) as artifacts."
+
+
+def test_unreadable_text_leaves_a_page_with_horizontal_lines_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdfremedy.fixes import artifacts_graphics
+
+    monkeypatch.setattr(artifacts_graphics, "read_chars", lambda *a, **k: {})
+    res, src, out = run(tmp_path, f"{TEXT}\n50 600 m 550 600 l S")
+    assert res.changes == ()
+    assert out.read_bytes() == src.read_bytes()
+    assert res.pending[0].page == 1

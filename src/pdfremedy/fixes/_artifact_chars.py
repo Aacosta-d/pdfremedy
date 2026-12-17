@@ -57,12 +57,14 @@ class _Recorder(PDFPageAggregator):
         self.spent = 0  # characters of the pages already read
         self.stack: list[bool] = []
         self.centres: list[tuple[float, float, bool]] = []
+        self.boxes: list[Rect] = []  # the box of each entry of ``centres``
         self.properties: Any = None
 
     def begin_page(self, page: Any, ctm: Any) -> None:
         super().begin_page(page, ctm)
         self.stack = []
         self.centres = []
+        self.boxes = []
         res: Any = getattr(page, "resources", None)
         self.properties = _lookup(res, "Properties")
 
@@ -84,6 +86,7 @@ class _Recorder(PDFPageAggregator):
         if isinstance(item, LTChar):
             x0, y0, x1, y1 = item.bbox
             self.centres.append(((x0 + x1) / 2, (y0 + y1) / 2, any(self.stack)))
+            self.boxes.append((x0, y0, x1, y1))
         return adv
 
 
@@ -95,6 +98,32 @@ class PageChars:
     rotate: int
     xs: list[float]
     centres: list[tuple[float, float, bool]]
+    boxes: list[Rect]
+    """The box of each character, in the same order as ``centres``."""
+
+    def through_text(self, user_rect: Rect, budget: list[int]) -> bool | None:
+        """True if a horizontal line (``user_rect``, default user space) runs through the
+        middle of text: a character whose box the line crosses between 30% and 70% of its
+        height, and which lies inside the line's length. None when ``budget`` runs out."""
+        x0, y0, x1, y1 = to_layout_space(user_rect, self.mediabox, self.rotate)
+        if x1 - x0 < y1 - y0:
+            return False  # not horizontal on the page as pdfminer sees it
+        y = (y0 + y1) / 2
+        lo = bisect.bisect_left(self.xs, x0)
+        hi = bisect.bisect_right(self.xs, x1)
+        budget[0] -= hi - lo
+        if budget[0] < 0:
+            return None
+        for i in range(lo, hi):
+            bx0, by0, bx1, by1 = self.boxes[i]
+            width, height = bx1 - bx0, by1 - by0
+            if width <= 0 or height <= 0:
+                continue
+            if min(bx1, x1) - max(bx0, x0) < width - 1e-3:
+                continue
+            if by0 <= y <= by1 and 0.3 <= (y - by0) / height <= 0.7:
+                return True
+        return False
 
     def inside(self, user_rect: Rect, budget: list[int]) -> tuple[int, int] | None:
         """``(characters, untagged characters)`` whose centre is inside ``user_rect`` (default
@@ -137,13 +166,18 @@ def read_chars(path: Path, pages: dict[int, int]) -> dict[int, PageChars]:
                     if len(mb) != 4:
                         continue
                     rotate = page.rotate if page.rotate in (90, 180, 270) else 0
-                    order = sorted(device.centres, key=lambda c: c[0])
+                    order_ix = sorted(
+                        range(len(device.centres)), key=lambda k: device.centres[k][0]
+                    )
+                    order = [device.centres[k] for k in order_ix]
+                    boxes = [device.boxes[k] for k in order_ix]
                     device.spent += len(device.centres)
                     out[index] = PageChars(
                         (mb[0], mb[1], mb[2], mb[3]),
                         rotate,
                         [c[0] for c in order],
                         order,
+                        boxes,
                     )
                 except Exception:  # noqa: S112  (a page pdfminer cannot read stays unread)
                     continue

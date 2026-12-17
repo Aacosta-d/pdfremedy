@@ -3,13 +3,26 @@
 See docs/decisions/0006-artifacts-and-link-structure.md. A painted path that is outside any
 marked content becomes ``/Artifact`` marked content only when it is
 
-1. a straight line, stroked, whose bounding box is at most 2 pt across;
-2. a filled rectangle whose bounding box is at most 2 pt across;
+1. a straight line, stroked, at least 6 pt long, whose box and line width are both at most
+   2 pt across;
+2. a filled rectangle at most 2 pt across, at least 6 pt long and at least 5 times longer
+   than it is thick (squares and dots are not rules);
 3. a filled rectangle (axis-aligned, thicker than 2 pt) with text inside, all of it tagged.
 
-"Across" is measured after the current matrix, in default user space, and the line width is
-not looked at. Filled and stroked rectangles (``B``, ``b``) count like filled ones, when they
-come from ``re``. Everything else is left as it is and counted in the report.
+"Across" is measured after the current matrix, in default user space. The line width comes
+from ``w`` or an ExtGState ``/LW`` (restored by ``Q``, 1 by default) and is scaled by the
+larger of the matrix's area scale and axis scales. Filled and stroked rectangles (``B``,
+``b``) count like filled ones, when they come from ``re``.
+
+Candidates of rules 1 and 2 are still left alone when they are
+
+- in a group of 12 or more parallel ones at most 3 pt apart that overlap along their length
+  (a barcode or a pattern), counted as patterns;
+- horizontal and cross a character at 30% to 70% of its height (strikethrough), counted as
+  lines through text. This needs the text positions, so a page with horizontal candidates
+  whose text cannot be read is left alone.
+
+Everything else is left as it is and counted in the report.
 """
 
 from __future__ import annotations
@@ -214,9 +227,10 @@ def _drop_patterns(p: PageAnalysis) -> None:
 def _resolve_boxes(
     pdf: pikepdf.Pdf, ctx: Context, pages: list[PageAnalysis], skipped: list[Note]
 ) -> None:
-    """Rule 3: decide the rectangles thicker than 2 pt from the text inside them. A page
-    that has such rectangles and whose text positions cannot be matched is left alone."""
-    wanted = {p.index: p.scan for p in pages if p.scan.boxes}
+    """Rules 3 and 5: decide the rectangles thicker than 2 pt from the text inside them, and
+    keep out the horizontal lines that run through text. A page that needs the text and whose
+    text positions cannot be matched is left alone."""
+    wanted = {p.index: p.scan for p in pages if p.scan.boxes or _horizontal(pdf, p)}
     if not wanted:
         return
     objids = {i: pdf.pages[i].obj.objgen[0] for i in wanted}
@@ -230,6 +244,22 @@ def _resolve_boxes(
             skipped.append(Note(note, p.index + 1))
             dropped.add(p.index)
     pages[:] = [p for p in pages if p.index not in dropped]
+
+
+def _rotation(pdf: pikepdf.Pdf, index: int) -> int:
+    try:
+        rotate = inherited(pdf.pages[index].obj, "/Rotate")
+        return (int(rotate) if rotate is not None else 0) % 360
+    except Exception:
+        return 0
+
+
+def _horizontal(pdf: pikepdf.Pdf, p: PageAnalysis) -> list[Span]:
+    """The candidates that run along the text lines of the page (as the reader sees it)."""
+    turned = _rotation(pdf, p.index) in (90, 270)
+    return [
+        s for s in p.decorative if ((s.bbox[2] - s.bbox[0]) >= (s.bbox[3] - s.bbox[1])) != turned
+    ]
 
 
 def _check_page(pdf: pikepdf.Pdf, p: PageAnalysis, chars: PageChars | None) -> str | None:
@@ -248,6 +278,14 @@ def _check_page(pdf: pikepdf.Pdf, p: PageAnalysis, chars: PageChars | None) -> s
     if not same_box(ours, chars.mediabox) or ours_rotate != chars.rotate:
         return "Page left alone: the text positions do not match the page."
     budget = [20_000_000]
+    for span in _horizontal(pdf, p):
+        crossed = chars.through_text(span.bbox, budget)
+        if crossed is None:
+            return "Page left alone: too much text to check."
+        if crossed:
+            p.decorative.remove(span)
+            p.left.append(span.bbox)
+            p.through_text += 1
     for span in p.scan.boxes:
         got = chars.inside(span.bbox, budget)
         if got is None:
