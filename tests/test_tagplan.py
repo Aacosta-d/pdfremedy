@@ -427,11 +427,13 @@ def test_short_pieces_on_the_line_of_a_border_join_it(tmp_path: Path) -> None:
     border = "0 g 50 400 3 300 re f 400 400 3 300 re f 50 700 353 3 re f 50 400 353 3 re f\n"
     piece = "0 g 49.5 703.5 0.5 2.6 re f\n"
     far = "0 g 200 750 0.5 2.6 re f\n"
-    doc = plan_pages(tmp_path, [text_at(100, 500, "Inside") + border + piece + far])
-    page = doc.pages[0]
-    assert sum(len(m.spans) for m in page.decorative) == 5
-    assert [f.kind for f in page.figures] == ["drawing"]
-    assert page.figures[0].bbox is not None and page.figures[0].bbox[0] == 200
+    doc = plan_pages(tmp_path, [text_at(100, 500, "Inside") + border + piece])
+    assert doc.accepted
+    assert sum(len(m.spans) for m in doc.pages[0].decorative) == 5
+    assert doc.pages[0].figures == []
+    # a piece that does not touch the border is too small to tell apart from one: refused
+    doc = plan_pages(tmp_path, [text_at(100, 500, "Inside") + border + far], "far.pdf")
+    assert doc.pages[0].refused == _tagplan.TINY_DRAWING
 
 
 def test_a_code_next_to_a_border_does_not_join_it(tmp_path: Path) -> None:
@@ -444,8 +446,8 @@ def test_a_code_next_to_a_border_does_not_join_it(tmp_path: Path) -> None:
     )
     doc = plan_pages(tmp_path, [text_at(100, 500, "Inside") + border + cells])
     page = doc.pages[0]
-    assert len(page.figures) >= 1
-    assert all(f.kind == "drawing" for f in page.figures)
+    # the squares are not taken as a border; each is too small to tag, so the page is refused
+    assert page.refused == _tagplan.TINY_DRAWING
     # nothing of the code is an artifact
     assert all(
         not (m.bbox[0] >= 403 and m.bbox[2] <= 430 and m.bbox[1] >= 600) for m in page.decorative
@@ -540,3 +542,16 @@ def test_a_footer_that_mirrors_on_odd_and_even_pages_is_an_artifact(tmp_path: Pa
     assert doc.accepted
     for page in doc.pages:
         assert [b.artifact for b in page.blocks] == [False, True]
+
+
+def test_a_tiny_isolated_path_refuses_the_page(tmp_path: Path) -> None:
+    content = para(72, 700) + "0 g 300 400 0.5 2.6 re f\n"
+    doc = plan_pages(tmp_path, [content])
+    assert doc.pages[0].refused == _tagplan.TINY_DRAWING
+
+
+def test_a_small_curve_figure_stays_a_figure(tmp_path: Path) -> None:
+    curve = "0 0 1 rg 300 400 m 300 420 320 420 320 400 c f\n"
+    doc = plan_pages(tmp_path, [para(72, 700) + curve])
+    assert doc.accepted
+    assert [f.kind for f in doc.pages[0].figures] == ["drawing"]

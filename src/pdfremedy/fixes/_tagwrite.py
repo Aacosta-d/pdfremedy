@@ -133,16 +133,36 @@ def _reading_order(plan: PagePlan) -> list[tuple[str, Any]]:
             (top if (b.bbox[1] + b.bbox[3]) / 2 >= height / 2 else bottom).append(b)
         else:
             body.append((b.first, "block", b))
-    body += [(f.spans[0][0], "figure", f) for f in plan.figures]
+    body += [(f.spans[0][0], "figure", f) for f in plan.figures if f.bbox is None]
     body.sort(key=lambda t: t[0])
     top.sort(key=lambda b: (-b.bbox[3], b.bbox[0], b.order))
     bottom.sort(key=lambda b: (-b.bbox[3], b.bbox[0], b.order))
-    return (
+    order: list[tuple[str, Any]] = (
         [("block", b) for b in top]
         + [(kind, item) for _, kind, item in body]
         + [("block", b) for b in bottom]
         + [("block", b) for b in turned]
     )
+    # a figure with a known box goes right before the first block that starts below its top
+    # edge (the tree order only: the content stream is untouched), or at the end
+    placed = sorted(
+        (f for f in plan.figures if f.bbox is not None),
+        key=lambda f: (-(f.bbox[3] if f.bbox else 0.0), f.bbox[0] if f.bbox else 0.0),
+    )
+    for f in placed:
+        top_edge = f.bbox[3] if f.bbox else 0.0
+        at = next(
+            (n for n, (k, item) in enumerate(order) if k == "block" and item.bbox[3] < top_edge),
+            len(order),
+        )
+        while (
+            at < len(order)
+            and order[at][0] == "figure"
+            and order[at][1] in placed[: placed.index(f)]
+        ):
+            at += 1
+        order.insert(at, ("figure", f))
+    return order
 
 
 def sequences(plan: PagePlan, instructions: list[Any]) -> tuple[list[Seq], list[Element]] | str:

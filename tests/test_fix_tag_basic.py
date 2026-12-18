@@ -232,7 +232,7 @@ def test_inline_image_and_forms_are_wrapped(tmp_path: Path) -> None:
         assert ops[j - 1] == "BDC" and ops[j + 1] == "EMC"
     got, pdf2 = tree_of(out)
     pdf2.close()
-    assert [t for t, _, _ in got] == ["/P", "/Figure", "/Figure", "/P"]
+    assert [t for t, _, _ in got] == ["/Figure", "/P", "/Figure", "/P"]
     assert render(out) == render(src)
     assert inspect_pdf(out)[1].orphans == 0
 
@@ -292,3 +292,17 @@ def test_annotations_are_counted_not_tagged(tmp_path: Path) -> None:
     assert res.changed
     assert any("1 annotation" in n.message for n in res.results["tag-basic"].pending)
     assert inspect_pdf(tmp_path / "out.pdf")[1].broken_annot_refs == 0
+
+
+def test_a_figure_is_read_where_it_sits_not_where_it_is_drawn(tmp_path: Path) -> None:
+    # the drawing at the top of the page is drawn last
+    src = build(
+        tmp_path, [column(600) + column(400) + "0 0 1 rg 100 740 50 40 re f\n"], name="fig.pdf"
+    )
+    out = tmp_path / "out.pdf"
+    assert tag(src, out).changed
+    got, pdf = tree_of(out)
+    pdf.close()
+    assert [t for t, _, _ in got] == ["/Figure", "/P", "/P"]
+    assert [m for _, _, m in got] == [[2], [0], [1]]
+    assert render(out) == render(src)

@@ -84,6 +84,7 @@ TOO_MUCH = "too much content"
 MARGIN_ORDER = "text in the top or bottom margin is drawn out of order"
 FORM_SPLIT = "text of a form falls into more than one block"
 FORM_MORE = "a form draws more than text"
+TINY_DRAWING = "pieces of a drawing too small to tell apart from a border"
 FORM_ROLE = "a form is a running header or footer on some pages and content on others"
 
 
@@ -482,6 +483,12 @@ def _plan_page(
     artifact_groups, figure_groups = join_pieces(*resolve_lines(*split(group(members), chars)))
     for g in artifact_groups:
         marks.append(Mark(moved(box_of(g)), tuple((m.span.start, m.span.end) for m in g)))
+    for g in figure_groups:
+        if len(g) == 1:
+            x0, y0, x1, y1 = box_of(g)
+            if x1 - x0 < MIN_LINE and y1 - y0 < MIN_LINE:
+                plan.refused = TINY_DRAWING
+                return
     plan.decorative = sorted(marks, key=lambda m: m.spans[0])
     figures = [
         Figure(d.kind, None if d.bbox is None else moved(d.bbox), ((d.index, d.index),))
