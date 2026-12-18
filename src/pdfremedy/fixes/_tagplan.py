@@ -131,6 +131,8 @@ class PagePlan:
     """Text object (BT to ET) of each operator that draws text."""
     solid_ops: list[int] = field(default_factory=lambda: [])
     """Operators that draw at least one visible character, in order."""
+    op_count: int = 0
+    """Instructions of the page's content, checked against the ones pdfminer ran."""
     has_text: bool = False
     """The page draws text, even if the page was refused before its blocks were built."""
     refused: str | None = None
@@ -408,6 +410,7 @@ def _plan_page(
     if _names(instructions) != read.ops:
         plan.refused = "operators do not match"
         return
+    plan.op_count = len(instructions)
     for flag, why in (
         (read.invisible, "invisible text"),
         (read.vertical, "vertical text"),

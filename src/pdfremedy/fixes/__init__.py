@@ -12,11 +12,13 @@ from pdfremedy.fixes.link_contents import LinkContentsPass
 from pdfremedy.fixes.link_struct import LinkStructPass
 from pdfremedy.fixes.marked import MarkedPass
 from pdfremedy.fixes.tabs_order import TabsOrderPass
+from pdfremedy.fixes.tag_basic import TagBasicPass
 from pdfremedy.fixes.title import TitlePass
 
 REGISTRY: dict[str, Callable[[], Pass]] = {
     LangPass.name: LangPass,
     TitlePass.name: TitlePass,
+    TagBasicPass.name: TagBasicPass,
     MarkedPass.name: MarkedPass,
     TabsOrderPass.name: TabsOrderPass,
     CidSetPass.name: CidSetPass,

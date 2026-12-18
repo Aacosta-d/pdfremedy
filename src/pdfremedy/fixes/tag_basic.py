@@ -1,0 +1,201 @@
+"""Tag an untagged PDF with paragraphs, figures and artifacts, or leave it alone.
+
+See docs/decisions/0007-basic-tagging.md. The pass runs only when the document has no
+structure tree, has a valid /Lang and the plan (``_tagplan``) accepts every page: a partly
+tagged file hides its untagged pages from screen readers. Each page's content is rewritten in
+memory and read back; nothing is written to the document unless every page passes.
+"""
+
+from __future__ import annotations
+
+import zlib
+from dataclasses import dataclass
+from typing import Any, ClassVar
+
+import pikepdf
+from pikepdf import Array, Dictionary, Name
+
+from pdfremedy.core.model import Context, Note, PassResult
+from pdfremedy.fixes import _tagwrite as tw
+from pdfremedy.fixes._tagplan import DocumentPlan, PagePlan, plan_document
+from pdfremedy.fixes._util import get, is_dict, struct_root
+from pdfremedy.fixes.lang import existing_lang
+
+MAX_NOTES = 200  # refusal notes listed one by one; the rest is counted in the summary
+
+
+@dataclass
+class _Staged:
+    """What one page needs once every page has passed."""
+
+    index: int
+    data: bytes
+    elements: list[tw.Element]
+
+
+def _pending(*notes: Note) -> PassResult:
+    return PassResult(pending=notes)
+
+
+def _stage(pdf: pikepdf.Pdf, plan: PagePlan) -> _Staged | str:
+    page = pdf.pages[plan.index]
+    try:
+        instructions = list(pikepdf.parse_content_stream(page))
+    except Exception:
+        return "the page content could not be read"
+    if len(instructions) != plan.op_count:
+        return "the page content changed since it was planned"
+    got = tw.sequences(plan, instructions)
+    if isinstance(got, str):
+        return got
+    seqs, elements = got
+    mcids = tw.number(seqs, elements)
+    written, added = tw.rewrite(instructions, seqs, mcids)
+    data = pikepdf.unparse_content_stream(written)
+    try:
+        reread = list(pikepdf.parse_content_stream(pdf.make_stream(data)))
+    except Exception:
+        return "the rewritten content could not be read"
+    why = tw.verify(instructions, reread, added)
+    if why is not None:
+        return why
+    return _Staged(plan.index, zlib.compress(data, 9), elements)
+
+
+def _annotations(pdf: pikepdf.Pdf) -> int:
+    total = 0
+    for page in pdf.pages:
+        annots = get(page.obj, "/Annots")
+        if isinstance(annots, Array):
+            total += len(annots)
+    return total
+
+
+def _first_key(pdf: pikepdf.Pdf) -> int:
+    """A key for /StructParents above every /StructParent or /StructParents already used."""
+    top = -1
+    for page in pdf.pages:
+        for holder in (page.obj, *_annots(page.obj)):
+            for key in ("/StructParents", "/StructParent"):
+                value = get(holder, key)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    top = max(top, value)
+    return top + 1
+
+
+def _annots(page_obj: Any) -> list[Any]:
+    annots = get(page_obj, "/Annots")
+    return [a for a in annots if is_dict(a)] if isinstance(annots, Array) else []
+
+
+class TagBasicPass:
+    """Give an untagged document a minimal structure: ``P`` per text block, ``Figure`` per
+    image or drawing (no alternative text is invented), artifacts for running headers,
+    footers, page numbers and decorative paths. Links and form fields are not in the tree.
+    """
+
+    name: ClassVar[str] = "tag-basic"
+    rules: ClassVar[tuple[str, ...]] = ("7.1-3", "6.2-1")
+
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
+        if struct_root(pdf) is not None or get(pdf.Root, "/StructTreeRoot") is not None:
+            return PassResult()
+        if existing_lang(pdf) is None:
+            return _pending(
+                Note("Not tagged: the document has no valid /Lang (use --lang or the lang pass).")
+            )
+        info = get(pdf.Root, "/MarkInfo")
+        if info is not None and not is_dict(info):
+            return _pending(Note("Not tagged: /MarkInfo is not a dictionary."))
+        ogs = [p.obj.objgen for p in pdf.pages]
+        if len(set(ogs)) != len(ogs):
+            return _pending(Note("Not tagged: a page object appears twice in the page tree."))
+        plan = plan_document(pdf, ctx)
+        if not plan.accepted:
+            return _refused(plan)
+        staged: list[_Staged] = []
+        for page in plan.pages:
+            got = _stage(pdf, page)
+            if isinstance(got, str):
+                return _pending(Note(f"Not tagged: {got}.", page.index + 1))
+            staged.append(got)
+        return _commit(pdf, staged)
+
+
+def _refused(plan: DocumentPlan) -> PassResult:
+    pages = plan.refused_pages
+    notes = [Note(f"Not tagged: {p.refused}.", p.index + 1) for p in pages[:MAX_NOTES]]
+    if len(pages) > MAX_NOTES:
+        notes.append(Note(f"{len(pages) - MAX_NOTES} more page(s) are refused."))
+    why = plan.reason
+    total = len(plan.pages)
+    summary = (
+        f"Not tagged: {len(pages)} of {total} page(s) cannot be tagged safely ({why}). "
+        "A partly tagged file would hide the other pages from screen readers, so nothing was "
+        "changed."
+        if pages
+        else f"Not tagged: {why}."
+    )
+    return _pending(Note(summary), *notes)
+
+
+def _commit(pdf: pikepdf.Pdf, staged: list[_Staged]) -> PassResult:
+    root = pdf.make_indirect(Dictionary(Type=Name.StructTreeRoot))
+    doc = pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.Document, P=root))
+    kids: list[Any] = []
+    nums: list[Any] = []
+    first = _first_key(pdf)
+    key = first
+    counts = {tw.PARAGRAPH: 0, tw.FIGURE: 0}
+    for got in staged:
+        page = pdf.pages[got.index]
+        stream = pdf.make_stream(got.data)
+        stream["/Filter"] = Name.FlateDecode
+        page.obj["/Contents"] = stream
+        by_mcid: dict[int, Any] = {}
+        for el in got.elements:
+            if not el.mcids:
+                continue
+            counts[el.tag] += 1
+            k: Any = el.mcids[0] if len(el.mcids) == 1 else Array(el.mcids)
+            node = pdf.make_indirect(
+                Dictionary(Type=Name.StructElem, S=Name("/" + el.tag), P=doc, Pg=page.obj, K=k)
+            )
+            kids.append(node)
+            for m in el.mcids:
+                by_mcid[m] = node
+        if by_mcid:
+            page.obj["/StructParents"] = key
+            nums += [key, Array([by_mcid[m] for m in sorted(by_mcid)])]
+            key += 1
+    doc.K = Array(kids)
+    root.K = Array([doc])
+    root.ParentTree = pdf.make_indirect(Dictionary(Nums=Array(nums)))
+    root.ParentTreeNextKey = key
+    pdf.Root.StructTreeRoot = root
+    info = get(pdf.Root, "/MarkInfo")
+    if info is None:
+        pdf.Root.MarkInfo = Dictionary(Marked=True)
+    else:
+        info["/Marked"] = True
+    done = Note(
+        f"Tagged {len(staged)} page(s): {counts[tw.PARAGRAPH]} paragraph(s), "
+        f"{counts[tw.FIGURE]} figure(s); running headers, footers, page numbers and decorative "
+        "paths are artifacts."
+    )
+    pending = [
+        Note(f"{counts[tw.FIGURE]} figure(s) have no alternative text; a person has to write it.")
+        if counts[tw.FIGURE]
+        else None,
+        Note(
+            f"{_annotations(pdf)} annotation(s) (links, form fields) are not in the structure "
+            "tree yet."
+        )
+        if _annotations(pdf)
+        else None,
+        Note(
+            "Headings, lists and tables are not tagged: everything is a paragraph. "
+            "Check the reading order."
+        ),
+    ]
+    return PassResult(changes=(done,), pending=tuple(n for n in pending if n is not None))
