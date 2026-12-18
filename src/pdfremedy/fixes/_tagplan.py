@@ -43,7 +43,13 @@ from pdfremedy.fixes._bounds import (
 )
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
-from pdfremedy.fixes._tagplan_blocks import Block, TooManyBlocks, build_blocks
+from pdfremedy.fixes._tagplan_blocks import (
+    Block,
+    LineData,
+    Piece,
+    TooManyBlocks,
+    build_blocks,
+)
 from pdfremedy.fixes._tagplan_order import check_order
 from pdfremedy.fixes._tagplan_paths import (
     MAX_STRIP,
@@ -54,8 +60,9 @@ from pdfremedy.fixes._tagplan_paths import (
     resolve_lines,
     split,
 )
-from pdfremedy.fixes._tagplan_read import PageRead, read_pages
+from pdfremedy.fixes._tagplan_read import Ch, PageRead, read_pages
 from pdfremedy.fixes._tagplan_running import in_margin, mark_running
+from pdfremedy.fixes._tagplan_units import attach_fragments, build_units, mark_candidates
 from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
 from pdfremedy.fixes.artifacts_graphics import (
     PageAnalysis,
@@ -69,6 +76,8 @@ MAX_PAGE_CONTENT_BYTES = 16 * 1024 * 1024
 MAX_PLACED_CHARS = 120  # longest one-line margin text that may be ordered by its position
 MAX_FORM_OPERATORS = 100_000  # read from one form when checking that it draws only text
 MAX_FORM_DEPTH = 8
+ROTATED_LINE_TOL = 0.5  # of the font size: how far apart the letters of one rotated line sit
+MAX_ROTATED_CHARS = 120  # letters of the one rotated line that may sit in a side margin
 _PAINT = frozenset({"f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "sh"})
 
 TOO_MUCH = "too much content"
@@ -114,6 +123,14 @@ class PagePlan:
     """Painted paths that are neither decorative nor text."""
     placed: int = 0
     """Margin lines ordered by their position instead of content order."""
+    fragments: int = 0
+    """Short fragments attached to a line of another block."""
+    rotated_lines: int = 0
+    """Rotated lines in a side margin, placed at the end of the order."""
+    op_text: dict[int, int] = field(default_factory=lambda: {})
+    """Text object (BT to ET) of each operator that draws text."""
+    solid_ops: list[int] = field(default_factory=lambda: [])
+    """Operators that draw at least one visible character, in order."""
     has_text: bool = False
     """The page draws text, even if the page was refused before its blocks were built."""
     refused: str | None = None
@@ -271,6 +288,72 @@ def _draws_only_text(
     return ok
 
 
+def _text_objects(plan: PagePlan, instructions: list[Any]) -> None:
+    wanted = set(plan.solid_ops)
+    tid = 0
+    inside = False
+    for index, instr in enumerate(instructions):
+        if isinstance(instr, pikepdf.ContentStreamInlineImage):
+            continue
+        op = str(instr.operator)
+        if op == "BT":
+            tid += 1
+            inside = True
+        elif op == "ET":
+            inside = False
+        if index in wanted and inside:
+            plan.op_text[index] = tid
+
+
+def _rotated_block(plan: PagePlan, turned: list[Ch]) -> str | None:
+    """Add the one rotated line that sits in a side margin; refuse anything else."""
+    flat_ops = {op for b in plan.blocks for op in b.ops}
+    if flat_ops & {c.op for c in turned}:
+        return "rotated text shares an operator with horizontal text"
+    if len(turned) > MAX_ROTATED_CHARS or not plan.blocks:
+        return "rotated text"
+    x0, y0 = min(c.x0 for c in turned), min(c.y0 for c in turned)
+    x1, y1 = max(c.x1 for c in turned), max(c.y1 for c in turned)
+    size = max(c.size for c in turned)
+    along_y = (y1 - y0) >= (x1 - x0)
+    mid = [((c.x0 + c.x1) if along_y else (c.y0 + c.y1)) / 2 for c in turned]
+    if max(mid) - min(mid) > ROTATED_LINE_TOL * size:
+        return "rotated text"  # more than one line
+    left = min(b.bbox[0] for b in plan.blocks)
+    right = max(b.bbox[2] for b in plan.blocks)
+    if not (x1 < left or x0 > right):
+        return "rotated text"
+    ops = sorted({c.op for c in turned})
+    pieces = tuple(
+        Piece(
+            op,
+            (
+                min(c.x0 for c in turned if c.op == op),
+                min(c.y0 for c in turned if c.op == op),
+                max(c.x1 for c in turned if c.op == op),
+                max(c.y1 for c in turned if c.op == op),
+            ),
+        )
+        for op in ops
+    )
+    text = "".join(c.text for c in turned).strip()
+    plan.blocks.append(
+        Block(
+            len(plan.blocks),
+            (x0, y0, x1, y1),
+            text,
+            size,
+            1,
+            tuple(ops),
+            placed=True,
+            rotated=True,
+            line_data=(LineData((x0, y0, x1, y1), pieces),),
+        )
+    )
+    plan.rotated_lines = 1
+    return None
+
+
 def _page_chars(read: PageRead) -> PageChars:
     solid = [c for c in read.chars if not c.blank]
     solid.sort(key=lambda c: (c.x0 + c.x1) / 2)
@@ -327,17 +410,26 @@ def _plan_page(
         return
     for flag, why in (
         (read.invisible, "invisible text"),
-        (read.rotated, "rotated text"),
         (read.vertical, "vertical text"),
     ):
         if flag:
             plan.refused = why
             return
+    flat = [c for c in read.chars if not c.rotated]
     try:
-        plan.blocks, plan.merges, split_forms = build_blocks(read.chars)
+        plan.blocks, plan.merges, split_forms = build_blocks(flat)
     except TooManyBlocks:
         plan.refused = TOO_MUCH
         return
+    turned = [c for c in read.chars if c.rotated]
+    if turned:
+        why = _rotated_block(plan, turned)
+        if why is not None:
+            plan.refused = why
+            return
+    mark_candidates(plan.blocks, flat)
+    plan.solid_ops = sorted({c.op for c in read.chars if not c.blank})
+    _text_objects(plan, instructions)
     if split_forms:
         plan.refused = FORM_SPLIT
         return
@@ -403,7 +495,13 @@ def _plan_page(
 def _gate(plan: PagePlan) -> None:
     """The reading-order gate, with the one exception: a one-line text in the top or bottom
     margin is ordered by its position when content order is what breaks the page."""
-    body = [b for b in plan.blocks if not b.artifact]
+    fragments = attach_fragments(plan.blocks)
+    why = build_units(plan.blocks, fragments, plan.op_text, plan.solid_ops)
+    if why is not None:
+        plan.refused = why
+        return
+    plan.fragments = sum(1 for b in plan.blocks if b.attached_to is not None)
+    body = [b for b in plan.blocks if not b.artifact and b.attached_to is None and not b.rotated]
     order = check_order(body)
     plan.columns = order.columns
     plan.refused = order.reason

@@ -35,6 +35,7 @@ BLUE = (0, 90, 255)
 GREY = (120, 120, 120)
 GREEN = (0, 150, 60)
 RED = (230, 0, 0)
+ORANGE = (240, 120, 0)
 CAPTION = (255, 235, 150)
 
 
@@ -72,9 +73,21 @@ def draw(im: Image.Image, plan: PagePlan, scale: float) -> Image.Image:
         d.text((x0 + 3, y0 + 3), f"Figure ({fig.kind})", fill=GREEN)
     for b in plan.blocks:
         x0, y0, x1, y1 = pixels(b.bbox, height, scale)
+        if b.attached_to is not None:
+            d.rectangle((x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=ORANGE, width=2)
+            label = f"+ {b.text[:6]} -> {b.attached_to}"
+            d.rectangle((x0 - 1, y1 + 1, x0 + d.textlength(label) + 3, y1 + 12), fill=ORANGE)
+            d.text((x0 + 1, y1 + 2), label, fill=(255, 255, 255))
+            continue
+        if len(b.units) > 1:
+            for n, u in enumerate(b.units):
+                ux0, uy0, ux1, uy1 = pixels(u.bbox, height, scale)
+                d.rectangle((ux0, uy0, ux1, uy1), outline=ORANGE if u.fragment else BLUE)
+                d.text((ux0 + 1, uy1 - 11), f"u{n + 1}", fill=ORANGE if u.fragment else BLUE)
         colour = GREY if b.artifact else BLUE
         d.rectangle((x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=colour)
-        label = f"{b.order} {'Artifact' if b.artifact else 'P'}{' (placed)' if b.placed else ''}"
+        tag = "Artifact" if b.artifact else "P"
+        label = f"{b.order} {tag}{' (rotated)' if b.rotated else ' (placed)' if b.placed else ''}"
         w = d.textlength(label) + 4
         d.rectangle((x0 - 1, y0 - 12, x0 - 1 + w, y0 - 1), fill=colour)
         d.text((x0 + 1, y0 - 11), label, fill=(255, 255, 255))
@@ -85,6 +98,7 @@ LEGEND = (
     (BLUE, "P: text block (number = reading order)"),
     (GREY, "Artifact: running header, footer, page number"),
     (GREEN, "Figure: image, form, drawing"),
+    (ORANGE, "+ label: short fragment attached to a line of block N; u1, u2: units in order"),
     (RED, "red outline: decorative path or border, marked as artifact"),
 )
 

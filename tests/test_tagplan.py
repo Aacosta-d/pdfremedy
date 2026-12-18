@@ -450,3 +450,80 @@ def test_a_code_next_to_a_border_does_not_join_it(tmp_path: Path) -> None:
     assert all(
         not (m.bbox[0] >= 403 and m.bbox[2] <= 430 and m.bbox[1] >= 600) for m in page.decorative
     )
+
+
+def test_a_list_label_drawn_after_its_text_is_attached_before_the_line(tmp_path: Path) -> None:
+    content = para(72, 700) + text_at(58, 700, "a.") + para(72, 640)
+    doc = plan_pages(tmp_path, [content])
+    page = doc.pages[0]
+    assert doc.accepted
+    assert page.fragments == 1
+    label = next(b for b in page.blocks if b.text == "a.")
+    assert label.attached_to == 0
+    units = page.blocks[0].units
+    assert [u.fragment for u in units] == [True, False]
+    assert units[0].first > units[1].last  # drawn after the text, read before it
+
+
+def test_a_closing_mark_drawn_late_goes_after_the_line(tmp_path: Path) -> None:
+    content = para(72, 700, 1) + para(72, 640) + text_at(245, 700, ")")
+    doc = plan_pages(tmp_path, [content])
+    assert doc.accepted
+    assert [u.fragment for u in doc.pages[0].blocks[0].units] == [False, True]
+
+
+def test_a_fragment_on_other_glyphs_is_not_attached(tmp_path: Path) -> None:
+    content = para(72, 700) + text_at(100, 700, "xx")
+    doc = plan_pages(tmp_path, [content])
+    assert doc.pages[0].refused == "text overlaps other text"
+    assert doc.pages[0].fragments == 0
+
+
+def test_a_fragment_inside_one_operator_refuses_the_page(tmp_path: Path) -> None:
+    line = "BT /F1 10 Tf 72 700 Td [(Hello) -6000 (World)] TJ ET\n"
+    doc = plan_pages(tmp_path, [line + text_at(110, 700, "x")])
+    assert doc.pages[0].refused == "a text operator would have to be split between units"
+
+
+def test_a_far_fragment_stays_a_block(tmp_path: Path) -> None:
+    content = para(72, 700, 1) + text_at(400, 700, "Yes")
+    doc = plan_pages(tmp_path, [content])
+    page = doc.pages[0]
+    assert page.fragments == 0
+    assert [b.text for b in page.blocks][-1] == "Yes"
+
+
+def test_units_never_cross_a_text_object(tmp_path: Path) -> None:
+    content = (
+        "BT /F1 10 Tf 72 700 Td (First line of the block) Tj ET\n"
+        "BT /F1 10 Tf 72 688 Td (Second line of the block) Tj ET\n"
+    )
+    doc = plan_pages(tmp_path, [content])
+    block = doc.pages[0].blocks[0]
+    assert len(doc.pages[0].blocks) == 1
+    assert len(block.units) == 2
+
+
+def test_a_rotated_line_in_the_side_margin_is_placed_at_the_end(tmp_path: Path) -> None:
+    side = "BT /F1 9 Tf 0 1 -1 0 30 300 Tm (Received 12 May) Tj ET\n"
+    doc = plan_pages(tmp_path, [side + para(72, 700)])
+    page = doc.pages[0]
+    assert doc.accepted
+    assert page.rotated_lines == 1
+    assert page.blocks[-1].rotated and page.blocks[-1].placed
+    assert page.blocks[-1].order == len(page.blocks) - 1
+
+
+def test_rotated_text_inside_the_body_still_refuses_the_page(tmp_path: Path) -> None:
+    middle = "BT /F1 9 Tf 0 1 -1 0 150 300 Tm (Sideways) Tj ET\n"
+    doc = plan_pages(tmp_path, [para(72, 700) + middle + para(72, 200)])
+    assert doc.pages[0].refused == "rotated text"
+
+
+def test_two_rotated_lines_refuse_the_page(tmp_path: Path) -> None:
+    side = (
+        "BT /F1 9 Tf 0 1 -1 0 30 300 Tm (First) Tj ET\n"
+        "BT /F1 9 Tf 0 1 -1 0 60 300 Tm (Second) Tj ET\n"
+    )
+    doc = plan_pages(tmp_path, [side + para(72, 700)])
+    assert doc.pages[0].refused == "rotated text"

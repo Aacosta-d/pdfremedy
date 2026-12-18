@@ -61,6 +61,8 @@ class Ch:
     size: float
     """Font size in points, as the reader sees it."""
     text: str
+    rotated: bool = False
+    """Not drawn horizontally (the page-level ``rotated`` flag says some character is)."""
     form: bool = False
     """Drawn by a form XObject: ``op`` is then the page-level ``Do`` that draws the form."""
 
@@ -111,10 +113,11 @@ class _Recorder(PDFPageAggregator):
         fontsize = float(args[2])
         a, b, c, d = (float(v) for v in matrix[:4])
         text = item.get_text()
+        turned = not (a > 0 and d > 0 and abs(b) <= UPRIGHT_SKEW * a and abs(c) <= ITALIC_SKEW * d)
         if text.strip():
             if self.render in _INVISIBLE_MODES:
                 read.invisible = True
-            if not (a > 0 and d > 0 and abs(b) <= UPRIGHT_SKEW * a and abs(c) <= ITALIC_SKEW * d):
+            if turned:
                 read.rotated = True
             if font.is_vertical():
                 read.vertical = True
@@ -131,6 +134,7 @@ class _Recorder(PDFPageAggregator):
                 float(matrix[5]),
                 abs(fontsize) * math.hypot(c, d),
                 text,
+                turned and bool(text.strip()),
                 self.figures > 0,
             )
         )

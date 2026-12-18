@@ -33,6 +33,33 @@ class TooManyBlocks(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class Piece:
+    """The characters of one operator on one line: its operator index and box."""
+
+    op: int
+    bbox: Rect
+
+
+@dataclass(frozen=True)
+class LineData:
+    bbox: Rect
+    pieces: tuple[Piece, ...]
+    """In content order, which is left to right on the line."""
+
+
+@dataclass(frozen=True)
+class Unit:
+    """One marked-content unit: the instructions from ``first`` to ``last`` (the operators
+    that draw it and what lies between them), never crossing a BT or ET."""
+
+    first: int
+    last: int
+    bbox: Rect
+    fragment: bool = False
+    """A short fragment attached to a line of another block."""
+
+
 @dataclass
 class Block:
     order: int
@@ -50,6 +77,16 @@ class Block:
     """Set by the running header and footer detection."""
     placed: bool = False
     """Ordered by its position (a one-line text in the margin), not by content order."""
+    line_data: tuple[LineData, ...] = ()
+    candidate: bool = False
+    """A fragment that could attach to a line of another block: at most a few letters on one
+    line whose glyphs touch no other glyph."""
+    attached_to: int | None = None
+    """Order of the block whose line this fragment was attached to."""
+    rotated: bool = False
+    """A single rotated line in a side margin, placed at the end of the page's order."""
+    units: tuple[Unit, ...] = ()
+    """The marked-content units of the block in reading order (line, then x)."""
 
     @property
     def first(self) -> int:
@@ -83,6 +120,24 @@ class _Line:
     base: float
     size: float
     text: str
+
+
+def _line_data(ln: _Line) -> LineData:
+    pieces: list[Piece] = []
+    for seg in ln.segs:
+        solid = seg.solid
+        pieces.append(
+            Piece(
+                seg.op,
+                (
+                    min(c.x0 for c in solid),
+                    min(c.y0 for c in solid),
+                    max(c.x1 for c in solid),
+                    max(c.y1 for c in solid),
+                ),
+            )
+        )
+    return LineData((ln.x0, ln.y0, ln.x1, ln.y1), tuple(pieces))
 
 
 def _size_of(chars: list[Ch]) -> float:
@@ -261,6 +316,7 @@ def build_blocks(chars: list[Ch]) -> tuple[list[Block], int, set[int]]:
                 len(group),
                 tuple(ops),
                 forms=tuple(sorted({c.op for c in solid if c.form})),
+                line_data=tuple(_line_data(ln) for ln in group),
             )
         )
     return blocks, merges, split_forms

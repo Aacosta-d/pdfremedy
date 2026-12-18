@@ -62,6 +62,10 @@ def summarise(path: Path, plan: DocumentPlan) -> dict[str, Any]:
         "figures": dict(sorted(figures.items())),
         "decorative": sum(len(p.decorative) for p in pages),
         "margin_placed": sum(p.placed for p in pages),
+        "fragments": sum(p.fragments for p in pages),
+        "pages_with_fragments": sum(1 for p in pages if p.fragments and p.refused is None),
+        "rotated_lines": sum(p.rotated_lines for p in pages),
+        "pages_with_rotated": sum(1 for p in pages if p.rotated_lines and p.refused is None),
         "pages_with_margin_placed": sum(1 for p in pages if p.placed and p.refused is None),
         "form_blocks": sum(len(b.forms) for p in pages for b in p.blocks),
         "paths_left": sum(p.paths_left for p in pages),
@@ -102,7 +106,8 @@ def _line(r: dict[str, Any]) -> str:
     parts.append(
         f"blocks={r['blocks']} merges={r['merges']} figures[{figs}] "
         f"decorative={r['decorative']} running={r['running']} columns<={r['max_columns']} "
-        f"placed={r['margin_placed']} form_blocks={r['form_blocks']}"
+        f"placed={r['margin_placed']} fragments={r['fragments']} rotated={r['rotated_lines']} "
+        f"form_blocks={r['form_blocks']}"
     )
     return "; ".join(parts)
 
@@ -129,7 +134,11 @@ def totals(results: list[dict[str, Any]]) -> list[str]:
         f"  accepted files that needed margin lines placed by position: "
         f"{sum(1 for r in accepted if r['margin_placed'])} "
         f"({sum(r['pages_with_margin_placed'] for r in accepted)} pages); "
-        f"with form text: {sum(1 for r in accepted if r['form_blocks'])}",
+        f"with form text: {sum(1 for r in accepted if r['form_blocks'])}; "
+        f"with fragments: {sum(1 for r in accepted if r['fragments'])} "
+        f"({sum(r['pages_with_fragments'] for r in accepted)} pages); "
+        f"with a rotated margin line: {sum(1 for r in accepted if r['rotated_lines'])} "
+        f"({sum(r['pages_with_rotated'] for r in accepted)} pages)",
         "refused files by first reason:",
     ]
     out += [f"  {n:4d}  {k}" for k, n in sorted(first.items(), key=lambda kv: (-kv[1], kv[0]))]
