@@ -310,6 +310,27 @@ def rewrite(
     return out, added
 
 
+def roundtrip_problem(original: list[Any], again: list[Any]) -> str | None:
+    """Compare the instructions with those parsed back from their own serialisation, operator
+    and operands one by one, so a lossy round trip is caught."""
+    if len(original) != len(again):
+        return "the content does not survive being written and read back"
+    for a, b in zip(original, again, strict=True):
+        if isinstance(a, pikepdf.ContentStreamInlineImage) or isinstance(
+            b, pikepdf.ContentStreamInlineImage
+        ):
+            same = pikepdf.unparse_content_stream([a]) == pikepdf.unparse_content_stream([b])
+        else:
+            same = (
+                name_of(a) == name_of(b)
+                and len(a.operands) == len(b.operands)
+                and all(repr(x) == repr(y) for x, y in zip(a.operands, b.operands, strict=True))
+            )
+        if not same:
+            return "the content does not survive being written and read back"
+    return None
+
+
 def verify(original: list[Any], written: list[Any], added: set[int]) -> str | None:
     """Read the result back. Returns a problem, or None when the added operators are balanced,
     nest with BT/ET and q/Q, cover every painting operator, and are the only difference."""

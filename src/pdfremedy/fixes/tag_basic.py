@@ -49,6 +49,17 @@ def _stage(pdf: pikepdf.Pdf, plan: PagePlan) -> _Staged | str:
     if isinstance(got, str):
         return got
     seqs, elements = got
+    try:
+        again = list(
+            pikepdf.parse_content_stream(
+                pdf.make_stream(pikepdf.unparse_content_stream(instructions))
+            )
+        )
+    except Exception:
+        return "the content does not survive being written and read back"
+    why = tw.roundtrip_problem(instructions, again)
+    if why is not None:
+        return why
     mcids = tw.number(seqs, elements)
     written, added = tw.rewrite(instructions, seqs, mcids)
     data = pikepdf.unparse_content_stream(written)
@@ -110,15 +121,18 @@ class TagBasicPass:
         ogs = [p.obj.objgen for p in pdf.pages]
         if len(set(ogs)) != len(ogs):
             return _pending(Note("Not tagged: a page object appears twice in the page tree."))
-        plan = plan_document(pdf, ctx)
-        if not plan.accepted:
-            return _refused(plan)
-        staged: list[_Staged] = []
-        for page in plan.pages:
-            got = _stage(pdf, page)
-            if isinstance(got, str):
-                return _pending(Note(f"Not tagged: {got}.", page.index + 1))
-            staged.append(got)
+        try:
+            plan = plan_document(pdf, ctx)
+            if not plan.accepted:
+                return _refused(plan)
+            staged: list[_Staged] = []
+            for page in plan.pages:
+                got = _stage(pdf, page)
+                if isinstance(got, str):
+                    return _pending(Note(f"Not tagged: {got}.", page.index + 1))
+                staged.append(got)
+        except Exception as e:  # nothing has been changed yet: leave the document as it is
+            return _pending(Note(f"Not tagged: unexpected {type(e).__name__} while planning."))
         return _commit(pdf, staged)
 
 
@@ -145,13 +159,13 @@ def _commit(pdf: pikepdf.Pdf, staged: list[_Staged]) -> PassResult:
     kids: list[Any] = []
     nums: list[Any] = []
     first = _first_key(pdf)
+    assign: list[tuple[Any, Any, int | None]] = []  # page, new content, its key
     key = first
     counts = {tw.PARAGRAPH: 0, tw.FIGURE: 0}
     for got in staged:
         page = pdf.pages[got.index]
         stream = pdf.make_stream(got.data)
         stream["/Filter"] = Name.FlateDecode
-        page.obj["/Contents"] = stream
         by_mcid: dict[int, Any] = {}
         for el in got.elements:
             if not el.mcids:
@@ -164,14 +178,20 @@ def _commit(pdf: pikepdf.Pdf, staged: list[_Staged]) -> PassResult:
             kids.append(node)
             for m in el.mcids:
                 by_mcid[m] = node
+        assign.append((page.obj, stream, key if by_mcid else None))
         if by_mcid:
-            page.obj["/StructParents"] = key
             nums += [key, Array([by_mcid[m] for m in sorted(by_mcid)])]
             key += 1
     doc.K = Array(kids)
     root.K = Array([doc])
     root.ParentTree = pdf.make_indirect(Dictionary(Nums=Array(nums)))
     root.ParentTreeNextKey = key
+    # everything above only built new objects; the document changes from here on, and nothing
+    # below can fail
+    for page_obj, stream, page_key in assign:
+        page_obj["/Contents"] = stream
+        if page_key is not None:
+            page_obj["/StructParents"] = page_key
     pdf.Root.StructTreeRoot = root
     info = get(pdf.Root, "/MarkInfo")
     if info is None:

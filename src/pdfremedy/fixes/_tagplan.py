@@ -79,6 +79,7 @@ MAX_FORM_OPERATORS = 100_000  # read from one form when checking that it draws o
 MAX_FORM_DEPTH = 8
 ROTATED_LINE_TOL = 0.5  # of the font size: how far apart the letters of one rotated line sit
 MAX_ROTATED_CHARS = 120  # letters of the one rotated line that may sit in a side margin
+_SHOWING = frozenset({"Tj", "TJ", "'", '"'})
 _PAINT = frozenset({"f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "sh"})
 
 TOO_MUCH = "too much content"
@@ -87,6 +88,7 @@ FORM_SPLIT = "text of a form falls into more than one block"
 FORM_MORE = "a form draws more than text"
 MAX_FIGURES_PER_PAGE = 2_000
 TOO_MANY_FIGURES = "too many figures on the page"
+ALREADY_MARKED = "content is already marked"
 TINY_DRAWING = "pieces of a drawing too small to tell apart from a border"
 FORM_ROLE = "a form is a running header or footer on some pages and content on others"
 
@@ -177,6 +179,20 @@ def _names(instructions: list[Any]) -> list[str]:
         "EI" if isinstance(i, pikepdf.ContentStreamInlineImage) else str(i.operator)
         for i in instructions
     ]
+
+
+def _marked_paint(instructions: list[Any]) -> bool:
+    """True if a BDC or BMC of the page's own content holds a painting operator."""
+    depth = 0
+    for instr in instructions:
+        op = "EI" if isinstance(instr, pikepdf.ContentStreamInlineImage) else str(instr.operator)
+        if op in ("BDC", "BMC"):
+            depth += 1
+        elif op == "EMC":
+            depth = max(0, depth - 1)
+        elif depth and (op in _PAINT or op in _SHOWING or op in ("Do", "EI")):
+            return True
+    return False
 
 
 def _page_size(mediabox: tuple[float, float, float, float], rotate: int) -> tuple[float, float]:
@@ -415,6 +431,9 @@ def _plan_page(
         plan.refused = "operators do not match"
         return
     plan.op_count = len(instructions)
+    if _marked_paint(instructions):
+        plan.refused = ALREADY_MARKED
+        return
     for flag, why in (
         (read.invisible, "invisible text"),
         (read.vertical, "vertical text"),

@@ -325,3 +325,21 @@ def test_a_blank_text_operator_joins_the_block_before_it(tmp_path: Path) -> None
     assert [t for t, _, _ in got] == ["/P", "/P"]
     assert len(got[0][2]) == 2  # the paragraph and the blank piece
     assert render(out) == render(src)
+
+
+def test_a_page_with_marked_content_is_refused(tmp_path: Path) -> None:
+    body = "/OC /MC0 BDC\n" + column(700) + "EMC\n"
+    src = build(tmp_path, [body])
+    res = tag(src, tmp_path / "out.pdf")
+    assert not res.changed
+    assert any("already marked" in n.message for n in res.results["tag-basic"].pending)
+
+
+def test_a_lossy_round_trip_is_detected() -> None:
+    from pdfremedy.fixes import _tagwrite as tw
+
+    pdf = pikepdf.new()
+    a = list(pikepdf.parse_content_stream(pdf.make_stream(b"1 0 0 1 5 5 cm 0.1 g")))
+    b = list(pikepdf.parse_content_stream(pdf.make_stream(b"1 0 0 1 5 6 cm 0.1 g")))
+    assert tw.roundtrip_problem(a, a) is None
+    assert tw.roundtrip_problem(a, b) is not None
