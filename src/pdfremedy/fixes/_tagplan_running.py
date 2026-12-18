@@ -4,7 +4,8 @@ Three rules, all only for blocks in the top or bottom margin. The first two need
 at least ``MIN_PAGES`` pages; the third works on any:
 
 - the same text (digits counted as one symbol) at the same place on at least half of the
-  pages;
+  pages, or at one place on at least half of the odd (or of the even) pages when the text as a
+  whole is on at least half of all pages (a footer that mirrors from page to page);
 - a short number, or "page N" and "page N of M", that goes up by one from one page to the
   next, on at least ``MIN_CHAIN`` pages.
 
@@ -46,6 +47,17 @@ def _key(text: str) -> str:
     return _DIGITS.sub("#", _SPACES.sub(" ", text.strip()))
 
 
+def _mirrored(seen: set[int], all_pages: set[int], n: int, need: int) -> bool:
+    """A footer that sits on the left of odd pages and on the right of even ones: each place
+    is on at least half of the pages of its own parity, and the text as a whole is on at
+    least half of the pages."""
+    if len(all_pages) < need or len(seen) < 2 or len({p % 2 for p in seen}) != 1:
+        return False
+    parity = next(iter(seen)) % 2
+    pages_of_parity = len(range(parity, n, 2))
+    return len(seen) >= (pages_of_parity + 1) // 2
+
+
 def mark_running(pages: Sequence[tuple[float, Sequence[Block]]]) -> int:
     """Set ``artifact`` on the furniture blocks. ``pages`` has, for each page of the document,
     its height and its blocks (none for a page that cannot be read). Returns how many blocks
@@ -80,7 +92,8 @@ def mark_running(pages: Sequence[tuple[float, Sequence[Block]]]) -> int:
                 and abs(b.bbox[3] - anchor.bbox[3]) <= POSITION_TOL
             ]
             taken.update(id(b) for _, b in same)
-            if len({p for p, _ in same}) >= need:
+            seen = {p for p, _ in same}
+            if len(seen) >= need or _mirrored(seen, {p for p, _ in members}, n, need):
                 marked.update(id(b) for _, b in same)
     # page numbers that go up by one, wherever they sit
     nxt: dict[int, int] = {}

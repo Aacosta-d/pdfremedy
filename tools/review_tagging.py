@@ -191,6 +191,13 @@ def _pt(m: tuple[float, ...], x: float, y: float) -> tuple[float, float]:
     return (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
 
 
+def _num(x: Any) -> float:
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def non_text_boxes(page: pikepdf.Page) -> tuple[dict[int, Box], list[Box]]:
     """Boxes (default user space) of what each marked-content sequence draws besides text:
     paths, images and forms. Returns the boxes by MCID and the boxes of plain artifacts."""
@@ -213,15 +220,7 @@ def non_text_boxes(page: pikepdf.Page) -> tuple[dict[int, Box], list[Box]]:
             add((min(xs), min(ys), max(xs), max(ys)))
             continue
         op = str(instr.operator)
-        a = [
-            float(x)
-            if isinstance(x, int | float | pikepdf.Object)
-            and not isinstance(
-                x, pikepdf.Name | pikepdf.String | pikepdf.Array | pikepdf.Dictionary
-            )
-            else 0.0
-            for x in instr.operands
-        ]
+        a = [_num(x) for x in instr.operands]
         if op == "q":
             saved.append(ctm)
         elif op == "Q" and saved:
