@@ -1,0 +1,250 @@
+"""Group the characters of a page into lines and text blocks, in content-stream order.
+
+The order of the blocks is the order in which the file draws them. Nothing is sorted by
+position here: whether that order is a sane reading order is decided by ``_tagplan_order``.
+
+A segment is a run of characters of one operator on one baseline without a big gap. A line is a
+run of segments on one baseline that go left to right. A block is a run of lines that go down the
+page, overlap in x, have about the same size and are not further apart than a paragraph gap.
+Text operators whose segments end up in different blocks cannot be split without rewriting the
+string, so those blocks are merged.
+"""
+
+from __future__ import annotations
+
+import itertools
+import statistics
+from collections import Counter
+from dataclasses import dataclass, field
+
+from pdfremedy.fixes._linktext import Rect
+from pdfremedy.fixes._tagplan_read import Ch
+
+BASELINE_TOL = 0.5  # of the font size: letters this far apart vertically are on one line
+SEGMENT_GAP = 3.0  # of the font size: a wider gap inside one line starts a new segment
+BLOCK_GAP = 1.5  # of the page's line spacing: a wider step down starts a new block
+SIZE_CHANGE = 0.15  # relative: a bigger change of font size starts a new block
+MIN_STEP = 0.3  # of the font size: a smaller step down is the same row, not the next line
+MAX_STEP = 3.0  # of the font size: the line spacing measured on the page stays under this
+MAX_BLOCKS_PER_PAGE = 5_000
+
+
+class TooManyBlocks(Exception):
+    pass
+
+
+@dataclass
+class Block:
+    order: int
+    bbox: Rect
+    """In pdfminer's page space (origin bottom left, as the reader sees the page)."""
+    text: str
+    size: float
+    """Dominant font size, in points."""
+    lines: int
+    ops: tuple[int, ...]
+    """Indexes of the text-showing operators of the block, in content order."""
+    artifact: bool = False
+    """Set by the running header and footer detection."""
+
+    @property
+    def first(self) -> int:
+        return self.ops[0]
+
+    @property
+    def last(self) -> int:
+        return self.ops[-1]
+
+
+@dataclass
+class _Segment:
+    chars: list[Ch] = field(default_factory=lambda: [])
+    op: int = -1
+
+    def add(self, ch: Ch) -> None:
+        self.chars.append(ch)
+
+    @property
+    def solid(self) -> list[Ch]:
+        return [c for c in self.chars if not c.blank]
+
+
+@dataclass
+class _Line:
+    segs: list[_Segment]
+    x0: float
+    x1: float
+    y0: float
+    y1: float
+    base: float
+    size: float
+    text: str
+
+
+def _size_of(chars: list[Ch]) -> float:
+    counts = Counter(round(c.size, 1) for c in chars)
+    return max(counts, key=lambda k: (counts[k], k))
+
+
+def _segments(chars: list[Ch]) -> list[_Segment]:
+    out: list[_Segment] = []
+    cur: _Segment | None = None
+    prev: Ch | None = None
+    for ch in chars:
+        solid = not ch.blank
+        if cur is not None and prev is not None and solid:
+            size = max(ch.size, 1e-3)
+            if (
+                ch.op != cur.op
+                or abs(ch.base - prev.base) > BASELINE_TOL * size
+                or ch.x0 - prev.x1 > SEGMENT_GAP * size
+                or ch.x0 < prev.x0 - size
+            ):
+                cur = None
+        if cur is None:
+            if not solid:
+                continue  # a space before any letter of the segment
+            cur = _Segment(op=ch.op)
+            out.append(cur)
+        cur.add(ch)
+        if solid:
+            prev = ch
+    return out
+
+
+def _make_line(segs: list[_Segment]) -> _Line:
+    solid = [c for s in segs for c in s.solid]
+    text = " ".join("".join(c.text for c in s.chars).strip() for s in segs)
+    return _Line(
+        segs,
+        min(c.x0 for c in solid),
+        max(c.x1 for c in solid),
+        min(c.y0 for c in solid),
+        max(c.y1 for c in solid),
+        statistics.median(c.base for c in solid),
+        _size_of(solid),
+        text,
+    )
+
+
+def _lines(segments: list[_Segment]) -> list[_Line]:
+    out: list[_Line] = []
+    group: list[_Segment] = []
+    cur: _Line | None = None
+    for seg in segments:
+        solid = seg.solid
+        if not solid:
+            continue
+        x0 = min(c.x0 for c in solid)
+        base = statistics.median(c.base for c in solid)
+        size = _size_of(solid)
+        if cur is not None and (
+            abs(base - cur.base) <= BASELINE_TOL * min(size, cur.size)
+            and x0 >= cur.x1 - 0.5 * size
+            and x0 - cur.x1 <= SEGMENT_GAP * size
+        ):
+            group.append(seg)
+            cur = _make_line(group)
+            out[-1] = cur
+            continue
+        group = [seg]
+        cur = _make_line(group)
+        out.append(cur)
+    return out
+
+
+def _spacing(lines: list[_Line]) -> float:
+    """The usual distance between the baselines of consecutive lines of the body text."""
+    if not lines:
+        return 12.0
+    sizes: Counter[float] = Counter()
+    for ln in lines:
+        sizes[round(ln.size, 1)] += len(ln.text)
+    body = max(sizes, key=lambda k: (sizes[k], k))
+    steps: list[float] = []
+    for a, b in itertools.pairwise(lines):
+        step = a.base - b.base
+        if (
+            abs(round(b.size, 1) - body) <= SIZE_CHANGE * body
+            and abs(round(a.size, 1) - body) <= SIZE_CHANGE * body
+            and MIN_STEP * body < step < MAX_STEP * body
+            and b.x0 <= a.x1
+            and b.x1 >= a.x0
+        ):
+            steps.append(step)
+    return statistics.median(steps) if steps else 1.2 * body
+
+
+def _joins(block: list[_Line], ln: _Line, spacing: float) -> bool:
+    prev = block[-1]
+    step = prev.base - ln.base
+    size = prev.size
+    bx0 = min(b.x0 for b in block)
+    bx1 = max(b.x1 for b in block)
+    return (
+        step > MIN_STEP * size
+        and step <= BLOCK_GAP * spacing
+        and abs(ln.size - prev.size) <= SIZE_CHANGE * max(ln.size, prev.size)
+        and ln.x0 <= bx1
+        and ln.x1 >= bx0
+    )
+
+
+def build_blocks(chars: list[Ch]) -> tuple[list[Block], int]:
+    """The blocks of a page in content order, and how many blocks were merged because one
+    operator's text fell into two of them."""
+    lines = _lines(_segments(chars))
+    spacing = _spacing(lines)
+    groups: list[list[_Line]] = []
+    for ln in lines:
+        if groups and _joins(groups[-1], ln, spacing):
+            groups[-1].append(ln)
+        else:
+            groups.append([ln])
+            if len(groups) > MAX_BLOCKS_PER_PAGE:
+                raise TooManyBlocks
+    # an operator split over several blocks: join those blocks (they are neighbours in order)
+    block_of: dict[int, int] = {}
+    parent = list(range(len(groups)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for bi, group in enumerate(groups):
+        for ln in group:
+            for seg in ln.segs:
+                other = block_of.setdefault(seg.op, bi)
+                if other != bi:
+                    # also everything between them, to keep the blocks one range
+                    first = min(other, bi)
+                    for k in range(first, max(other, bi) + 1):
+                        ra, rb = find(k), find(first)
+                        parent[max(ra, rb)] = min(ra, rb)
+    merged: dict[int, list[_Line]] = {}
+    for bi, group in enumerate(groups):
+        merged.setdefault(find(bi), []).extend(group)
+    merges = len(groups) - len(merged)
+    blocks: list[Block] = []
+    for key in sorted(merged):
+        group = merged[key]
+        solid = [c for ln in group for s in ln.segs for c in s.solid]
+        ops = sorted({c.op for c in solid})
+        blocks.append(
+            Block(
+                len(blocks),
+                (
+                    min(c.x0 for c in solid),
+                    min(c.y0 for c in solid),
+                    max(c.x1 for c in solid),
+                    max(c.y1 for c in solid),
+                ),
+                " ".join(ln.text for ln in group),
+                _size_of(solid),
+                len(group),
+                tuple(ops),
+            )
+        )
+    return blocks, merges
