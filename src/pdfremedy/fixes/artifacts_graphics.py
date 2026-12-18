@@ -38,7 +38,7 @@ from typing import Any, ClassVar
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
-from pdfremedy.fixes._artifact_chars import PageChars, read_chars, same_box
+from pdfremedy.fixes._artifact_chars import PageChars, iter_chars, same_box
 from pdfremedy.fixes._artifact_near import near_graphics
 from pdfremedy.fixes._artifact_patterns import dense_groups
 from pdfremedy.fixes._artifact_scan import (
@@ -288,15 +288,24 @@ def _resolve_boxes(
     if not wanted:
         return
     objids = {i: pdf.pages[i].obj.objgen[0] for i in wanted}
-    found = read_chars(ctx.source, objids)
+    by_index = {p.index: p for p in pages if p.index in wanted}
+    checked: set[int] = set()
     dropped: set[int] = set()
-    for p in pages:
-        if p.index not in wanted:
-            continue
-        note = _check_page(pdf, p, found.get(p.index))
+
+    def check(p: PageAnalysis, chars: PageChars | None) -> None:
+        checked.add(p.index)
+        note = _check_page(pdf, p, chars)
         if note is not None:
             skipped.append(Note(note, p.index + 1))
             dropped.add(p.index)
+
+    # one page of characters at a time: all of them at once take gigabytes on a large document
+    for index, chars in iter_chars(ctx.source, objids):
+        if index in by_index and index not in checked:
+            check(by_index[index], chars)
+    for p in by_index.values():
+        if p.index not in checked:
+            check(p, None)  # pdfminer could not read it
     pages[:] = [p for p in pages if p.index not in dropped]
 
 

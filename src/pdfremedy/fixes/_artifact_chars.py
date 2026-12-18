@@ -8,7 +8,7 @@ character (in pdfminer's page space) and whether a tagged or artifact sequence e
 from __future__ import annotations
 
 import bisect
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -146,9 +146,14 @@ class PageChars:
 def read_chars(path: Path, pages: dict[int, int]) -> dict[int, PageChars]:
     """Characters for the requested pages. ``pages`` maps a 0-based index to the object number
     of the page, which must match what pdfminer finds there. Missing keys could not be read."""
-    out: dict[int, PageChars] = {}
+    return dict(iter_chars(path, pages))
+
+
+def iter_chars(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageChars]]:
+    """Like :func:`read_chars`, one page at a time in page order, so a caller that is done with
+    a page can let it go: a few thousand pages of characters take gigabytes."""
     if not pages:
-        return out
+        return
     rsrc = PDFResourceManager()
     device = _Recorder(rsrc)
     interp = PDFPageInterpreter(rsrc, device)
@@ -172,7 +177,7 @@ def read_chars(path: Path, pages: dict[int, int]) -> dict[int, PageChars]:
                     order = [device.centres[k] for k in order_ix]
                     boxes = [device.boxes[k] for k in order_ix]
                     device.spent += len(device.centres)
-                    out[index] = PageChars(
+                    chars = PageChars(
                         (mb[0], mb[1], mb[2], mb[3]),
                         rotate,
                         [c[0] for c in order],
@@ -181,9 +186,9 @@ def read_chars(path: Path, pages: dict[int, int]) -> dict[int, PageChars]:
                     )
                 except Exception:  # noqa: S112  (a page pdfminer cannot read stays unread)
                     continue
+                yield index, chars
     except Exception:  # noqa: S110  (a file pdfminer cannot read: keep what we have)
         pass
-    return out
 
 
 def same_box(a: Sequence[float], b: Sequence[float]) -> bool:

@@ -115,7 +115,7 @@ def test_unreadable_text_leaves_a_page_with_horizontal_lines_alone(
 ) -> None:
     from pdfremedy.fixes import artifacts_graphics
 
-    monkeypatch.setattr(artifacts_graphics, "read_chars", lambda *a, **k: {})
+    monkeypatch.setattr(artifacts_graphics, "iter_chars", lambda *a, **k: iter(()))
     res, src, out = run(tmp_path, f"{TEXT}\n50 600 m 550 600 l S")
     assert res.changes == ()
     assert out.read_bytes() == src.read_bytes()
