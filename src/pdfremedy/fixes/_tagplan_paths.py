@@ -3,15 +3,17 @@
 Every painted path outside marked content that ``artifacts-graphics`` leaves alone has a label
 for why it was left: ``curve``, ``other`` (several subpaths, clips, slanted shapes, wide strokes),
 ``sliver`` (a thin dot or square), ``short`` (a thin straight line that is only too short),
-``frame`` (a stroked rectangle), ``line``
-(a rule dropped by the neighbourhood rule), ``strike`` (a line through text), ``pattern`` (one of
-many parallel lines) or ``bar`` (a filled rectangle with no text in it).
+``frame`` (a stroked rectangle), ``strip`` (a filled rectangle, long and thin by ratio, at most
+``MAX_STRIP`` thick), ``line`` (a rule dropped by the neighbourhood rule), ``strike`` (a line
+through text), ``pattern`` (one of many parallel lines) or ``bar`` (a filled rectangle with no
+text in it).
 
 Touching paths form a drawing. A drawing is made of artifacts when all of its paths are
-``short``, ``line`` or ``frame`` (straight, thin or outlined) and there is text inside it or
-within ``TEXT_REACH`` of it: the borders of a table (cell borders come in short pieces), a
-frame around a notice. Dots and squares (``sliver``)
-may sit where two borders cross, but never outnumber the lines twice over: a code is mostly dots.
+``short``, ``line``, ``strip`` or ``frame`` (straight, thin, outlined or a long thin fill) and it
+encloses text (text inside its box): the borders of a table, a frame around a notice. Dots and
+squares (``sliver``) may sit where two borders cross, but never outnumber the lines twice over:
+a code is mostly dots. Separately, a ``line`` (a rule, a separator, an underline) is an artifact
+even if it encloses nothing, unless three or more paths that stay figures lie next to it.
 Anything else stays a figure, so a chart (bars, curves, axes that touch them), a QR code or a
 logo is never hidden, even if it has labels.
 """
@@ -22,16 +24,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from pdfremedy.fixes._artifact_chars import PageChars
+from pdfremedy.fixes._artifact_near import near_graphics
 from pdfremedy.fixes._artifact_scan import Span
 from pdfremedy.fixes._linktext import Rect
 
 MAX_DRAWING_BOXES = 3_000  # paths of one page that are joined into drawings one by one
 DRAWING_REACH = 1.0  # points: paths this close are one drawing
-MIN_TEXT_INSIDE = 1  # characters a drawing must have inside, or near, to be a frame or a grid
-TEXT_REACH = 30.0  # points: how far from a border the text of its cell may start
+MIN_TEXT_INSIDE = 1  # characters a drawing must enclose to be a frame or a grid
+MAX_STRIP = 6.0  # points: a filled strip thicker than this is a bar, not a border
 CHECK_BUDGET = 20_000_000
-MIN_GRID = 4  # confirmed border paths that make a page's borders a grid the rest may join
-ARTIFACT_LABELS = frozenset({"short", "line", "frame"})
+ARTIFACT_LABELS = frozenset({"short", "line", "frame", "strip"})
 
 
 @dataclass(frozen=True)
@@ -113,40 +115,50 @@ def group(members: Sequence[Member]) -> list[list[Member]]:
     return out
 
 
-def _inside(inner: Rect, outer: Rect) -> bool:
-    return (
-        inner[0] >= outer[0] - DRAWING_REACH
-        and inner[1] >= outer[1] - DRAWING_REACH
-        and inner[2] <= outer[2] + DRAWING_REACH
-        and inner[3] <= outer[3] + DRAWING_REACH
-    )
-
-
 def split(
     groups: Sequence[list[Member]], chars: PageChars
 ) -> tuple[list[list[Member]], list[list[Member]]]:
-    """(drawings that are artifacts, drawings that are figures)."""
+    """(drawings that are artifacts, drawings that are figures). A drawing is an artifact when
+    its paths are all straight and it encloses text."""
     budget = [CHECK_BUDGET]
-    verdict: list[bool] = []
-    straight: list[bool] = []
+    artifacts: list[list[Member]] = []
+    figures: list[list[Member]] = []
     for g in groups:
         lines = sum(m.label in ARTIFACT_LABELS for m in g)
         dots = sum(m.label == "sliver" for m in g)
         # a grid has a dot where two borders cross; a code is nothing but dots
         ok = lines + dots == len(g) and dots <= 2 * lines
-        straight.append(ok)
-        x0, y0, x1, y1 = box_of(g)
-        reach = (x0 - TEXT_REACH, y0 - TEXT_REACH, x1 + TEXT_REACH, y1 + TEXT_REACH)
-        inside = chars.inside(reach, budget) if ok else None
-        verdict.append(inside is not None and inside[0] >= MIN_TEXT_INSIDE)
-    # a straight piece inside the box of the borders already confirmed is one of them too (the
-    # edge of a table can sit far from the text of its cells)
-    confirmed = [m for g, v in zip(groups, verdict, strict=True) if v for m in g]
-    if len(confirmed) >= MIN_GRID:
-        area = box_of(confirmed)
-        for i, g in enumerate(groups):
-            if straight[i] and not verdict[i] and _inside(box_of(g), area):
-                verdict[i] = True
-    artifacts = [g for g, v in zip(groups, verdict, strict=True) if v]
-    figures = [g for g, v in zip(groups, verdict, strict=True) if not v]
+        inside = chars.inside(box_of(g), budget) if ok else None
+        if inside is not None and inside[0] >= MIN_TEXT_INSIDE:
+            artifacts.append(g)
+        else:
+            figures.append(g)
     return artifacts, figures
+
+
+def resolve_lines(
+    artifacts: list[list[Member]], figures: list[list[Member]]
+) -> tuple[list[list[Member]], list[list[Member]]]:
+    """Rules, separators and underlines (``line``: thin, straight, at least 6 pt) are artifacts
+    even when they enclose nothing, unless the neighbourhood rule of artifacts-graphics holds
+    for them: three or more other paths that stay figures lie next to them (a chart's axis
+    beside its bars, the edge of a code). Counted against the final figures, one round."""
+    lines = [m for g in artifacts + figures for m in g if m.label == "line"]
+    if not lines:
+        return artifacts, figures
+    fig_boxes = [m.span.bbox for g in figures for m in g if m.label != "line"]
+    near = near_graphics([m.span.bbox for m in lines], fig_boxes)
+    stay = set(range(len(lines))) if near is None else near
+    stays = {id(m) for i, m in enumerate(lines) if i in stay}
+    out_art: list[list[Member]] = []
+    out_fig: list[list[Member]] = []
+    for g in artifacts:
+        rest = [m for m in g if id(m) not in stays or m.label != "line"]
+        out_art.append(rest)
+        out_fig.extend([m] for m in g if id(m) in stays)
+    for g in figures:
+        keep = [m for m in g if m.label != "line" or id(m) in stays]
+        out_art.extend([m] for m in g if m.label == "line" and id(m) not in stays)
+        if keep:
+            out_fig.append(keep)
+    return [g for g in out_art if g], out_fig

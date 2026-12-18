@@ -27,6 +27,8 @@ from pdfremedy.core.model import Context
 from pdfremedy.fixes._artifact_chars import PageChars
 from pdfremedy.fixes._artifact_scan import (
     IDENTITY,
+    LINE_RATIO,
+    MIN_LINE,
     Budget,
     Counts,
     Matrix,
@@ -43,7 +45,7 @@ from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
 from pdfremedy.fixes._tagplan_blocks import Block, TooManyBlocks, build_blocks
 from pdfremedy.fixes._tagplan_order import check_order
-from pdfremedy.fixes._tagplan_paths import Member, box_of, group, split
+from pdfremedy.fixes._tagplan_paths import MAX_STRIP, Member, box_of, group, resolve_lines, split
 from pdfremedy.fixes._tagplan_read import PageRead, read_pages
 from pdfremedy.fixes._tagplan_running import in_margin, mark_running
 from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
@@ -273,13 +275,25 @@ def _page_chars(read: PageRead) -> PageChars:
     )
 
 
+def _box_label(b: Rect) -> str:
+    """A filled rectangle with no text in it: a strip (long and thin, a border or a separator)
+    or a bar."""
+    w, h = b[2] - b[0], b[3] - b[1]
+    short, long = min(w, h), max(w, h)
+    if short <= MAX_STRIP and long >= LINE_RATIO * short and long >= MIN_LINE:
+        return "strip"
+    return "bar"
+
+
 def _members(scan_thin: list[Span], scan: Any, dec: list[set[Span]]) -> list[Member]:
     """The paths nobody marked, with why. ``dec`` holds the decorative spans after each step:
     after the text check, after the neighbourhood rule and after the pattern rule."""
     after_text, after_near, after_patterns = dec
     out = [Member(span, label) for span, label in scan.left_spans]
     out += [Member(s, "strike") for s in scan_thin if s not in after_text]
-    out += [Member(s, "bar") for s in scan.boxes if s not in after_text]
+    for s in scan.boxes:
+        if s not in after_text:
+            out.append(Member(s, _box_label(s.bbox)))
     out += [Member(s, "line") for s in after_text - after_near]
     out += [Member(s, "pattern") for s in after_near - after_patterns]
     return out
@@ -362,7 +376,7 @@ def _plan_page(
     marks = [Mark(moved(s.bbox), ((s.start, s.end),)) for s in analysis.decorative]
     members = _members(scan.thin, scan, [after_text, after_near, after_patterns])
     plan.paths_left = len(members)
-    artifact_groups, figure_groups = split(group(members), chars)
+    artifact_groups, figure_groups = resolve_lines(*split(group(members), chars))
     for g in artifact_groups:
         marks.append(Mark(moved(box_of(g)), tuple((m.span.start, m.span.end) for m in g)))
     plan.decorative = sorted(marks, key=lambda m: m.spans[0])

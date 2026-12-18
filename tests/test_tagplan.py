@@ -357,3 +357,66 @@ def test_the_plan_is_deterministic(tmp_path: Path) -> None:
         with pikepdf.open(path) as reopened:
             runs.append(plan_document(reopened, Context(source=path)))
     assert runs[0] == runs[1]
+
+
+def test_a_rectangle_with_text_inside_is_an_artifact(tmp_path: Path) -> None:
+    band = "0.3 0.5 0.7 rg 72 600 300 20 re f\n"
+    doc = plan_pages(tmp_path, [band + text_at(80, 606, "FALL QUARTER") + para(72, 500)])
+    page = doc.pages[0]
+    assert [len(m.spans) for m in page.decorative] == [1]
+    assert page.figures == []
+
+
+def test_filled_strips_that_enclose_text_are_a_border(tmp_path: Path) -> None:
+    border = "0 g 50 400 3 300 re f 400 400 3 300 re f 50 700 353 3 re f 50 400 353 3 re f\n"
+    doc = plan_pages(tmp_path, [text_at(100, 500, "Inside the border") + border])
+    page = doc.pages[0]
+    assert page.figures == []
+    assert sum(len(m.spans) for m in page.decorative) == 4
+
+
+def test_filled_strips_around_nothing_stay_a_figure(tmp_path: Path) -> None:
+    border = "0 g 50 400 3 300 re f 400 400 3 300 re f 50 700 353 3 re f 50 400 353 3 re f\n"
+    doc = plan_pages(tmp_path, [para(72, 200) + border])
+    page = doc.pages[0]
+    assert page.decorative == []
+    assert [f.kind for f in page.figures] == ["drawing"]
+
+
+def test_a_thick_filled_bar_is_never_a_strip(tmp_path: Path) -> None:
+    bars = "0 g 100 300 200 20 re f 100 330 120 20 re f\n"
+    doc = plan_pages(tmp_path, [text_at(100, 360, "Label") + bars])
+    assert doc.pages[0].decorative == []
+    assert len(doc.pages[0].figures) >= 1
+
+
+def test_a_rule_that_encloses_nothing_is_an_artifact(tmp_path: Path) -> None:
+    doc = plan_pages(tmp_path, [para(72, 700) + "0.5 w 72 300 m 400 300 l S\n"])
+    page = doc.pages[0]
+    assert len(page.decorative) == 1
+    assert page.figures == []
+
+
+def test_an_axis_beside_three_figures_stays_a_figure(tmp_path: Path) -> None:
+    curves = "".join(
+        f"{x} 310 m {x + 10} 340 {x + 20} 340 {x + 30} 310 c S\n" for x in (100, 135, 170)
+    )
+    axis = "0.5 w 90 309 m 220 309 l S\n"
+    doc = plan_pages(tmp_path, [para(72, 700) + curves + axis])
+    page = doc.pages[0]
+    assert page.decorative == []
+    assert [f.kind for f in page.figures] == ["drawing"]
+
+
+def test_form_pieces_on_one_row_are_one_block(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    page = add_page(pdf, para(72, 700) + "/Fm1 Do")
+    add_form(
+        pdf,
+        page,
+        "Fm1",
+        "BT /F1 8 Tf 72 40 Td (Left side) Tj ET BT /F1 8 Tf 400 40 Td (Right side) Tj ET",
+    )
+    doc = plan_saved(tmp_path, pdf)
+    assert doc.pages[0].refused is None
+    assert doc.pages[0].blocks[-1].text == "Left side Right side"

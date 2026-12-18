@@ -211,6 +211,7 @@ def build_blocks(chars: list[Ch]) -> tuple[list[Block], int, set[int]]:
     # an operator split over several blocks: join those blocks (they are neighbours in order)
     block_of: dict[int, int] = {}
     split_forms: set[int] = set()
+    form_base: dict[int, float] = {}
     parent = list(range(len(groups)))
 
     def find(i: int) -> int:
@@ -223,8 +224,14 @@ def build_blocks(chars: list[Ch]) -> tuple[list[Block], int, set[int]]:
         for ln in group:
             for seg in ln.segs:
                 other = block_of.setdefault(seg.op, bi)
+                base = statistics.median(c.base for c in seg.solid)
+                if seg.chars[0].form:
+                    form_base.setdefault(seg.op, base)
                 if other != bi:
-                    if seg.chars[0].form:
+                    # pieces of a form on one baseline are merged like any operator's; pieces
+                    # on different baselines are different blocks
+                    size = max(c.size for c in seg.solid)
+                    if seg.chars[0].form and abs(base - form_base[seg.op]) > BASELINE_TOL * size:
                         split_forms.add(seg.op)
                     # also everything between them, to keep the blocks one range
                     first = min(other, bi)
