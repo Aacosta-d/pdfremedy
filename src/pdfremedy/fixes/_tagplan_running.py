@@ -4,8 +4,8 @@ Three rules, all only for blocks in the top or bottom margin. The first two need
 at least ``MIN_PAGES`` pages; the third works on any:
 
 - the same text (digits counted as one symbol) at the same place on at least half of the
-  pages, or at one place on at least half of the odd (or of the even) pages when the text as a
-  whole is on at least half of all pages (a footer that mirrors from page to page);
+  pages, or at one place on nearly all (90%) of the odd, or of the even, pages (a footer that
+  is set differently on facing pages, so each version is on just under half of the pages);
 - a short number, or "page N" and "page N of M", that goes up by one from one page to the
   next, on at least ``MIN_CHAIN`` pages.
 
@@ -23,6 +23,8 @@ MIN_PAGES = 3
 MARGIN = 0.12  # of the page height: the top and bottom strips where furniture lives
 POSITION_TOL = 3.0  # points: how far a repeated block may move from page to page
 MIN_CHAIN = 3  # pages in a run of page numbers
+MIN_MIRRORED = 3  # pages of one parity that make a mirrored footer
+MIRROR_SHARE = 0.9  # of the pages of that parity
 MAX_TEXT = 200  # a longer block is not furniture
 _NUMBER = re.compile(r"^(?:page\s+|p\.\s*)?(\d{1,4})(?:\s*(?:of|/)\s*\d{1,4})?$", re.IGNORECASE)
 _SPACES = re.compile(r"\s+")
@@ -47,15 +49,14 @@ def _key(text: str) -> str:
     return _DIGITS.sub("#", _SPACES.sub(" ", text.strip()))
 
 
-def _mirrored(seen: set[int], all_pages: set[int], n: int, need: int) -> bool:
-    """A footer that sits on the left of odd pages and on the right of even ones: each place
-    is on at least half of the pages of its own parity, and the text as a whole is on at
-    least half of the pages."""
-    if len(all_pages) < need or len(seen) < 2 or len({p % 2 for p in seen}) != 1:
+def _mirrored(seen: set[int], n: int) -> bool:
+    """A footer that is set differently on odd and even pages (mirrored margins, the text in
+    another order): it sits at one place on at least ``MIRROR_SHARE`` of the pages of its own
+    parity, which no body text does."""
+    if len(seen) < MIN_MIRRORED or len({p % 2 for p in seen}) != 1:
         return False
     parity = next(iter(seen)) % 2
-    pages_of_parity = len(range(parity, n, 2))
-    return len(seen) >= (pages_of_parity + 1) // 2
+    return len(seen) >= MIRROR_SHARE * len(range(parity, n, 2))
 
 
 def mark_running(pages: Sequence[tuple[float, Sequence[Block]]]) -> int:
@@ -93,7 +94,7 @@ def mark_running(pages: Sequence[tuple[float, Sequence[Block]]]) -> int:
             ]
             taken.update(id(b) for _, b in same)
             seen = {p for p, _ in same}
-            if len(seen) >= need or _mirrored(seen, {p for p, _ in members}, n, need):
+            if len(seen) >= need or _mirrored(seen, n):
                 marked.update(id(b) for _, b in same)
     # page numbers that go up by one, wherever they sit
     nxt: dict[int, int] = {}

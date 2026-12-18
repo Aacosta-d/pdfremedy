@@ -533,7 +533,9 @@ def test_a_footer_that_mirrors_on_odd_and_even_pages_is_an_artifact(tmp_path: Pa
     pages = []
     for n in range(1, 8):
         x = 60 if n % 2 else 400
-        pages.append(para(72, 700, 2) + text_at(x, 40, "Annual report"))
+        pages.append(
+            para(72, 700, 2) + text_at(x, 40, "Annual report" if n % 2 else "report Annual")
+        )
     doc = plan_pages(tmp_path, pages)
     assert doc.accepted
     for page in doc.pages:
