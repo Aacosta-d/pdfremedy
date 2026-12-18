@@ -25,6 +25,8 @@ from typing import Any
 import pikepdf
 
 from pdfremedy.fixes._tagplan import PagePlan
+from pdfremedy.fixes._tagplan_blocks import Block, ListPlan
+from pdfremedy.fixes._tagplan_struct import reading_parts
 from pdfremedy.fixes.artifacts_graphics import _BETWEEN  # pyright: ignore[reportPrivateUsage]
 
 _SHOW = frozenset({"Tj", "TJ", "'", '"'})
@@ -48,12 +50,26 @@ class Seq:
     kind: str
     element: int | None = None
     rank: float = 0
+    tag: str = "P"
+    """The name of the marked-content tag of a text range (``P``, ``H1``, ``Lbl``...)."""
 
 
 @dataclass
 class Element:
+    """A structure element: it holds marked content (``mcids``) or other elements (``kids``)."""
+
     tag: str
     mcids: list[int] = field(default_factory=lambda: [])
+    kids: list[Element] = field(default_factory=lambda: [])
+
+
+def walk(top: list[Element]) -> list[Element]:
+    """Every element of the trees, each one before its kids: the order they were made in."""
+    out: list[Element] = []
+    for el in top:
+        out.append(el)
+        out += walk(el.kids)
+    return out
 
 
 def name_of(instr: Any) -> str:
@@ -117,31 +133,41 @@ def _range_problem(st: _State, s: int, e: int) -> str | None:
     return None
 
 
-def _reading_order(plan: PagePlan) -> list[tuple[str, Any]]:
-    """The elements of the page in reading order: ("block", Block) and ("figure", Figure)."""
-    height = plan.size[1]
-    body: list[tuple[int, str, Any]] = []
-    top: list[Any] = []
-    bottom: list[Any] = []
-    turned: list[Any] = []
-    for b in plan.blocks:
-        if b.artifact or b.attached_to is not None:
-            continue
-        if b.rotated:
-            turned.append(b)
-        elif b.placed:
-            (top if (b.bbox[1] + b.bbox[3]) / 2 >= height / 2 else bottom).append(b)
-        else:
-            body.append((b.first, "block", b))
-    body += [(f.spans[0][0], "figure", f) for f in plan.figures if f.bbox is None]
+Entry = tuple[str, Any, float]  # kind, what it is, top edge
+
+
+def _top(units: tuple[Any, ...] | list[Any]) -> float:
+    return max((u.bbox[3] for u in units), default=0.0)
+
+
+def _expand(b: Block, seen: set[int]) -> list[Entry]:
+    """The reading-order entries of one block: itself, or its parts (a list is listed where
+    its first item is)."""
+    if not b.parts:
+        return [("block", b, b.bbox[3])]
+    out: list[Entry] = []
+    for part in b.parts:
+        if part.lst is None:
+            out.append(("part", part, _top(part.units)))
+        elif id(part.lst) not in seen:
+            seen.add(id(part.lst))
+            first = part.lst.items[0]
+            out.append(("list", part.lst, _top(first.label + first.body)))
+    return out
+
+
+def _reading_order(plan: PagePlan) -> list[Entry]:
+    """The elements of the page in reading order: blocks, parts of blocks, lists and figures."""
+    top, blocks, bottom, turned = reading_parts(plan)
+    seen: set[int] = set()
+    body: list[tuple[int, Entry]] = [(b.first, e) for b in blocks for e in _expand(b, seen)]
+    body += [(f.spans[0][0], ("figure", f, 0.0)) for f in plan.figures if f.bbox is None]
     body.sort(key=lambda t: t[0])
-    top.sort(key=lambda b: (-b.bbox[3], b.bbox[0], b.order))
-    bottom.sort(key=lambda b: (-b.bbox[3], b.bbox[0], b.order))
-    order: list[tuple[str, Any]] = (
-        [("block", b) for b in top]
-        + [(kind, item) for _, kind, item in body]
-        + [("block", b) for b in bottom]
-        + [("block", b) for b in turned]
+    order: list[Entry] = (
+        [e for b in top for e in _expand(b, seen)]
+        + [e for _, e in body]
+        + [e for b in bottom for e in _expand(b, seen)]
+        + [e for b in turned for e in _expand(b, seen)]
     )
     # a figure with a known box goes right before the first block that starts below its top
     # edge (the tree order only: the content stream is untouched), or at the end
@@ -152,10 +178,10 @@ def _reading_order(plan: PagePlan) -> list[tuple[str, Any]]:
     for f in placed:
         top_edge = f.bbox[3] if f.bbox else 0.0
         at = next(
-            (n for n, (k, item) in enumerate(order) if k == "block" and item.bbox[3] < top_edge),
+            (n for n, (k, _, edge) in enumerate(order) if k != "figure" and edge < top_edge),
             len(order),
         )
-        order.insert(at, ("figure", f))
+        order.insert(at, ("figure", f, top_edge))
     return order
 
 
@@ -169,37 +195,67 @@ def _join_blank(i: int, blocks: list[tuple[Any, int | None, list[Seq]]]) -> Seq 
         _, n = max(before)
         _, element, got = blocks[n]
         last = max(got, key=lambda q: q.end)
-        return Seq(i, i, last.kind, element, last.rank + 0.5)
+        return Seq(i, i, last.kind, element, last.rank + 0.5, last.tag)
     after = [(min(q.start for q in got), n) for n, (_, _, got) in enumerate(blocks) if got]
     if not after:
         return None
     _, n = min(after)
     _, element, got = blocks[n]
     first = min(got, key=lambda q: q.start)
-    return Seq(i, i, first.kind, element, first.rank - 0.5)
+    return Seq(i, i, first.kind, element, first.rank - 0.5, first.tag)
+
+
+class _Build:
+    """The elements of a page, made in the order they are read, and the ranges that belong to
+    them."""
+
+    def __init__(self) -> None:
+        self.flat: list[Element] = []
+        self.top: list[Element] = []
+        self.seqs: list[Seq] = []
+        self.mine: list[tuple[Any, int | None, list[Seq]]] = []
+
+    def node(self, tag: str, parent: Element | None = None) -> Element:
+        el = Element(tag)
+        self.flat.append(el)
+        (self.top if parent is None else parent.kids).append(el)
+        return el
+
+    def leaf(self, tag: str, units: tuple[Any, ...], parent: Element | None = None) -> None:
+        index = len(self.flat)
+        self.node(tag, parent)
+        got = [Seq(u.first, u.last, PARAGRAPH, index, rank, tag) for rank, u in enumerate(units)]
+        self.seqs += got
+        self.mine.append((None, index, got))
+
+    def list(self, lst: ListPlan) -> None:
+        top = self.node("L")
+        for item in lst.items:
+            li = self.node("LI", top)
+            if item.label:
+                self.leaf("Lbl", item.label, li)
+            self.leaf("LBody", item.body, li)
 
 
 def sequences(plan: PagePlan, instructions: list[Any]) -> tuple[list[Seq], list[Element]] | str:
     """The ranges to mark, sorted by position, and the page's structure elements in reading
-    order. A string is the reason the page cannot be done."""
-    seqs: list[Seq] = []
-    elements: list[Element] = []
-    mine: list[tuple[Any, int | None, list[Seq]]] = []  # block, element, its sequences
-    for kind, item in _reading_order(plan):
-        index = len(elements)
+    order (the top ones; lists hold their items). A string is the reason the page cannot be
+    done."""
+    build = _Build()
+    for kind, item, _ in _reading_order(plan):
         if kind == "block":
             if not item.units:
                 return "a text block has no units"
-            elements.append(Element(PARAGRAPH))
-            got = [
-                Seq(u.first, u.last, PARAGRAPH, index, rank) for rank, u in enumerate(item.units)
-            ]
-            seqs += got
-            if not item.artifact:
-                mine.append((item, index, got))
+            build.leaf(item.role, item.units)
+        elif kind == "part":
+            build.leaf(PARAGRAPH, item.units)
+        elif kind == "list":
+            build.list(item)
         else:
-            elements.append(Element(FIGURE))
-            seqs += [Seq(a, b, FIGURE, index, rank) for rank, (a, b) in enumerate(item.spans)]
+            index = len(build.flat)
+            build.node(FIGURE)
+            build.seqs += [Seq(a, b, FIGURE, index, rank) for rank, (a, b) in enumerate(item.spans)]
+    seqs, mine = build.seqs, build.mine
     for b in plan.blocks:
         if b.artifact and b.units:
             got = [Seq(u.first, u.last, PAGINATION) for u in b.units]
@@ -234,7 +290,7 @@ def sequences(plan: PagePlan, instructions: list[Any]) -> tuple[list[Seq], list[
         why = _range_problem(st, s.start, s.end)
         if why is not None:
             return why
-    return seqs, elements
+    return seqs, build.top
 
 
 def _cover(seqs: list[Seq], n: int) -> list[bool]:
@@ -262,9 +318,10 @@ def _merge_artifacts(seqs: list[Seq], st: _State) -> list[Seq]:
     return out
 
 
-def number(seqs: list[Seq], elements: list[Element]) -> dict[int, int]:
+def number(seqs: list[Seq], top: list[Element]) -> dict[int, int]:
     """Give each sequence with an owner an MCID, from 0 in content order, and fill in the
     ``mcids`` of the elements in the order of their ranks. Returns MCID by start index."""
+    elements = walk(top)
     mcids: dict[int, int] = {}
     ranked: list[list[tuple[float, int]]] = [[] for _ in elements]
     for s in seqs:
@@ -302,7 +359,7 @@ def rewrite(
                     [pikepdf.Name.Artifact, pikepdf.Dictionary(Type=pikepdf.Name.Pagination)], "BDC"
                 )
             else:
-                tag = pikepdf.Name.P if s.kind == PARAGRAPH else pikepdf.Name.Figure
+                tag = pikepdf.Name(f"/{s.tag}") if s.kind == PARAGRAPH else pikepdf.Name.Figure
                 add([tag, pikepdf.Dictionary(MCID=mcids[i])], "BDC")
         out.append(instr)
         if i in ends:

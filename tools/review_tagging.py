@@ -7,7 +7,9 @@
 
 With ``--written`` the argument is an output of ``pdfremedy fix``: the tool reads its structure
 tree and marked content and draws what was really written. Every structure element gets the
-number of its place in the tree (reading order) and its tag (blue P, green Figure); an element
+number of its place in the tree (reading order) and its tag (blue P, dark blue H1 to H3, teal
+Lbl and LBody, green Figure); the L (purple) and LI (orange) elements get a box around all they
+hold; an element
 with several marked-content pieces numbers them "n.k" in the order of its /K; artifacts are
 grey; text that is neither tagged nor an artifact is red.
 
@@ -54,6 +56,14 @@ GREEN = (0, 150, 60)
 RED = (230, 0, 0)
 ORANGE = (240, 120, 0)
 CAPTION = (255, 235, 150)
+PURPLE = (150, 0, 190)
+TAG_COLOURS = {  # headings dark blue, list parts teal; P and the rest blue
+    "H1": (0, 0, 140),
+    "H2": (0, 0, 140),
+    "H3": (0, 0, 140),
+    "Lbl": (0, 140, 140),
+    "LBody": (0, 140, 140),
+}
 
 
 def render_page(path: Path, number: int, dpi: int) -> Image.Image | None:
@@ -103,7 +113,7 @@ def draw(im: Image.Image, plan: PagePlan, scale: float) -> Image.Image:
                 d.text((ux0 + 1, uy1 - 11), f"u{n + 1}", fill=ORANGE if u.fragment else BLUE)
         colour = GREY if b.artifact else BLUE
         d.rectangle((x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=colour)
-        tag = "Artifact" if b.artifact else "P"
+        tag = "Artifact" if b.artifact else b.role + (" +list" if b.parts else "")
         label = f"{b.order} {tag}{' (rotated)' if b.rotated else ' (placed)' if b.placed else ''}"
         w = d.textlength(label) + 4
         d.rectangle((x0 - 1, y0 - 12, x0 - 1 + w, y0 - 1), fill=colour)
@@ -296,6 +306,44 @@ def tree_order(pdf: pikepdf.Pdf) -> dict[tuple[int, int], tuple[int, str, int, i
     return out
 
 
+def containers(pdf: pikepdf.Pdf) -> dict[int, list[tuple[str, set[int]]]]:
+    """For each page index, the list elements (L, LI) that have content on it, each with the
+    MCIDs of everything below it on that page."""
+    pages = {p.obj.objgen: i for i, p in enumerate(pdf.pages)}
+    found: dict[int, list[tuple[str, set[int]]]] = {}
+
+    def below(el: Any, pg: Any, into: dict[int, set[int]], depth: int) -> None:
+        if not isinstance(el, pikepdf.Dictionary) or depth > 64:
+            return
+        here = get(el, "/Pg") or pg
+        for k in _kids(el):
+            if isinstance(k, int):
+                if here is not None and here.objgen in pages:
+                    into.setdefault(pages[here.objgen], set()).add(k)
+            elif isinstance(k, pikepdf.Dictionary) and get(k, "/Type") == pikepdf.Name.MCR:
+                target = get(k, "/Pg") or here
+                if target is not None and target.objgen in pages:
+                    into.setdefault(pages[target.objgen], set()).add(int(k.MCID))
+            else:
+                below(k, here, into, depth + 1)
+
+    def visit(el: Any, depth: int) -> None:
+        if not isinstance(el, pikepdf.Dictionary) or depth > 64:
+            return
+        tag = str(get(el, "/S") or "")[1:]
+        if tag in ("L", "LI"):
+            into: dict[int, set[int]] = {}
+            below(el, None, into, 0)
+            for index, mcids in into.items():
+                found.setdefault(index, []).append((tag, mcids))
+        for k in _kids(el):
+            visit(k, depth + 1)
+
+    for k in _kids(get(pdf.Root, "/StructTreeRoot")):
+        visit(k, 0)
+    return found
+
+
 def _kids(el: Any) -> list[Any]:
     k = get(el, "/K")
     if k is None:
@@ -311,6 +359,7 @@ def draw_written(
     order: dict[tuple[int, int], tuple[int, str, int, int]],
     height: float,
     scale: float,
+    lists: list[tuple[str, set[int]]] | None = None,
 ) -> Image.Image:
     boxes: dict[int, Box] = {}
     arts: list[Box] = []
@@ -349,13 +398,28 @@ def draw_written(
         x0, y0, x1, y1 = pixels(b, height, scale)
         d.rectangle((x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=RED_TEXT, width=2)
         d.text((x0 + 2, y0 - 11), "UNTAGGED TEXT", fill=RED_TEXT)
+    for tag, mcids in lists or []:
+        inside = [boxes[m] for m in mcids if m in boxes]
+        if not inside:
+            continue
+        box = inside[0]
+        for other in inside[1:]:
+            box = _union(box, other)
+        grow = 5 if tag == "L" else 3
+        x0, y0, x1, y1 = pixels(box, height, scale)
+        d.rectangle(
+            (x0 - grow, y0 - grow, x1 + grow, y1 + grow),
+            outline=PURPLE if tag == "L" else ORANGE,
+            width=2,
+        )
+        d.text((x1 - 14 * len(tag), y1 + grow + 1), tag, fill=PURPLE if tag == "L" else ORANGE)
     for mcid, b in boxes.items():
         info = order.get((index, mcid))
         if info is None:
             colour, label = RED_TEXT, f"MCID {mcid} not in tree"
         else:
             number, tag, piece, pieces = info
-            colour = GREEN if tag == "Figure" else BLUE
+            colour = GREEN if tag == "Figure" else TAG_COLOURS.get(tag, BLUE)
             label = f"{number}{f'.{piece}' if pieces > 1 else ''} {tag}"
         x0, y0, x1, y1 = pixels(b, height, scale)
         d.rectangle((x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=colour, width=2)
@@ -378,6 +442,7 @@ def review_written(path: Path, out: Path, wanted: list[int], limit: int, dpi: in
         else:
             chosen = sorted({1 + i * (count - 1) // (limit - 1) for i in range(limit)})
         order = tree_order(pdf)
+        groups = containers(pdf)
         objs = {n - 1: pdf.pages[n - 1].obj.objgen[0] for n in chosen}
         found = _mcidtext.extract(path, objs)
         written = 0
@@ -388,7 +453,7 @@ def review_written(path: Path, out: Path, wanted: list[int], limit: int, dpi: in
             if im is None or got is None:
                 continue
             height = float(im.height) / (dpi / 72)
-            im = draw_written(im, got, page, n - 1, order, height, dpi / 72)
+            im = draw_written(im, got, page, n - 1, order, height, dpi / 72, groups.get(n - 1))
             im.save(out / f"{stem}-written-p{n}.png")
             written += 1
     return f"{written} page(s) drawn"

@@ -29,7 +29,7 @@ from pdfminer.pdfinterp import (
     PDFResourceManager,
 )
 from pdfminer.pdfpage import PDFPage
-from pdfminer.pdftypes import stream_value
+from pdfminer.pdftypes import resolve1, stream_value
 from pdfminer.psexceptions import PSEOF
 from pdfminer.psparser import PSKeyword, keyword_name
 
@@ -40,6 +40,29 @@ _SHOW = frozenset({"Tj", "TJ", "'", '"'})
 _INVISIBLE_MODES = frozenset({3, 7})  # neither fills nor strokes
 UPRIGHT_SKEW = 0.1  # largest b / a of the text matrix for text to count as horizontal
 ITALIC_SKEW = 0.5  # largest c / d: italics shear the glyphs but do not turn the line
+
+
+BOLD_NAMES = ("bold", "black", "heavy", "semibold", "demi")
+FORCE_BOLD = 1 << 18  # bit 19 of the font descriptor flags
+BOLD_WEIGHT = 600
+
+
+def is_bold(font: Any) -> bool:
+    """Whether a pdfminer font is bold, from its name or its descriptor."""
+    name = str(getattr(font, "fontname", "") or "").lower()
+    if any(k in name for k in BOLD_NAMES):
+        return True
+    desc: Any = resolve1(getattr(font, "descriptor", None))
+    if not isinstance(desc, dict):
+        return False
+    table: dict[Any, Any] = desc  # pyright: ignore[reportUnknownVariableType]
+    flags: Any = resolve1(table.get("Flags"))
+    weight: Any = resolve1(table.get("FontWeight"))
+    if isinstance(flags, int) and not isinstance(flags, bool) and flags & FORCE_BOLD:
+        return True
+    return (
+        isinstance(weight, (int, float)) and not isinstance(weight, bool) and weight >= BOLD_WEIGHT
+    )
 
 
 class TooMuchText(Exception):
@@ -65,6 +88,9 @@ class Ch:
     """Not drawn horizontally (the page-level ``rotated`` flag says some character is)."""
     form: bool = False
     """Drawn by a form XObject: ``op`` is then the page-level ``Do`` that draws the form."""
+    bold: bool = False
+    """The font is bold: its name says so, or its descriptor has the ForceBold flag or a
+    weight of at least 600."""
 
     @property
     def blank(self) -> bool:
@@ -90,6 +116,13 @@ class _Recorder(PDFPageAggregator):
         self.render = 0
         self.figures = 0
         self.read = PageRead([])
+        self.bold: dict[int, tuple[Any, bool]] = {}
+
+    def _is_bold(self, font: Any) -> bool:
+        got = self.bold.get(id(font))
+        if got is None:
+            got = self.bold[id(font)] = (font, is_bold(font))  # keeps the font alive
+        return got[1]
 
     def begin_figure(self, name: str, bbox: Any, matrix: Any) -> None:
         self.figures += 1
@@ -136,6 +169,7 @@ class _Recorder(PDFPageAggregator):
                 text,
                 turned and bool(text.strip()),
                 self.figures > 0,
+                self._is_bold(font),
             )
         )
         return adv

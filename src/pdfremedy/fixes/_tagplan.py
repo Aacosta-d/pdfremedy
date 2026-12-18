@@ -47,6 +47,7 @@ from pdfremedy.fixes._tagplan_blocks import (
     BLOCK_GAP,
     Block,
     LineData,
+    ListPlan,
     Piece,
     TooManyBlocks,
     build_blocks,
@@ -63,6 +64,7 @@ from pdfremedy.fixes._tagplan_paths import (
 )
 from pdfremedy.fixes._tagplan_read import Ch, PageRead, read_pages
 from pdfremedy.fixes._tagplan_running import in_margin, mark_running
+from pdfremedy.fixes._tagplan_struct import find_headings, find_lists
 from pdfremedy.fixes._tagplan_units import attach_fragments, build_units, mark_candidates
 from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
 from pdfremedy.fixes.artifacts_graphics import (
@@ -141,6 +143,8 @@ class PagePlan:
     """Instructions of the page's content, checked against the ones pdfminer ran."""
     has_text: bool = False
     """The page draws text, even if the page was refused before its blocks were built."""
+    lists: list[ListPlan] = field(default_factory=lambda: [])
+    """The lists of the page, set once the page is accepted."""
     refused: str | None = None
 
 
@@ -152,6 +156,8 @@ class DocumentPlan:
     has_lang: bool = False
     running: int = 0
     """Blocks taken as running headers, footers or page numbers."""
+    clamps: int = 0
+    """Headings given a lower level than their size says, so that no level is skipped."""
 
     @property
     def refused_pages(self) -> list[PagePlan]:
@@ -634,6 +640,10 @@ def plan_document(pdf: pikepdf.Pdf, ctx: Context) -> DocumentPlan:
     for plan in doc.pages:
         if plan.refused is None:
             _gate(plan)
+    for plan in doc.pages:
+        if plan.refused is None:
+            find_lists(plan)
+    doc.clamps = find_headings(doc.pages)
     return doc
 
 

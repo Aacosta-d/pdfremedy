@@ -29,6 +29,11 @@ MAX_STEP = 3.0  # of the font size: the line spacing measured on the page stays 
 MAX_BLOCKS_PER_PAGE = 5_000
 
 
+def size_class(size: float) -> float:
+    """A font size rounded to 0.5 pt."""
+    return round(size * 2) / 2
+
+
 class TooManyBlocks(Exception):
     pass
 
@@ -39,6 +44,8 @@ class Piece:
 
     op: int
     bbox: Rect
+    text: str = ""
+    """The text of the piece, without the spaces at its ends."""
 
 
 @dataclass(frozen=True)
@@ -46,6 +53,8 @@ class LineData:
     bbox: Rect
     pieces: tuple[Piece, ...]
     """In content order, which is left to right on the line."""
+    stats: tuple[tuple[float, int, int], ...] = ()
+    """Per font size (rounded to 0.5 pt): letters, and how many of them are in a bold font."""
 
 
 @dataclass(frozen=True)
@@ -58,6 +67,31 @@ class Unit:
     bbox: Rect
     fragment: bool = False
     """A short fragment attached to a line of another block."""
+    pieces: tuple[tuple[int, Piece], ...] = ()
+    """The pieces of the unit in reading order, each with the index of its line in the block."""
+
+
+@dataclass(frozen=True)
+class Item:
+    """A list item: ``label`` holds the units of the label (none when the label shares an
+    operator with the text), ``body`` the rest."""
+
+    label: tuple[Unit, ...]
+    body: tuple[Unit, ...]
+
+
+@dataclass(eq=False)
+class ListPlan:
+    items: list[Item] = field(default_factory=lambda: [])
+
+
+@dataclass(frozen=True)
+class Part:
+    """Some lines of a block: paragraph ``units``, or (``units`` empty) the list ``lst``, which
+    may go on in the next blocks."""
+
+    units: tuple[Unit, ...] = ()
+    lst: ListPlan | None = None
 
 
 @dataclass
@@ -87,6 +121,11 @@ class Block:
     """A single rotated line in a side margin, placed at the end of the page's order."""
     units: tuple[Unit, ...] = ()
     """The marked-content units of the block in reading order (line, then x)."""
+    role: str = "P"
+    """``P``, or ``H1`` to ``H3`` when the whole block is a heading."""
+    parts: tuple[Part, ...] = ()
+    """When lists take some of the block's lines: its content in order, as paragraph parts and
+    items of lists. Empty when the block is one element."""
 
     @property
     def first(self) -> int:
@@ -120,10 +159,13 @@ class _Line:
     base: float
     size: float
     text: str
+    bold: bool = False
+    """Every letter is in a bold font."""
 
 
 def _line_data(ln: _Line) -> LineData:
     pieces: list[Piece] = []
+    stats: dict[float, list[int]] = {}
     for seg in ln.segs:
         solid = seg.solid
         pieces.append(
@@ -135,9 +177,18 @@ def _line_data(ln: _Line) -> LineData:
                     max(c.x1 for c in solid),
                     max(c.y1 for c in solid),
                 ),
+                "".join(c.text for c in seg.chars).strip(),
             )
         )
-    return LineData((ln.x0, ln.y0, ln.x1, ln.y1), tuple(pieces))
+        for c in solid:
+            got = stats.setdefault(size_class(c.size), [0, 0])
+            got[0] += len(c.text)
+            got[1] += len(c.text) if c.bold else 0
+    return LineData(
+        (ln.x0, ln.y0, ln.x1, ln.y1),
+        tuple(pieces),
+        tuple((k, v[0], v[1]) for k, v in sorted(stats.items())),
+    )
 
 
 def _size_of(chars: list[Ch]) -> float:
@@ -183,6 +234,7 @@ def _make_line(segs: list[_Segment]) -> _Line:
         statistics.median(c.base for c in solid),
         _size_of(solid),
         text,
+        all(c.bold for c in solid),
     )
 
 
@@ -244,6 +296,7 @@ def _joins(block: list[_Line], ln: _Line, spacing: float) -> bool:
         step > MIN_STEP * size
         and step <= BLOCK_GAP * spacing
         and abs(ln.size - prev.size) <= SIZE_CHANGE * max(ln.size, prev.size)
+        and ln.bold == prev.bold
         and ln.x0 <= bx1
         and ln.x1 >= bx0
     )

@@ -63,6 +63,20 @@ def tree_of(path: Path) -> tuple[list[Any], Any]:
     return got, pdf
 
 
+def shape(el: Any) -> Any:
+    """An element as (tag, mcids) when it holds content, else (tag, [shape of each kid])."""
+    k = el.K
+    if isinstance(k, pikepdf.Array) and len(k) and isinstance(k[0], pikepdf.Dictionary):
+        return (str(el.S), [shape(kid) for kid in k])
+    return (str(el.S), [int(m) for m in k] if isinstance(k, pikepdf.Array) else [int(k)])
+
+
+def outline(path: Path) -> list[Any]:
+    """The whole structure as nested (tag, mcids or kids)."""
+    with pikepdf.open(path) as pdf:
+        return [shape(el) for el in pdf.Root.StructTreeRoot.K[0].K]
+
+
 def mcids_on_page(path: Path, page: int) -> list[int]:
     return [
         int(a[1].split("MCID")[1].split(":")[1].split("\n")[0].strip())
@@ -199,10 +213,16 @@ def test_a_list_label_drawn_after_its_item_comes_first_in_the_paragraph(tmp_path
     src = build(tmp_path, [body + labels])
     out = tmp_path / "out.pdf"
     assert tag(src, out).changed
-    got, pdf = tree_of(out)
-    pdf.close()
-    # the labels are drawn last, so they hold the highest MCIDs, and each is read first
-    assert [(t, m) for t, _, m in got] == [("/P", [2, 0]), ("/P", [3, 1])]
+    # the labels are drawn last, so they hold the highest MCIDs; each is the Lbl of its item
+    assert outline(out) == [
+        (
+            "/L",
+            [
+                ("/LI", [("/Lbl", [2]), ("/LBody", [0])]),
+                ("/LI", [("/Lbl", [3]), ("/LBody", [1])]),
+            ],
+        )
+    ]
     assert render(out) == render(src)
 
 

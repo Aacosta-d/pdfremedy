@@ -128,41 +128,52 @@ def _tid(text_of: dict[int, int], op: int) -> int:
 
 
 def _runs(
-    pieces: Sequence[Piece | Block],
+    items: Sequence[tuple[int, Piece | Block]],
     text_of: dict[int, int],
     solid: list[int],
     own: set[int],
-) -> list[tuple[list[Piece], bool]]:
+) -> list[tuple[list[tuple[int, Piece]], bool]]:
     """Split the ordered pieces of a block into runs, one per unit, each flagged when it is a
     fragment. A run breaks at a fragment, at the end of a text object and where the text of
-    another block lies between two pieces."""
-    runs: list[tuple[list[Piece], bool]] = []
-    cur: list[Piece] = []
-    for item in pieces:
+    another block lies between two pieces. Each piece keeps the index of its line."""
+    runs: list[tuple[list[tuple[int, Piece]], bool]] = []
+    cur: list[tuple[int, Piece]] = []
+    for li, item in items:
         if isinstance(item, Block):
             if cur:
                 runs.append((cur, False))
                 cur = []
-            frag: list[Piece] = []
-            for op in item.ops:
-                if frag and _tid(text_of, frag[-1].op) != _tid(text_of, op):
+            frag: list[tuple[int, Piece]] = []
+            for k, op in enumerate(item.ops):
+                if frag and _tid(text_of, frag[-1][1].op) != _tid(text_of, op):
                     runs.append((frag, True))
                     frag = []
-                frag.append(Piece(op, item.bbox))
+                frag.append((li, Piece(op, item.bbox, item.text if k == 0 else "")))
             runs.append((frag, True))
             continue
         if cur:
-            prev = cur[-1].op
+            prev = cur[-1][1].op
             lo = bisect.bisect_right(solid, min(prev, item.op))
             hi = bisect.bisect_left(solid, max(prev, item.op))
             foreign = any(o not in own for o in solid[lo:hi])
             if _tid(text_of, prev) != _tid(text_of, item.op) or foreign:
                 runs.append((cur, False))
                 cur = []
-        cur.append(item)
+        cur.append((li, item))
     if cur:
         runs.append((cur, False))
     return runs
+
+
+def make_unit(run: Sequence[tuple[int, Piece]], fragment: bool) -> Unit:
+    ops = [p.op for _, p in run]
+    box = (
+        min(p.bbox[0] for _, p in run),
+        min(p.bbox[1] for _, p in run),
+        max(p.bbox[2] for _, p in run),
+        max(p.bbox[3] for _, p in run),
+    )
+    return Unit(min(ops), max(ops), box, fragment=fragment, pieces=tuple(run))
 
 
 def build_units(
@@ -176,18 +187,18 @@ def build_units(
         if b.attached_to is not None:
             continue
         own = set(b.ops)
-        items: list[Piece | Block] = []
+        items: list[tuple[int, Piece | Block]] = []
         for li, line in enumerate(b.line_data):
             pieces = list(line.pieces)
             frags = sorted(fragments.get((b.order, li), []), key=lambda f: f.bbox[0])
             at = 0
             for f in frags:
                 while at < len(pieces) and pieces[at].bbox[2] <= f.bbox[0] + GLYPH_TOL:
-                    items.append(pieces[at])
+                    items.append((li, pieces[at]))
                     at += 1
                 if at < len(pieces) and pieces[at].bbox[0] < f.bbox[2] - GLYPH_TOL:
                     return FRAGMENT_INSIDE
-                last = items[-1] if items else None
+                last = items[-1][1] if items else None
                 if (
                     isinstance(last, Piece)
                     and at < len(pieces)
@@ -195,21 +206,14 @@ def build_units(
                     and pieces[at] is not last
                 ):
                     return FRAGMENT_SPLIT
-                items.append(f)
-            items.extend(pieces[at:])
+                items.append((li, f))
+            items.extend((li, p) for p in pieces[at:])
         units: list[Unit] = []
         used: dict[int, int] = {}
         for n, (run, is_frag) in enumerate(_runs(items, text_of, solid, own)):
-            ops = [p.op for p in run]
-            for op in ops:
-                if used.setdefault(op, n) != n:
+            for _, p in run:
+                if used.setdefault(p.op, n) != n:
                     return UNIT_SPLIT
-            box = (
-                min(p.bbox[0] for p in run),
-                min(p.bbox[1] for p in run),
-                max(p.bbox[2] for p in run),
-                max(p.bbox[3] for p in run),
-            )
-            units.append(Unit(min(ops), max(ops), box, fragment=is_frag))
+            units.append(make_unit(run, is_frag))
         b.units = tuple(units)
     return None

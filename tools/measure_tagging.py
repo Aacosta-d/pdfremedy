@@ -67,6 +67,12 @@ def summarise(path: Path, plan: DocumentPlan) -> dict[str, Any]:
         "rotated_lines": sum(p.rotated_lines for p in pages),
         "pages_with_rotated": sum(1 for p in pages if p.rotated_lines and p.refused is None),
         "pages_with_margin_placed": sum(1 for p in pages if p.placed and p.refused is None),
+        "headings": dict(
+            sorted(Counter(b.role for p in pages for b in p.blocks if b.role != "P").items())
+        ),
+        "lists": sum(len(p.lists) for p in pages),
+        "items": sum(len(lst.items) for p in pages for lst in p.lists),
+        "clamps": plan.clamps,
         "form_blocks": sum(len(b.forms) for p in pages for b in p.blocks),
         "paths_left": sum(p.paths_left for p in pages),
         "running": plan.running,
@@ -107,7 +113,9 @@ def _line(r: dict[str, Any]) -> str:
         f"blocks={r['blocks']} merges={r['merges']} figures[{figs}] "
         f"decorative={r['decorative']} running={r['running']} columns<={r['max_columns']} "
         f"placed={r['margin_placed']} fragments={r['fragments']} rotated={r['rotated_lines']} "
-        f"form_blocks={r['form_blocks']}"
+        f"form_blocks={r['form_blocks']} "
+        f"headings[{', '.join(f'{k}={v}' for k, v in r['headings'].items()) or 'none'}] "
+        f"lists={r['lists']} items={r['items']} clamps={r['clamps']}"
     )
     return "; ".join(parts)
 
@@ -139,6 +147,13 @@ def totals(results: list[dict[str, Any]]) -> list[str]:
         f"({sum(r['pages_with_fragments'] for r in accepted)} pages); "
         f"with a rotated margin line: {sum(1 for r in accepted if r['rotated_lines'])} "
         f"({sum(r['pages_with_rotated'] for r in accepted)} pages)",
+        "  headings: "
+        + ", ".join(
+            f"{lvl}={sum(r['headings'].get(lvl, 0) for r in accepted)}"
+            for lvl in ("H1", "H2", "H3")
+        )
+        + f"; lists: {sum(r['lists'] for r in accepted)}, items: "
+        f"{sum(r['items'] for r in accepted)}, clamps: {sum(r['clamps'] for r in accepted)}",
         "refused files by first reason:",
     ]
     out += [f"  {n:4d}  {k}" for k, n in sorted(first.items(), key=lambda kv: (-kv[1], kv[0]))]

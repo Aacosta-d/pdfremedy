@@ -9,6 +9,7 @@ memory and read back; nothing is written to the document unless every page passe
 from __future__ import annotations
 
 import zlib
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -31,6 +32,7 @@ class _Staged:
     index: int
     data: bytes
     elements: list[tw.Element]
+    """The top-level elements of the page; lists hold their items."""
 
 
 def _pending(*notes: Note) -> PassResult:
@@ -46,6 +48,12 @@ def _stage(pdf: pikepdf.Pdf, plan: PagePlan) -> _Staged | str:
     if len(instructions) != plan.op_count:
         return "the page content changed since it was planned"
     got = tw.sequences(plan, instructions)
+    if isinstance(got, str) and plan.lists:
+        # the cut of a list may not nest with q/Q on this page: try again with paragraphs
+        for b in plan.blocks:
+            b.parts = ()
+        plan.lists = []
+        got = tw.sequences(plan, instructions)
     if isinstance(got, str):
         return got
     seqs, elements = got
@@ -133,7 +141,7 @@ class TagBasicPass:
                 staged.append(got)
         except Exception as e:  # nothing has been changed yet: leave the document as it is
             return _pending(Note(f"Not tagged: unexpected {type(e).__name__} while planning."))
-        return _commit(pdf, staged)
+        return _commit(pdf, staged, plan.clamps)
 
 
 def _refused(plan: DocumentPlan) -> PassResult:
@@ -153,7 +161,21 @@ def _refused(plan: DocumentPlan) -> PassResult:
     return _pending(Note(summary), *notes)
 
 
-def _commit(pdf: pikepdf.Pdf, staged: list[_Staged]) -> PassResult:
+def _node(pdf: pikepdf.Pdf, el: tw.Element, parent: Any, page: Any, by_mcid: dict[int, Any]) -> Any:
+    """The structure element for ``el`` and, below it, its kids."""
+    node = pdf.make_indirect(
+        Dictionary(Type=Name.StructElem, S=Name("/" + el.tag), P=parent, Pg=page.obj)
+    )
+    if el.kids:
+        node.K = Array([_node(pdf, k, node, page, by_mcid) for k in el.kids])
+    else:
+        node.K = el.mcids[0] if len(el.mcids) == 1 else Array(el.mcids)
+        for m in el.mcids:
+            by_mcid[m] = node
+    return node
+
+
+def _commit(pdf: pikepdf.Pdf, staged: list[_Staged], clamps: int = 0) -> PassResult:
     root = pdf.make_indirect(Dictionary(Type=Name.StructTreeRoot))
     doc = pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.Document, P=root))
     kids: list[Any] = []
@@ -161,23 +183,14 @@ def _commit(pdf: pikepdf.Pdf, staged: list[_Staged]) -> PassResult:
     first = _first_key(pdf)
     assign: list[tuple[Any, Any, int | None]] = []  # page, new content, its key
     key = first
-    counts = {tw.PARAGRAPH: 0, tw.FIGURE: 0}
+    counts = Counter(el.tag for got in staged for el in tw.walk(got.elements))
     for got in staged:
         page = pdf.pages[got.index]
         stream = pdf.make_stream(got.data)
         stream["/Filter"] = Name.FlateDecode
         by_mcid: dict[int, Any] = {}
         for el in got.elements:
-            if not el.mcids:
-                continue
-            counts[el.tag] += 1
-            k: Any = el.mcids[0] if len(el.mcids) == 1 else Array(el.mcids)
-            node = pdf.make_indirect(
-                Dictionary(Type=Name.StructElem, S=Name("/" + el.tag), P=doc, Pg=page.obj, K=k)
-            )
-            kids.append(node)
-            for m in el.mcids:
-                by_mcid[m] = node
+            kids.append(_node(pdf, el, doc, page, by_mcid))
         assign.append((page.obj, stream, key if by_mcid else None))
         if by_mcid:
             nums += [key, Array([by_mcid[m] for m in sorted(by_mcid)])]
@@ -198,8 +211,10 @@ def _commit(pdf: pikepdf.Pdf, staged: list[_Staged]) -> PassResult:
         pdf.Root.MarkInfo = Dictionary(Marked=True)
     else:
         info["/Marked"] = True
+    headings = sum(counts[f"H{n}"] for n in (1, 2, 3))
     done = Note(
         f"Tagged {len(staged)} page(s): {counts[tw.PARAGRAPH]} paragraph(s), "
+        f"{headings} heading(s), {counts['L']} list(s) with {counts['LI']} item(s), "
         f"{counts[tw.FIGURE]} figure(s); running headers, footers, page numbers and decorative "
         "paths are artifacts."
     )
@@ -214,8 +229,14 @@ def _commit(pdf: pikepdf.Pdf, staged: list[_Staged]) -> PassResult:
         if _annotations(pdf)
         else None,
         Note(
-            "Headings, lists and tables are not tagged: everything is a paragraph. "
-            "Check the reading order."
+            f"{clamps} heading(s) got a lower level than their size says, so that no level is "
+            "skipped."
+        )
+        if clamps
+        else None,
+        Note(
+            "Tables are not tagged. Headings and lists are tagged only where they are clear; "
+            "check them and the reading order."
         ),
     ]
     return PassResult(changes=(done,), pending=tuple(n for n in pending if n is not None))
