@@ -162,3 +162,39 @@ def resolve_lines(
         if keep:
             out_fig.append(keep)
     return [g for g in out_art if g], out_fig
+
+
+JOIN_GAP = 1.0  # points: how far a short piece may be from the border it continues
+MAX_JOIN_CHECKS = 2_000_000
+
+
+def _continues(p: Rect, b: Rect) -> bool:
+    """Is ``p`` on the same line as ``b`` (both mostly vertical or both mostly horizontal) and
+    no more than ``JOIN_GAP`` away from it?"""
+    p_vertical = (p[3] - p[1]) >= (p[2] - p[0])
+    b_vertical = (b[3] - b[1]) >= (b[2] - b[0])
+    if p_vertical != b_vertical:
+        return False
+    across = max(p[0], b[0]) - min(p[2], b[2]) if p_vertical else max(p[1], b[1]) - min(p[3], b[3])
+    along = max(p[1], b[1]) - min(p[3], b[3]) if p_vertical else max(p[0], b[0]) - min(p[2], b[2])
+    return across <= JOIN_GAP and along <= JOIN_GAP
+
+
+def join_pieces(
+    artifacts: list[list[Member]], figures: list[list[Member]]
+) -> tuple[list[list[Member]], list[list[Member]]]:
+    """A short straight piece (``short``: thin, straight, under 6 pt) that lies on the same
+    line as a border already confirmed as an artifact, and within ``JOIN_GAP`` of it, is one
+    more piece of that border. One round: only the borders found before count, so pieces that
+    join do not pull in others. Dots and squares (``sliver``), patterns and curves never join."""
+    borders = [m.span.bbox for g in artifacts for m in g if m.label != "frame"]
+    pieces = [g for g in figures if all(m.label == "short" for m in g)]
+    if not borders or not pieces or len(borders) * sum(map(len, pieces)) > MAX_JOIN_CHECKS:
+        return artifacts, figures
+    joined = {
+        id(g) for g in pieces if all(any(_continues(m.span.bbox, b) for b in borders) for m in g)
+    }
+    return (
+        artifacts + [g for g in figures if id(g) in joined],
+        [g for g in figures if id(g) not in joined],
+    )

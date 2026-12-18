@@ -45,7 +45,15 @@ from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
 from pdfremedy.fixes._tagplan_blocks import Block, TooManyBlocks, build_blocks
 from pdfremedy.fixes._tagplan_order import check_order
-from pdfremedy.fixes._tagplan_paths import MAX_STRIP, Member, box_of, group, resolve_lines, split
+from pdfremedy.fixes._tagplan_paths import (
+    MAX_STRIP,
+    Member,
+    box_of,
+    group,
+    join_pieces,
+    resolve_lines,
+    split,
+)
 from pdfremedy.fixes._tagplan_read import PageRead, read_pages
 from pdfremedy.fixes._tagplan_running import in_margin, mark_running
 from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
@@ -376,7 +384,7 @@ def _plan_page(
     marks = [Mark(moved(s.bbox), ((s.start, s.end),)) for s in analysis.decorative]
     members = _members(scan.thin, scan, [after_text, after_near, after_patterns])
     plan.paths_left = len(members)
-    artifact_groups, figure_groups = resolve_lines(*split(group(members), chars))
+    artifact_groups, figure_groups = join_pieces(*resolve_lines(*split(group(members), chars)))
     for g in artifact_groups:
         marks.append(Mark(moved(box_of(g)), tuple((m.span.start, m.span.end) for m in g)))
     plan.decorative = sorted(marks, key=lambda m: m.spans[0])

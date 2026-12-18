@@ -420,3 +420,33 @@ def test_form_pieces_on_one_row_are_one_block(tmp_path: Path) -> None:
     doc = plan_saved(tmp_path, pdf)
     assert doc.pages[0].refused is None
     assert doc.pages[0].blocks[-1].text == "Left side Right side"
+
+
+def test_short_pieces_on_the_line_of_a_border_join_it(tmp_path: Path) -> None:
+    # a border in two parts with a 0.5 pt gap, and a 2.6 pt piece that continues it
+    border = "0 g 50 400 3 300 re f 400 400 3 300 re f 50 700 353 3 re f 50 400 353 3 re f\n"
+    piece = "0 g 49.5 703.5 0.5 2.6 re f\n"
+    far = "0 g 200 750 0.5 2.6 re f\n"
+    doc = plan_pages(tmp_path, [text_at(100, 500, "Inside") + border + piece + far])
+    page = doc.pages[0]
+    assert sum(len(m.spans) for m in page.decorative) == 5
+    assert [f.kind for f in page.figures] == ["drawing"]
+    assert page.figures[0].bbox is not None and page.figures[0].bbox[0] == 200
+
+
+def test_a_code_next_to_a_border_does_not_join_it(tmp_path: Path) -> None:
+    border = "0 g 50 400 3 300 re f 400 400 3 300 re f 50 700 353 3 re f 50 400 353 3 re f\n"
+    cells = "".join(
+        f"{x} {y} 1.5 1.5 re f\n"
+        for x in range(403, 427, 3)
+        for y in range(600, 624, 3)
+        if (x + y) % 2
+    )
+    doc = plan_pages(tmp_path, [text_at(100, 500, "Inside") + border + cells])
+    page = doc.pages[0]
+    assert len(page.figures) >= 1
+    assert all(f.kind == "drawing" for f in page.figures)
+    # nothing of the code is an artifact
+    assert all(
+        not (m.bbox[0] >= 403 and m.bbox[2] <= 430 and m.bbox[1] >= 600) for m in page.decorative
+    )
