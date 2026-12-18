@@ -25,12 +25,13 @@ MIN_LINE = 6.0  # points: a shorter mark is a dot or a speck, not a rule
 LINE_RATIO = 5.0  # a rule is at least this many times longer than it is thick
 
 
-MAX_OPERATORS = 1_000_000  # per document; the interpreter costs about 10 us an operator
+MAX_OPERATORS = 1_000_000  # per page; parsing and interpreting cost about 5 us an operator
+MAX_DOCUMENT_OPERATORS = 60_000_000  # per document, about 5 min, so a hostile file stays bounded
 
 
 @dataclass
 class Budget:
-    left: int = MAX_OPERATORS  # operators this document may still have read
+    left: int = MAX_OPERATORS  # operators this page may still have read
 
 
 _EPS = 1e-3
@@ -44,6 +45,8 @@ _STROKE = frozenset({"S", "s"})
 _PAINT = _FILL | _FILL_STROKE | _STROKE
 _BUILD = frozenset({"m", "l", "c", "v", "y", "h", "re"})
 _SHOW = frozenset({"Tj", "TJ", "'", '"'})
+_NEEDS_OPERANDS = _BUILD | {"w", "gs", "cm", "Do"}
+_NO_OPERANDS: list[Any] = []
 
 
 def is_name(obj: Any) -> bool:
@@ -393,7 +396,8 @@ def scan_page(
         if budget.left < 0:
             raise ScanLimit("too many operators")
         op = str(instr.operator)
-        ops: list[Any] = list(instr.operands)
+        # building the operand list is the slowest step, so only for operators that read it
+        ops: list[Any] = list(instr.operands) if op in _NEEDS_OPERANDS else _NO_OPERANDS
         if op in _BUILD:
             if path is None:
                 path = _Path(index, in_text)

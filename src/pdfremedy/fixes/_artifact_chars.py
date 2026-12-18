@@ -22,7 +22,7 @@ from pdfminer.psparser import PSLiteral
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
 
 MAX_CHARS_PER_PAGE = 50_000
-MAX_CHARS_PER_DOCUMENT = 300_000  # pdfminer needs about 50 us a character
+MAX_CHARS_PER_DOCUMENT = 12_000_000  # pdfminer needs 50 to 150 us a character: 10 to 30 min
 MAX_CHECKS = 20_000_000  # (rectangle, character) pairs looked at for one page
 
 

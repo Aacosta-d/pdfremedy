@@ -41,7 +41,15 @@ from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes._artifact_chars import PageChars, read_chars, same_box
 from pdfremedy.fixes._artifact_near import near_graphics
 from pdfremedy.fixes._artifact_patterns import dense_groups
-from pdfremedy.fixes._artifact_scan import Budget, Counts, PageScan, Span, scan_page
+from pdfremedy.fixes._artifact_scan import (
+    MAX_DOCUMENT_OPERATORS,
+    MAX_OPERATORS,
+    Budget,
+    Counts,
+    PageScan,
+    Span,
+    scan_page,
+)
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect
@@ -199,7 +207,7 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
     """Find what each readable page holds. Returns the pages that can be rewritten and a note
     for every page that was left alone. Nothing in ``pdf`` changes."""
     bounds = bounds_of(pdf, ctx)
-    budget = Budget()
+    document_left = MAX_DOCUMENT_OPERATORS
     form_memo: dict[tuple[int, int], Counts] = {}
     pages: list[PageAnalysis] = []
     skipped: list[Note] = []
@@ -210,9 +218,18 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
                 skipped.append(Note(_TOO_MUCH, number))
                 continue
             resources = inherited(page.obj, "/Resources")
+            # each page has its own budget, cut short when the document's is nearly spent
+            allowed = min(MAX_OPERATORS, document_left)
+            budget = Budget(allowed)
             instructions = list(pikepdf.parse_content_stream(page))
-            scan = scan_page(instructions, resources, budget, form_memo)
+            try:
+                scan = scan_page(instructions, resources, budget, form_memo)
+            finally:
+                document_left -= allowed - max(budget.left, 0)
         except ScanLimit:
+            if document_left > 0:
+                skipped.append(Note(_TOO_MUCH, number))
+                continue
             # the document budget is spent: no later page can be read either
             skipped.extend(Note(_TOO_MUCH, n + 1) for n in range(index, len(pdf.pages)))
             break

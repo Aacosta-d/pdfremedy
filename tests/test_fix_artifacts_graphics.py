@@ -359,3 +359,29 @@ def test_untagged_document_with_empty_tree_root_is_tagged(tmp_path: Path) -> Non
     tag_pdf(pdf, [[]])
     res, _ = run(save(pdf, tmp_path / "in.pdf"))
     assert res.changes
+
+
+def test_operator_budget_is_per_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # page 1 has more operators than one page may read; page 2 is still read and fixed
+    import pdfremedy.fixes.artifacts_graphics as ag
+
+    monkeypatch.setattr(ag, "MAX_OPERATORS", 30)
+    heavy = "\n".join(["q Q"] * 40) + f"\n{LINE}"
+    src = make(tmp_path, [heavy, LINE])
+    res, out = run(src)
+    assert [n.page for n in res.pending if "too much content" in n.message] == [1]
+    assert artifacts(out, 0) == 0
+    assert artifacts(out, 1) == 1
+
+
+def test_document_budget_stops_later_pages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # once the whole document has read its share, the remaining pages are left alone
+    import pdfremedy.fixes.artifacts_graphics as ag
+
+    monkeypatch.setattr(ag, "MAX_DOCUMENT_OPERATORS", 25)
+    page = "\n".join(["q Q"] * 5) + f"\n{LINE}"  # 13 operators
+    src = make(tmp_path, [page, page, page])
+    res, out = run(src)
+    assert [n.page for n in res.pending if "too much content" in n.message] == [2, 3]
+    assert artifacts(out, 0) == 1
+    assert artifacts(out, 1) == 0
