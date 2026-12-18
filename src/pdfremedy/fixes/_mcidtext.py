@@ -32,6 +32,10 @@ class Glyph:
     cy: float
     blank: bool
     mcid: int | None
+    box: Rect | None = None
+    """The character's box in layout space."""
+    artifact: bool = False
+    """Drawn inside an /Artifact sequence."""
 
 
 class _Aggregator(PDFPageAggregator):
@@ -43,6 +47,7 @@ class _Aggregator(PDFPageAggregator):
         self.tags: list[tuple[bool, int | None]] = []
         self.figures = 0
         self.page_mcids: list[int | None] = []
+        self.page_artifact: list[bool] = []
 
     def begin_tag(self, tag: PSLiteral, props: Any = None) -> None:
         mcid: int | None = None
@@ -67,13 +72,16 @@ class _Aggregator(PDFPageAggregator):
     def render_char(self, *args: Any, **kwargs: Any) -> float:
         if self.figures == 0:
             found: int | None = None
+            in_artifact = False
             for artifact, mcid in reversed(self.tags):
                 if artifact:
+                    in_artifact = True
                     break
                 if mcid is not None:
                     found = mcid
                     break
             self.page_mcids.append(found)
+            self.page_artifact.append(in_artifact)
         return super().render_char(*args, **kwargs)
 
 
@@ -102,6 +110,7 @@ class PageGlyphs:
 def _glyphs(agg: _Aggregator) -> list[Glyph]:
     out: list[Glyph] = []
     top = iter(agg.page_mcids)
+    art = iter(agg.page_artifact)
     at_top = 0
     seen = 0
     stack: list[tuple[Iterator[Any], bool]] = [(iter(agg.get_result()), True)]
@@ -116,9 +125,11 @@ def _glyphs(agg: _Aggregator) -> list[Glyph]:
             raise RuntimeError("page layout too large")
         if isinstance(node, LTChar):
             mcid = None
+            artifact = False
             if at_page:
                 at_top += 1
                 mcid = next(top, None)
+                artifact = next(art, False)
             text = node.get_text()
             out.append(
                 Glyph(
@@ -126,6 +137,8 @@ def _glyphs(agg: _Aggregator) -> list[Glyph]:
                     float(node.y0 + node.y1) / 2,
                     not text.strip(),
                     mcid,
+                    (float(node.x0), float(node.y0), float(node.x1), float(node.y1)),
+                    artifact,
                 )
             )
         elif isinstance(node, LTFigure):
@@ -154,6 +167,7 @@ def extract(path: Path, pages: dict[int, int]) -> dict[int, PageGlyphs]:
                 device.tags = []
                 device.figures = 0
                 device.page_mcids = []
+                device.page_artifact = []
                 try:
                     interp.process_page(page)
                     glyphs = _glyphs(device)

@@ -3,7 +3,16 @@
     uv run python -I tools/review_tagging.py DIR_OR_FILE [--ids ID ...] [--pages N ...]
         [--only-accepted] [--max-pages 6] [--dpi 90] [--out DIR]
 
-The plan (``pdfremedy.fixes._tagplan``) runs in memory; nothing is written to the PDF. Each page
+    uv run python -I tools/review_tagging.py --written OUTPUT.pdf [--pages N ...] [--max-pages 6]
+
+With ``--written`` the argument is an output of ``pdfremedy fix``: the tool reads its structure
+tree and marked content and draws what was really written. Every structure element gets the
+number of its place in the tree (reading order) and its tag (blue P, green Figure); an element
+with several marked-content pieces numbers them "n.k" in the order of its /K; artifacts are
+grey; text that is neither tagged nor an artifact is red.
+
+Without it, the plan (``pdfremedy.fixes._tagplan``) runs in memory; nothing is written to the
+PDF. Each page
 is rendered with pdftoppm and every text block is outlined with its reading-order number and
 planned tag (a legend is drawn at the bottom of every image): blue for
 ``P``, grey for ``Artifact`` (running headers, footers, page numbers),
@@ -22,13 +31,21 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import pikepdf
 from PIL import Image, ImageDraw
 
 from pdfremedy.core.model import Context
-from pdfremedy.fixes._linktext import Rect
-from pdfremedy.fixes._tagplan import DocumentPlan, PagePlan, plan_document
+from pdfremedy.fixes import _mcidtext
+from pdfremedy.fixes._linktext import Rect, to_layout_space
+from pdfremedy.fixes._tagplan import (
+    DocumentPlan,
+    PagePlan,
+    _form_box,  # pyright: ignore[reportPrivateUsage]
+    plan_document,
+)
+from pdfremedy.fixes._util import get, inherited
 
 PER_DOC_SECONDS = 600
 BLUE = (0, 90, 255)
@@ -149,6 +166,235 @@ def review(path: Path, out: Path, wanted: list[int], limit: int, dpi: int, only_
     return f"{state}, {written} page(s) drawn"
 
 
+RED_TEXT = (200, 0, 0)
+Box = tuple[float, float, float, float]
+
+
+def _union(a: Box | None, b: Box) -> Box:
+    if a is None:
+        return b
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
+def _mul(m: tuple[float, ...], n: tuple[float, ...]) -> tuple[float, ...]:
+    return (
+        m[0] * n[0] + m[1] * n[2],
+        m[0] * n[1] + m[1] * n[3],
+        m[2] * n[0] + m[3] * n[2],
+        m[2] * n[1] + m[3] * n[3],
+        m[4] * n[0] + m[5] * n[2] + n[4],
+        m[4] * n[1] + m[5] * n[3] + n[5],
+    )
+
+
+def _pt(m: tuple[float, ...], x: float, y: float) -> tuple[float, float]:
+    return (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+
+
+def non_text_boxes(page: pikepdf.Page) -> tuple[dict[int, Box], list[Box]]:
+    """Boxes (default user space) of what each marked-content sequence draws besides text:
+    paths, images and forms. Returns the boxes by MCID and the boxes of plain artifacts."""
+    by_mcid: dict[int, Box] = {}
+    artifacts: list[Box] = []
+    ctm: tuple[float, ...] = (1, 0, 0, 1, 0, 0)
+    saved: list[tuple[float, ...]] = []
+    stack: list[tuple[str, int | None, Box | None]] = []
+    pending: Box | None = None  # the path being built
+    res = inherited(page.obj, "/Resources")
+
+    def add(box: Box) -> None:
+        if stack:
+            kind, mcid, acc = stack[-1]
+            stack[-1] = (kind, mcid, _union(acc, box))
+
+    for instr in pikepdf.parse_content_stream(page):
+        if isinstance(instr, pikepdf.ContentStreamInlineImage):
+            xs, ys = zip(*(_pt(ctm, x, y) for x in (0, 1) for y in (0, 1)), strict=True)
+            add((min(xs), min(ys), max(xs), max(ys)))
+            continue
+        op = str(instr.operator)
+        a = [
+            float(x)
+            if isinstance(x, int | float | pikepdf.Object)
+            and not isinstance(
+                x, pikepdf.Name | pikepdf.String | pikepdf.Array | pikepdf.Dictionary
+            )
+            else 0.0
+            for x in instr.operands
+        ]
+        if op == "q":
+            saved.append(ctm)
+        elif op == "Q" and saved:
+            ctm = saved.pop()
+        elif op == "cm" and len(a) == 6:
+            ctm = _mul(tuple(a), ctm)
+        elif op in ("m", "l", "c", "v", "y", "re"):
+            pts = [(a[i], a[i + 1]) for i in range(0, len(a) - 1, 2)]
+            if op == "re" and len(a) == 4:
+                pts = [(a[0], a[1]), (a[0] + a[2], a[1] + a[3])]
+            for x, y in pts:
+                px, py = _pt(ctm, x, y)
+                pending = _union(pending, (px, py, px, py))
+        elif op in ("f", "F", "f*", "B", "B*", "b", "b*", "S", "s"):
+            if pending is not None:
+                add(pending)
+            pending = None
+        elif op == "n":
+            pending = None
+        elif op == "Do" and instr.operands and isinstance(instr.operands[0], pikepdf.Name):
+            xobj = get(get(res, "/XObject"), str(instr.operands[0]))
+            box = None
+            if isinstance(xobj, pikepdf.Stream) and get(xobj, "/Subtype") == pikepdf.Name.Form:
+                box = _form_box(xobj, ctm)  # type: ignore[arg-type]
+            if box is None:
+                xs, ys = zip(*(_pt(ctm, x, y) for x in (0, 1) for y in (0, 1)), strict=True)
+                box = (min(xs), min(ys), max(xs), max(ys))
+            add(box)
+        elif op in ("BDC", "BMC"):
+            tag = str(instr.operands[0]) if instr.operands else ""
+            mcid = None
+            if op == "BDC" and len(instr.operands) > 1:
+                props = instr.operands[1]
+                if isinstance(props, pikepdf.Dictionary) and "/MCID" in props:
+                    mcid = int(props.MCID)
+            stack.append((tag, mcid, None))
+        elif op == "EMC" and stack:
+            kind, mcid, acc = stack.pop()
+            if acc is not None:
+                if mcid is not None:
+                    by_mcid[mcid] = _union(by_mcid.get(mcid), acc)
+                elif kind == "/Artifact":
+                    artifacts.append(acc)
+                add(acc)
+    return by_mcid, artifacts
+
+
+def tree_order(pdf: pikepdf.Pdf) -> dict[tuple[int, int], tuple[int, str, int, int]]:
+    """(page index, MCID) -> (element number in tree order, tag, piece, pieces)."""
+    pages = {p.obj.objgen: i for i, p in enumerate(pdf.pages)}
+    out: dict[tuple[int, int], tuple[int, str, int, int]] = {}
+    count = 0
+    root = get(pdf.Root, "/StructTreeRoot")
+    todo: list[tuple[Any, Any]] = [(k, None) for k in reversed(_kids(root))]
+    while todo:
+        el, inherited_pg = todo.pop()
+        if not isinstance(el, pikepdf.Dictionary):
+            continue
+        pg = get(el, "/Pg") or inherited_pg
+        kids = _kids(el)
+        marks: list[tuple[int, Any]] = []
+        for k in kids:
+            if isinstance(k, int):
+                marks.append((k, pg))
+            elif isinstance(k, pikepdf.Dictionary) and get(k, "/Type") == pikepdf.Name.MCR:
+                marks.append((int(k.MCID), get(k, "/Pg") or pg))
+        if marks:
+            count += 1
+            for n, (mcid, page) in enumerate(marks):
+                if page is not None and page.objgen in pages:
+                    out[(pages[page.objgen], mcid)] = (count, str(el.S)[1:], n + 1, len(marks))
+        todo.extend((k, pg) for k in reversed(kids) if isinstance(k, pikepdf.Dictionary))
+    return out
+
+
+def _kids(el: Any) -> list[Any]:
+    k = get(el, "/K")
+    if k is None:
+        return []
+    return list(k) if isinstance(k, pikepdf.Array) else [k]
+
+
+def draw_written(
+    im: Image.Image,
+    glyphs: _mcidtext.PageGlyphs,
+    page: pikepdf.Page,
+    index: int,
+    order: dict[tuple[int, int], tuple[int, str, int, int]],
+    height: float,
+    scale: float,
+) -> Image.Image:
+    boxes: dict[int, Box] = {}
+    arts: list[Box] = []
+    loose: list[Box] = []
+    run: Box | None = None
+    run_kind = ""
+
+    def flush() -> None:
+        nonlocal run
+        if run is not None:
+            (arts if run_kind == "a" else loose).append(run)
+        run = None
+
+    for g in glyphs.glyphs:
+        if g.blank or g.box is None:
+            continue
+        kind = "t" if g.mcid is not None else "a" if g.artifact else "u"
+        if kind == "t":
+            flush()
+            boxes[int(g.mcid or 0)] = _union(boxes.get(int(g.mcid or 0)), g.box)
+            continue
+        if run is not None and kind != run_kind:
+            flush()
+        run_kind = kind
+        run = _union(run, g.box)
+    flush()
+    extra, path_arts = non_text_boxes(page)
+    for mcid, b in extra.items():
+        boxes[mcid] = _union(boxes.get(mcid), to_layout_space(b, glyphs.mediabox, glyphs.rotate))
+    arts += [to_layout_space(b, glyphs.mediabox, glyphs.rotate) for b in path_arts]
+    d = ImageDraw.Draw(im)
+    for b in arts:
+        x0, y0, x1, y1 = pixels(b, height, scale)
+        d.rectangle((x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=GREY)
+    for b in loose:
+        x0, y0, x1, y1 = pixels(b, height, scale)
+        d.rectangle((x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=RED_TEXT, width=2)
+        d.text((x0 + 2, y0 - 11), "UNTAGGED TEXT", fill=RED_TEXT)
+    for mcid, b in boxes.items():
+        info = order.get((index, mcid))
+        if info is None:
+            colour, label = RED_TEXT, f"MCID {mcid} not in tree"
+        else:
+            number, tag, piece, pieces = info
+            colour = GREEN if tag == "Figure" else BLUE
+            label = f"{number}{f'.{piece}' if pieces > 1 else ''} {tag}"
+        x0, y0, x1, y1 = pixels(b, height, scale)
+        d.rectangle((x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=colour, width=2)
+        w = d.textlength(label) + 4
+        d.rectangle((x0 - 1, y0 - 12, x0 - 1 + w, y0 - 1), fill=colour)
+        d.text((x0 + 1, y0 - 11), label, fill=(255, 255, 255))
+    return im
+
+
+def review_written(path: Path, out: Path, wanted: list[int], limit: int, dpi: int) -> str:
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", path.stem)[:60]
+    with pikepdf.open(path) as pdf:
+        if get(pdf.Root, "/StructTreeRoot") is None:
+            return "not tagged"
+        count = len(pdf.pages)
+        if wanted:
+            chosen = [n for n in wanted if 1 <= n <= count]
+        elif count <= limit:
+            chosen = list(range(1, count + 1))
+        else:
+            chosen = sorted({1 + i * (count - 1) // (limit - 1) for i in range(limit)})
+        order = tree_order(pdf)
+        objs = {n - 1: pdf.pages[n - 1].obj.objgen[0] for n in chosen}
+        found = _mcidtext.extract(path, objs)
+        written = 0
+        for n in chosen:
+            page = pdf.pages[n - 1]
+            im = render_page(path, n, dpi)
+            got = found.get(n - 1)
+            if im is None or got is None:
+                continue
+            height = float(im.height) / (dpi / 72)
+            im = draw_written(im, got, page, n - 1, order, height, dpi / 72)
+            im.save(out / f"{stem}-written-p{n}.png")
+            written += 1
+    return f"{written} page(s) drawn"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("target", type=Path, help="a PDF or a folder of PDFs")
@@ -157,6 +403,7 @@ def main() -> int:
     ap.add_argument("--max-pages", type=int, default=6)
     ap.add_argument("--dpi", type=int, default=90)
     ap.add_argument("--only-accepted", action="store_true")
+    ap.add_argument("--written", action="store_true", help="draw an output file's real tags")
     ap.add_argument("--out", type=Path, default=Path("review-tagging"))
     args = ap.parse_args()
     files = [args.target] if args.target.is_file() else sorted(args.target.rglob("*.pdf"))
@@ -165,9 +412,12 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     for path in files:
         try:
-            result = review(
-                path, args.out, args.pages, args.max_pages, args.dpi, args.only_accepted
-            )
+            if args.written:
+                result = review_written(path, args.out, args.pages, args.max_pages, args.dpi)
+            else:
+                result = review(
+                    path, args.out, args.pages, args.max_pages, args.dpi, args.only_accepted
+                )
         except Exception as e:  # one broken file must not stop the review
             result = f"error {type(e).__name__}"
         print(f"{path.name}: {result}")
