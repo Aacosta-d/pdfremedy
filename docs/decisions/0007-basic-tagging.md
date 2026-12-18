@@ -80,3 +80,6 @@ A read-only version of the plan (blocks, reading-order gates, figures and artifa
    - frames and borders that enclose text.
 
    The shape, pattern and neighbourhood rules of `artifacts-graphics` still apply. Curves, shapes made of several subpaths, and anything the neighbourhood rule groups with a graphic that was left alone stay `Figure`: chart bars, the axes next to them, QR codes, logos. A chart is never hidden, even when it has labels. The review tool checks this on the calendar and on at least one page with a chart before any tags are written.
+4. **Two narrow path rules, found on the calendar.**
+   - A filled strip thicker than 6 pt counts as a bar and stays `Figure`, so horizontal chart bars are never read as the strips of a frame.
+   - A short straight piece, at most 2 pt thick, that lies on the same line as a border already marked as an artifact and within 1 pt of it joins that border. This is one round only: a piece that joined does not pull in others. The pattern and neighbourhood rules still win, so a QR code next to a table keeps its squares.
