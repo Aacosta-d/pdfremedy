@@ -1,0 +1,69 @@
+# 0007. Basic tagging of untagged PDFs
+
+Date: 2026-12-18. Status: accepted (design); thresholds to be set from corpus measurements before release.
+
+## Context
+
+After the eight passes of v0.1 (`bench/results/2026-12-18-*.json`), failed checks other than rule 7.2-34 went from 517,881 to 424,109, an 18% drop. The plan's launch threshold is 30%. 7.2-34 is left out because it counts every piece of text in an unknown language and alone made the total drop 47%.
+
+Of the 424,109 checks that remain, 309,855 (73%) are in the 54 PDFs that have no structure tree at all, 16% of the corpus. In those files rule 7.1-3 counts every text run and every drawing, because nothing is tagged. No pass that works on tagged files can reach the threshold. The user chose to bring part of v0.3 forward: tag untagged PDFs conservatively, so the tool helps with the files that need it most.
+
+The 54 untagged PDFs:
+
+- 50 have real text and 4 are scans or have no text. Scans need OCR, which stays out of scope (OCRmyPDF exists).
+- Producers: Acrobat or Distiller 14, other 11, Word 10, LaTeX 9, InDesign 4, scanners 3, Google Docs 2, unknown 1.
+- 35 have one or two pages (forms, notices). Five have more than 200 pages and hold most of the failed checks.
+
+Separately, one 2,663-page tagged catalog (`d6f50d66`) still had 67,122 failed 7.1-3 checks because `artifacts-graphics` hit its per-document operator budget and skipped 2,639 pages. That is a performance bug, not a design question; it is fixed first, on its own.
+
+## Why this is risky
+
+A structure tree tells a screen reader what each piece of the page is and in what order to read it. A tree with the wrong order, or a heading that is really a bold sentence, misleads the reader more than having no tags, where the reader at least falls back to the visible text. Untagged PDFs come from many tools, with columns, sidebars, tables and forms. The design is built around refusing whenever the answer is not clear.
+
+## Decisions
+
+### What gets tagged
+
+A new pass, `tag-basic`, runs only on PDFs that have no `/StructTreeRoot`, have real text, have a valid `/Lang` (from the file, detection or `--lang`), and pass every gate below. It builds, per page in page order:
+
+- `P` for each text block.
+- `H1` to `H6` only where a line is clearly a heading: larger or bolder than the body text by a measured margin, short, and followed by body text. Levels come from distinct heading sizes in the whole document, at most three levels, so a level is never skipped (rule 7.4.2-1). When in doubt, `P`.
+- `L` / `LI` / `Lbl` / `LBody` only for consecutive lines that start with the same bullet character or with a number sequence that goes up by one.
+- `Figure` for each image and for each drawing that is not decorative. No alternative text is invented: the report asks for it, and rule 7.3-1 keeps failing so the gap stays visible.
+- Artifacts: running headers, footers and page numbers (the plan's D4 rules, now with a whole document to compare: same position and text on at least half the pages, page numbers that go up by one), and decorative paths under the `artifacts-graphics` rules.
+- Tables are not tagged as `Table` in this version. A table tagged with wrong rows and columns is worse than none. Text inside a ruled grid becomes `P` per cell in reading order, and the report names the page as having a table that needs a person.
+- Form fields and links are put in the tree as `Form` and `Link` elements next to the text they sit on, using the same approach as `link-struct`.
+
+It then sets `/MarkInfo /Marked true`, the `/ParentTree`, `/StructParents` on each page and `/ParentTreeNextKey`.
+
+### Reading order: content order, verified
+
+The block order is the order of the text in the content stream, which is the order the authoring tool wrote it. Word, LibreOffice, Google Docs and LaTeX write single-column text in reading order. The pass checks that this order agrees with the page layout:
+
+- Blocks must go top to bottom, left to right within a column, with no jump back up the page, except into a new column.
+- Columns are accepted only when they are clean: two or three columns of similar width with a clear gutter, read fully one after the other.
+- Anything else (text placed out of order, interleaved columns, text boxes over other text, rotated text) and the page is **not** tagged. If any page of a document is refused, the whole document is left untagged, since a half-tagged file fails anyway and confuses readers. The report says which pages and why.
+
+### How the content is changed
+
+- Each block's text operators are wrapped in `BDC` with an MCID. Text operators are matched with the characters pdfminer reports for them by recording, while pdfminer interprets the page, which operator produced each character. The operator sequence pikepdf parses must match the one pdfminer saw; if it does not, the page is refused.
+- A text operator whose characters belong to two blocks cannot be split without rewriting the string, so the two blocks are merged into one `P`. If that would merge a heading into a paragraph, the page is refused.
+- Nothing visible changes: only marked-content operators are added, and the bench checks pixels and text as for every other pass.
+
+### Gates measured on the corpus before release
+
+Each threshold (heading size margin, column gutter width, share of pages allowed to be refused) is set from measurements on the 50 untagged PDFs that have text, written into this ADR, and checked by:
+
+- A review tool that draws each block on the rendered page with its order number and tag, for a person to look at. Every untagged corpus PDF the pass tags is reviewed this way before release.
+- The user's screen-reader review (D9) on at least 10 of them.
+- The bench: 0 regressions as before, plus the structure checks (no orphan or dangling MCID, every annotation reference resolves).
+
+### Order of work
+
+1. Performance: let `artifacts-graphics` finish large documents (a per-page budget instead of one per document, and a faster scan), then rerun the bench.
+2. `tag-basic` with `P`, artifacts and `Figure` only; measure how many of the 50 files pass the reading-order gates and look at every result.
+3. Headings and lists, each behind its own gate and review.
+4. Forms and links inside newly tagged files.
+5. Processing a folder (`fix dir/ -o out/`) with an HTML report for non-technical staff.
+
+Launch when, measured honestly (without 7.2-34, and with every gate in place), failed checks are down at least 30% with 0 regressions. If the gates refuse too many files to get there, we report that and decide again; the gates are not loosened to hit the number.
