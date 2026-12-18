@@ -67,3 +67,16 @@ Each threshold (heading size margin, column gutter width, share of pages allowed
 5. Processing a folder (`fix dir/ -o out/`) with an HTML report for non-technical staff.
 
 Launch when, measured honestly (without 7.2-34, and with every gate in place), failed checks are down at least 30% with 0 regressions. If the gates refuse too many files to get there, we report that and decide again; the gates are not loosened to hit the number.
+
+## Changes after the first measurement (2026-12-18)
+
+A read-only version of the plan (blocks, reading-order gates, figures and artifacts, nothing written) ran over the corpus. 11 of the 50 untagged files with text passed every gate, covering 60 of their 1,841 pages, and four of those 11 are copies of the same calendar. Two refusals made up most of the rest, and the review images showed a third problem. The user decided the three changes below.
+
+1. **Margin text drawn first.** In 7 small files, the footer, date or page number is drawn before the body, so the content-order rule refused the page. A block can now be placed by its position on the page instead of its place in the content stream when it is a single line of at most 120 characters inside the top or bottom margin band. If that text repeats as a running header, footer or page number, it becomes an artifact as before. Body text keeps every order rule.
+2. **Text inside a form XObject.** The two largest untagged files (452 and 449 pages, about 132,000 of the failed checks left) were refused only because Acrobat drew a small header or footer inside a form. Marked content around the operator that draws a form covers everything the form draws, so the whole form can be wrapped in one mark: one block, or an artifact when it repeats as a running header or footer. A form whose text would fall into more than one block still refuses the page. The same form object drawn on one page as a running artifact and on another as content also refuses those pages.
+3. **Lines and shapes next to text.** Every path the `artifacts-graphics` rules did not call decorative became a `Figure`, which gave 82 empty figures on a ruled calendar and made a page frame a figure. Now these become artifacts:
+   - straight lines and other line-like thin paths,
+   - rectangles with text inside,
+   - frames and borders that enclose text.
+
+   The shape, pattern and neighbourhood rules of `artifacts-graphics` still apply. Curves, shapes made of several subpaths, and anything the neighbourhood rule groups with a graphic that was left alone stay `Figure`: chart bars, the axes next to them, QR codes, logos. A chart is never hidden, even when it has labels. The review tool checks this on the calendar and on at least one page with a chart before any tags are written.
