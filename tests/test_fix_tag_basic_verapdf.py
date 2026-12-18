@@ -20,6 +20,7 @@ def test_7_1_3_stops_failing(tmp_path: Path) -> None:
     add_page(
         pdf,
         text_ops(paragraph(EN, 800)[:5], top=700)
+        + "\n"
         + "0 0 1 rg 100 300 50 50 re f\n"
         + text_at(300, 40, "Page 1"),
     )
