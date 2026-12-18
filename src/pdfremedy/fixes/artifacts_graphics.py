@@ -70,7 +70,6 @@ _TOO_MUCH = "Page left alone: too much content to read safely."
 class PageAnalysis:
     index: int
     scan: PageScan
-    instructions: list[Any]
     decorative: list[Span]
     rects_no_text: int = 0
     rects_untagged_text: int = 0
@@ -181,7 +180,10 @@ class ArtifactsGraphicsPass:
         rects_no_text = rects_untagged = patterns = through_text = near = 0
         for p in pages:
             if p.decorative:
-                data = zlib.compress(_rewrite(p.instructions, p.decorative), 9)
+                # parsed again rather than kept from the analysis: holding every page's
+                # instructions at once takes gigabytes on a document of a few thousand pages
+                instructions = list(pikepdf.parse_content_stream(pdf.pages[p.index]))
+                data = zlib.compress(_rewrite(instructions, p.decorative), 9)
                 stream = pdf.make_stream(data)
                 stream["/Filter"] = pikepdf.Name.FlateDecode
                 pdf.pages[p.index].obj["/Contents"] = stream
@@ -239,9 +241,7 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
         if scan.problem is not None:
             skipped.append(Note(f"Page left alone: {scan.problem}.", number))
             continue
-        page_analysis = PageAnalysis(
-            index, scan, instructions, list(scan.thin), left=list(scan.left)
-        )
+        page_analysis = PageAnalysis(index, scan, list(scan.thin), left=list(scan.left))
         pages.append(page_analysis)
     _resolve_boxes(pdf, ctx, pages, skipped)
     for page_analysis in pages:
