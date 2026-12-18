@@ -91,3 +91,13 @@ A read-only version of the plan (blocks, reading-order gates, figures and artifa
 Full bench with the eight passes: 0 regressions of any kind, 0 errors, 274 files improve and 5 pass PDF/UA-1. Only 5 files changed compared with the previous run, and none got worse.
 
 Failed checks without rule 7.2-34 go from 517,881 to 352,863, a 31.9% drop (it was 18.1%). That number passes the launch threshold, but it should not be read as success: one file does most of it. The catalog alone went from 67,122 failed 7.1-3 checks to 6,328. Leaving out the five largest files (1,849 to 2,663 pages), the drop is 14.8% (13.4% before step 1). The number of PDFs that fail 7.1-3 did not change (218 to 144, as before). So the work on untagged files continues: the threshold counts checks, and checks are dominated by a few long documents.
+
+## Second measurement and the inline-fragment rule (2026-12-18)
+
+With the changes above, 13 of the 50 untagged files with text pass every gate, covering 62 of 1,841 pages. Four of the 13 are copies of one calendar, so there are 10 distinct documents. Form text is no longer a reason to refuse (1,795 form blocks are planned now), but the two 450-page files are still refused, on about 520 pages, for "jumps back up the page" and "text overlaps other text". The cause is list labels ("a.", "b.") drawn after the item's text, in its hanging indent.
+
+The reading order of a tagged PDF is the order of the structure tree, not the order of the content stream, and a block can list its marked-content pieces in any order. So:
+
+- A fragment (at most 4 non-space characters on one line, contiguous in the content stream) that sits on a line of another block (overlapping the line's band by at least half its height) and covers no other glyph is attached to that line and ordered by its x position within the line. This covers list labels, superscripts and stray punctuation. A fragment that covers another glyph is text on text, and the page is still refused.
+- A block whose pieces need reordering is split into one marked-content unit per line where needed. A unit never crosses BT or ET and never splits an operator; if it would have to, the page is refused.
+- A single rotated line of at most 120 characters in the left or right margin, outside the body text, becomes a `P` at the end of the page. Any other rotated text still refuses the page.
