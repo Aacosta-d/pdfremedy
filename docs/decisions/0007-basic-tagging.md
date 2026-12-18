@@ -83,3 +83,11 @@ A read-only version of the plan (blocks, reading-order gates, figures and artifa
 4. **Two narrow path rules, found on the calendar.**
    - A filled strip thicker than 6 pt counts as a bar and stays `Figure`, so horizontal chart bars are never read as the strips of a frame.
    - A short straight piece, at most 2 pt thick, that lies on the same line as a border already marked as an artifact and within 1 pt of it joins that border. This is one round only: a piece that joined does not pull in others. The pattern and neighbourhood rules still win, so a QR code next to a table keeps its squares.
+
+## Results of step 1 (2026-12-18, `bench/results/2026-12-18-372ae64-*.json`)
+
+`artifacts-graphics` now has an operator budget per page (1,000,000) with a cap per document (60,000,000), builds operands only for the operators that read them, and checks the text of one page at a time. The pdfminer character cap per document went from 300,000 to 12,000,000. The 2,663-page catalog is read in full (2,663 pages instead of 24) in about 16 minutes, with a memory peak of 1.1 GB.
+
+Full bench with the eight passes: 0 regressions of any kind, 0 errors, 274 files improve and 5 pass PDF/UA-1. Only 5 files changed compared with the previous run, and none got worse.
+
+Failed checks without rule 7.2-34 go from 517,881 to 352,863, a 31.9% drop (it was 18.1%). That number passes the launch threshold, but it should not be read as success: one file does most of it. The catalog alone went from 67,122 failed 7.1-3 checks to 6,328. Leaving out the five largest files (1,849 to 2,663 pages), the drop is 14.8% (13.4% before step 1). The number of PDFs that fail 7.1-3 did not change (218 to 144, as before). So the work on untagged files continues: the threshold counts checks, and checks are dominated by a few long documents.
