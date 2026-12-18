@@ -14,9 +14,9 @@ from pdfremedy.rules import UNMASKED_BY
 
 
 def test_table_entries_have_a_written_reason() -> None:
-    assert set(UNMASKED_BY) == {"5-1", "7.1-9"}
+    assert set(UNMASKED_BY) == {"5-1", "7.1-9", "7.3-1"}
     for masker, reason in UNMASKED_BY.values():
-        assert masker == "7.1-8"
+        assert masker in ("7.1-8", "7.1-3")
         assert len(reason) > 20
 
 
@@ -100,3 +100,18 @@ def test_metrics_summary_and_diff_show_unmasked_counts() -> None:
 
 def test_detect_regressions_has_unmasked_key_even_when_empty() -> None:
     assert detect_regressions(_file({}, {}))["unmasked"] == []
+
+
+def test_counted_per_use_needs_an_earlier_failure_and_a_cleared_masker() -> None:
+    from pdfremedy.rules import increased_rules, unmasked_rules
+
+    before = {"7.1-3": 900, "7.21.7-1": 1}
+    after = {"7.21.7-1": 15}
+    assert unmasked_rules(before, after) == ["7.21.7-1"]
+    assert increased_rules(before, after) == []
+    # never failed before: a new font failure is a regression
+    assert increased_rules({"7.1-3": 900}, {"7.21.7-1": 3}) == ["7.21.7-1"]
+    # the masking rule still fails: the growth is a regression
+    assert increased_rules({"7.1-3": 900, "7.21.7-1": 1}, {"7.1-3": 5, "7.21.7-1": 4}) == [
+        "7.21.7-1"
+    ]
