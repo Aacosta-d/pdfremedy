@@ -44,8 +44,12 @@ class Block:
     lines: int
     ops: tuple[int, ...]
     """Indexes of the text-showing operators of the block, in content order."""
+    forms: tuple[int, ...] = ()
+    """The operators of ``ops`` that are a ``Do`` of a form XObject drawing text."""
     artifact: bool = False
     """Set by the running header and footer detection."""
+    placed: bool = False
+    """Ordered by its position (a one-line text in the margin), not by content order."""
 
     @property
     def first(self) -> int:
@@ -190,9 +194,10 @@ def _joins(block: list[_Line], ln: _Line, spacing: float) -> bool:
     )
 
 
-def build_blocks(chars: list[Ch]) -> tuple[list[Block], int]:
-    """The blocks of a page in content order, and how many blocks were merged because one
-    operator's text fell into two of them."""
+def build_blocks(chars: list[Ch]) -> tuple[list[Block], int, set[int]]:
+    """The blocks of a page in content order, how many blocks were merged because one
+    operator's text fell into two of them, and the form operators whose text fell into more than
+    one block before merging (such a form is not one block)."""
     lines = _lines(_segments(chars))
     spacing = _spacing(lines)
     groups: list[list[_Line]] = []
@@ -205,6 +210,7 @@ def build_blocks(chars: list[Ch]) -> tuple[list[Block], int]:
                 raise TooManyBlocks
     # an operator split over several blocks: join those blocks (they are neighbours in order)
     block_of: dict[int, int] = {}
+    split_forms: set[int] = set()
     parent = list(range(len(groups)))
 
     def find(i: int) -> int:
@@ -218,6 +224,8 @@ def build_blocks(chars: list[Ch]) -> tuple[list[Block], int]:
             for seg in ln.segs:
                 other = block_of.setdefault(seg.op, bi)
                 if other != bi:
+                    if seg.chars[0].form:
+                        split_forms.add(seg.op)
                     # also everything between them, to keep the blocks one range
                     first = min(other, bi)
                     for k in range(first, max(other, bi) + 1):
@@ -245,6 +253,7 @@ def build_blocks(chars: list[Ch]) -> tuple[list[Block], int]:
                 _size_of(solid),
                 len(group),
                 tuple(ops),
+                forms=tuple(sorted({c.op for c in solid if c.form})),
             )
         )
-    return blocks, merges
+    return blocks, merges, split_forms

@@ -94,20 +94,78 @@ def test_one_operator_over_two_blocks_merges_them(tmp_path: Path) -> None:
     assert page.blocks[0].ops == (3,)
 
 
-def test_text_in_a_form_xobject_is_refused(tmp_path: Path) -> None:
-    pdf = new_pdf()
-    page = add_page(pdf, "/Fm1 Do")
-    font = page.Resources.Font.F1
-    form = pdf.make_stream(b"BT /F1 12 Tf 72 700 Td (Inside a form) Tj ET")
+def add_form(pdf: pikepdf.Pdf, page: pikepdf.Page, name: str, content: str) -> pikepdf.Object:
+    form = pdf.make_stream(content.encode("latin-1"))
     form.Type = Name.XObject
     form.Subtype = Name.Form
     form.BBox = [0, 0, 612, 792]
-    form.Resources = Dictionary(Font=Dictionary(F1=font))
-    page.Resources.XObject = Dictionary(Fm1=form)
+    form.Resources = Dictionary(Font=Dictionary(F1=page.Resources.Font.F1))
+    if "/XObject" not in page.Resources:
+        page.Resources.XObject = Dictionary()
+    page.Resources.XObject[f"/{name}"] = form
+    return form
+
+
+def test_text_in_a_form_is_one_block_for_the_whole_do(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    page = add_page(pdf, para(72, 700) + "/Fm1 Do")
+    add_form(pdf, page, "Fm1", "BT /F1 12 Tf 72 600 Td (Inside a form) Tj ET")
     doc = plan_saved(tmp_path, pdf)
-    assert doc.has_text
-    assert doc.pages[0].refused == "text inside a form XObject"
-    assert not doc.accepted
+    assert doc.accepted
+    blocks = doc.pages[0].blocks
+    assert [b.text for b in blocks][-1] == "Inside a form"
+    assert blocks[-1].forms == blocks[-1].ops
+    assert len(doc.pages[0].form_objs) == 1
+    assert doc.pages[0].figures == []
+
+
+def test_a_form_with_two_separate_paragraphs_is_refused(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    page = add_page(pdf, "/Fm1 Do")
+    add_form(
+        pdf,
+        page,
+        "Fm1",
+        "BT /F1 12 Tf 72 700 Td (First) Tj ET BT /F1 12 Tf 72 400 Td (Second) Tj ET",
+    )
+    doc = plan_saved(tmp_path, pdf)
+    assert doc.pages[0].refused == _tagplan.FORM_SPLIT
+
+
+def test_a_form_that_draws_more_than_text_is_refused(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    page = add_page(pdf, "/Fm1 Do")
+    add_form(pdf, page, "Fm1", "0 0 50 50 re f BT /F1 12 Tf 72 700 Td (Label) Tj ET")
+    doc = plan_saved(tmp_path, pdf)
+    assert doc.pages[0].refused == _tagplan.FORM_MORE
+
+
+def test_a_form_footer_that_repeats_is_an_artifact(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    for _ in range(3):
+        page = add_page(pdf, para(72, 700) + "/Fm1 Do")
+        add_form(pdf, page, "Fm1", "BT /F1 8 Tf 72 30 Td (Annual Report) Tj ET")
+    doc = plan_saved(tmp_path, pdf)
+    assert doc.accepted
+    for p in doc.pages:
+        assert [b.artifact for b in p.blocks] == [False, True]
+
+
+def test_the_same_form_as_artifact_and_as_content_refuses_its_pages(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    shared = None
+    for n in range(4):
+        page = add_page(pdf, para(72, 700) + "/Fm1 Do")
+        if shared is None:
+            shared = add_form(pdf, page, "Fm1", "BT /F1 8 Tf 72 30 Td (Annual Report) Tj ET")
+        else:
+            page.Resources.XObject = Dictionary(Fm1=shared)
+        if n == 3:  # on the last page the form sits in the middle of the page
+            page.Contents = pdf.make_stream(
+                (para(72, 700) + "1 0 0 1 0 -300 cm /Fm1 Do").encode("latin-1")
+            )
+    doc = plan_saved(tmp_path, pdf)
+    assert [p.refused for p in doc.pages] == [_tagplan.FORM_ROLE] * 4
 
 
 def test_invisible_text_is_refused(tmp_path: Path) -> None:
@@ -173,7 +231,8 @@ def test_a_rule_is_decorative_and_a_drawing_is_a_figure(tmp_path: Path) -> None:
     doc = plan_pages(tmp_path, [para(72, 700) + rule + chart])
     page = doc.pages[0]
     assert len(page.decorative) == 1
-    assert page.decorative[0][1] == pytest.approx(600, abs=1)
+    assert page.decorative[0].bbox[1] == pytest.approx(600, abs=1)
+    assert page.decorative[0].spans == ((12, 14),)
     assert [f.kind for f in page.figures] == ["drawing"]
 
 
@@ -195,9 +254,74 @@ def test_a_page_number_drawn_first_on_a_short_document_is_an_artifact(tmp_path: 
     assert [b.artifact for b in doc.pages[0].blocks] == [True, False]
 
 
-def test_a_footer_drawn_first_is_refused_and_named(tmp_path: Path) -> None:
+def test_a_one_line_footer_drawn_first_is_placed_by_position(tmp_path: Path) -> None:
     doc = plan_pages(tmp_path, [text_at(72, 30, "Contact: office@example.org") + para(72, 700)])
+    page = doc.pages[0]
+    assert doc.accepted
+    assert page.placed == 1
+    assert [b.placed for b in page.blocks] == [True, False]
+
+
+def test_a_two_line_footer_drawn_first_is_still_refused(tmp_path: Path) -> None:
+    footer = "BT /F1 10 Tf 12 TL 72 40 Td (Contact the office) Tj T* (office@example.org) Tj ET\n"
+    doc = plan_pages(tmp_path, [footer + para(72, 700)])
     assert doc.pages[0].refused == _tagplan.MARGIN_ORDER
+
+
+def test_body_text_is_never_placed_by_position(tmp_path: Path) -> None:
+    doc = plan_pages(tmp_path, [para(72, 300) + para(72, 640)])
+    assert doc.pages[0].refused == "jumps back up the page at block 1"
+    assert doc.pages[0].placed == 0
+
+
+GRID = (
+    "0.5 w 72 500 m 300 500 l S 72 460 m 300 460 l S 72 420 m 300 420 l S "
+    "72 500 m 72 420 l S 186 500 m 186 420 l S 300 500 m 300 420 l S\n"
+)
+CELLS = text_at(80, 480, "Name") + text_at(194, 480, "Ada") + text_at(80, 440, "Date")
+
+
+def test_the_borders_of_a_table_are_artifacts_with_their_ranges(tmp_path: Path) -> None:
+    doc = plan_pages(tmp_path, [CELLS + GRID])
+    page = doc.pages[0]
+    assert doc.accepted
+    assert page.figures == []
+    assert sum(len(m.spans) for m in page.decorative) == 6
+
+
+def test_a_frame_around_text_is_an_artifact_and_an_empty_frame_a_figure(tmp_path: Path) -> None:
+    text = text_at(90, 480, "Notice") + "70 450 200 50 re S\n"
+    doc = plan_pages(tmp_path, [text + "350 450 100 50 re S\n"])
+    page = doc.pages[0]
+    assert [len(m.spans) for m in page.decorative] == [1]
+    assert [f.kind for f in page.figures] == ["drawing"]
+    assert page.figures[0].bbox == (350, 450, 450, 500)
+
+
+def test_a_chart_with_labels_stays_a_figure(tmp_path: Path) -> None:
+    bars = "0 g 100 300 20 60 re f 130 300 20 90 re f 160 300 20 40 re f\n"
+    axes = "0.5 w 90 300 m 200 300 l S\n"
+    labels = text_at(100, 285, "A") + text_at(130, 285, "B") + text_at(150, 340, "90")
+    doc = plan_pages(tmp_path, [labels + bars + axes])
+    page = doc.pages[0]
+    assert [f.kind for f in page.figures] == ["drawing"]
+    assert len(page.figures[0].spans) >= 3
+    assert page.decorative == []
+
+
+def test_images_and_figures_record_instruction_indexes(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    page = add_page(pdf, para(72, 700) + "q 100 0 0 80 50 400 cm /Im1 Do Q")
+    image = pdf.make_stream(b"\x80")
+    image.Type = Name.XObject
+    image.Subtype = Name.Image
+    image.Width = 1
+    image.Height = 1
+    image.ColorSpace = Name.DeviceGray
+    image.BitsPerComponent = 8
+    page.Resources.XObject = Dictionary(Im1=image)
+    doc = plan_saved(tmp_path, pdf)
+    assert doc.pages[0].figures[0].spans == ((13, 13),)
 
 
 def test_text_on_top_of_text_is_refused(tmp_path: Path) -> None:

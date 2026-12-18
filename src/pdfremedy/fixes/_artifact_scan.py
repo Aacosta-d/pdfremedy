@@ -131,6 +131,11 @@ class PageScan:
     counts: Counts = field(default_factory=Counts)
     left: list[Rect] = field(default_factory=lambda: [])
     """Boxes of the paths counted in ``counts`` (curves, other paths); for the review tool."""
+    left_spans: list[tuple[Span, str]] = field(default_factory=lambda: [])
+    """The same paths as ``left`` with their instruction range and why they were left:
+    ``curve``, ``other`` (several subpaths, clips, slanted shapes), ``short`` (a thin straight
+    line that is only too short), ``sliver`` (a thin dot or square) or ``frame`` (a stroked
+    rectangle). For ``tag-basic``."""
     rejected_rects: int = 0
     """Thin rectangles that are not line-like (too short or too square): rule 2."""
     rejected_lines: int = 0
@@ -259,16 +264,17 @@ def _classify(path: _Path, op: str, index: int, scan: PageScan, ctm: Matrix, wid
     if path.subs == 0:
         return
 
-    def leave(kind: str) -> None:
+    def leave(kind: str, label: str = "other") -> None:
         setattr(scan.counts, kind, getattr(scan.counts, kind) + 1)
         if path.box is not None:
             scan.left.append(path.box)
+            scan.left_spans.append((Span(path.start, index, path.box), label))
 
     if path.broken or path.clip or path.subs != 1:
         leave("other_paths")
         return
     if path.curve:
-        leave("curves")
+        leave("curves", "curve")
         return
     pts = path.pts
     # Rule 1: a single straight segment, stroked.
@@ -281,7 +287,8 @@ def _classify(path: _Path, op: str, index: int, scan: PageScan, ctm: Matrix, wid
         length = math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1])
         if max(short, abs(width) * line_scale(ctm)) > THIN + _EPS or length < MIN_LINE - _EPS:
             scan.rejected_lines += 1
-            leave("other_paths")
+            thin = max(short, abs(width) * line_scale(ctm)) <= THIN + _EPS
+            leave("other_paths", "short" if thin else "other")
             return
         scan.thin.append(Span(path.start, index, box))
         return
@@ -296,13 +303,13 @@ def _classify(path: _Path, op: str, index: int, scan: PageScan, ctm: Matrix, wid
                 scan.thin.append(span)  # rule 2: line-like, whatever its direction
             else:
                 scan.rejected_rects += 1  # a dot or a square, maybe part of a code
-                leave("other_paths")
+                leave("other_paths", "short" if long >= LINE_RATIO * short - _EPS else "sliver")
         elif _is_rectangle(pts):
             scan.boxes.append(span)  # rule 3 needs the text on the page
         else:
             leave("other_paths")  # a re under a rotation or shear
         return
-    leave("other_paths")
+    leave("other_paths", "frame" if path.is_re and op in _STROKE else "other")
 
 
 def _count_form(

@@ -5,7 +5,8 @@
 
 The plan (``pdfremedy.fixes._tagplan``) runs in memory; nothing is written to the PDF. Each page
 is rendered with pdftoppm and every text block is outlined with its reading-order number and
-planned tag: blue for ``P``, grey for ``Artifact`` (running headers, footers, page numbers),
+planned tag (a legend is drawn at the bottom of every image): blue for
+``P``, grey for ``Artifact`` (running headers, footers, page numbers),
 green for ``Figure`` (images, forms, drawings), red for paths the artifacts-graphics rules mark
 as decorative. A refused page gets a caption with the reason. PNGs go to --out (default
 ./review-tagging), one per page: NAME-pN.png. With --pages only those pages are drawn;
@@ -60,8 +61,8 @@ def pixels(box: Rect, height: float, scale: float) -> Rect:
 def draw(im: Image.Image, plan: PagePlan, scale: float) -> Image.Image:
     height = plan.size[1]
     d = ImageDraw.Draw(im)
-    for box in plan.decorative:
-        x0, y0, x1, y1 = pixels(box, height, scale)
+    for mark in plan.decorative:
+        x0, y0, x1, y1 = pixels(mark.bbox, height, scale)
         d.rectangle((x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=RED)
     for fig in plan.figures:
         if fig.bbox is None:
@@ -73,18 +74,37 @@ def draw(im: Image.Image, plan: PagePlan, scale: float) -> Image.Image:
         x0, y0, x1, y1 = pixels(b.bbox, height, scale)
         colour = GREY if b.artifact else BLUE
         d.rectangle((x0 - 1, y0 - 1, x1 + 1, y1 + 1), outline=colour)
-        label = f"{b.order} {'Artifact' if b.artifact else 'P'}"
+        label = f"{b.order} {'Artifact' if b.artifact else 'P'}{' (placed)' if b.placed else ''}"
         w = d.textlength(label) + 4
         d.rectangle((x0 - 1, y0 - 12, x0 - 1 + w, y0 - 1), fill=colour)
         d.text((x0 + 1, y0 - 11), label, fill=(255, 255, 255))
+    return with_bands(im, plan)
+
+
+LEGEND = (
+    (BLUE, "P: text block (number = reading order)"),
+    (GREY, "Artifact: running header, footer, page number"),
+    (GREEN, "Figure: image, form, drawing"),
+    (RED, "red outline: decorative path or border, marked as artifact"),
+)
+
+
+def with_bands(im: Image.Image, plan: PagePlan) -> Image.Image:
+    """The page with a caption on top when it is refused and a legend at the bottom."""
+    top = 18 if plan.refused is not None else 0
+    legend = 16 * len(LEGEND) + 6
+    out = Image.new("RGB", (im.width, im.height + top + legend), (255, 255, 255))
+    d = ImageDraw.Draw(out)
     if plan.refused is not None:
-        band = Image.new("RGB", (im.width, 18), CAPTION)
-        ImageDraw.Draw(band).text((4, 3), f"REFUSED: {plan.refused}", fill=(0, 0, 0))
-        out = Image.new("RGB", (im.width, im.height + 18), CAPTION)
-        out.paste(band, (0, 0))
-        out.paste(im, (0, 18))
-        return out
-    return im
+        d.rectangle((0, 0, im.width, top), fill=CAPTION)
+        d.text((4, 3), f"REFUSED: {plan.refused}", fill=(0, 0, 0))
+    out.paste(im, (0, top))
+    y = top + im.height + 4
+    for colour, text in LEGEND:
+        d.rectangle((6, y + 2, 18, y + 12), outline=colour, width=2)
+        d.text((24, y + 1), text, fill=(0, 0, 0))
+        y += 16
+    return out
 
 
 def pick_pages(plan: DocumentPlan, wanted: list[int], limit: int) -> list[int]:

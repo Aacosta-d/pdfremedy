@@ -3,14 +3,17 @@
 See docs/decisions/0007-basic-tagging.md. For each page the plan holds
 
 - the text blocks in content-stream order (``_tagplan_blocks``), each with the instructions that
-  draw it, so a later step can wrap them in marked content;
-- the figures: images, forms without text, shadings and drawings that are not decorative;
-- the paths the ``artifacts-graphics`` rules call decorative (all text counts as tagged, since
-  every text block will be);
+  draw it, so a later step can wrap them in marked content. Text drawn by a form XObject is one
+  block per ``Do``;
+- the figures: images, forms without text, shadings and drawings that are not artifacts;
+- the artifact paths: the ones the ``artifacts-graphics`` rules call decorative (all text counts
+  as tagged, since every text block will be) and the straight borders of a drawing that
+  encloses text (``_tagplan_paths``);
 - why the page is refused, if it is.
 
-A document is tagged only if every page is accepted and the document has text. Nothing here
-uses a clock: every limit is a count.
+Every figure and artifact path carries its instruction index ranges. A document is tagged only
+if every page is accepted and the document has text. Nothing here uses a clock: every limit is a
+count.
 """
 
 from __future__ import annotations
@@ -27,17 +30,23 @@ from pdfremedy.fixes._artifact_scan import (
     Budget,
     Counts,
     Matrix,
+    Span,
     multiply,
     scan_page,
 )
-from pdfremedy.fixes._bounds import _page_streams, bounds_of, decoded_size  # pyright: ignore[reportPrivateUsage]
+from pdfremedy.fixes._bounds import (
+    _page_streams,  # pyright: ignore[reportPrivateUsage]
+    bounds_of,
+    decoded_size,
+)
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
 from pdfremedy.fixes._tagplan_blocks import Block, TooManyBlocks, build_blocks
 from pdfremedy.fixes._tagplan_order import check_order
+from pdfremedy.fixes._tagplan_paths import Member, box_of, group, split
 from pdfremedy.fixes._tagplan_read import PageRead, read_pages
 from pdfremedy.fixes._tagplan_running import in_margin, mark_running
-from pdfremedy.fixes._util import get, inherited, struct_root
+from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
 from pdfremedy.fixes.artifacts_graphics import (
     PageAnalysis,
     _check_page,  # pyright: ignore[reportPrivateUsage]
@@ -47,11 +56,25 @@ from pdfremedy.fixes.artifacts_graphics import (
 )
 
 MAX_PAGE_CONTENT_BYTES = 16 * 1024 * 1024
-MAX_DRAWING_BOXES = 3_000  # boxes of one page that are joined into drawings one by one
-DRAWING_REACH = 1.0  # points: boxes this close are one drawing
+MAX_PLACED_CHARS = 120  # longest one-line margin text that may be ordered by its position
+MAX_FORM_OPERATORS = 100_000  # read from one form when checking that it draws only text
+MAX_FORM_DEPTH = 8
+_PAINT = frozenset({"f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "sh"})
 
 TOO_MUCH = "too much content"
 MARGIN_ORDER = "text in the top or bottom margin is drawn out of order"
+FORM_SPLIT = "text of a form falls into more than one block"
+FORM_MORE = "a form draws more than text"
+FORM_ROLE = "a form is a running header or footer on some pages and content on others"
+
+
+@dataclass(frozen=True)
+class Mark:
+    """A decorative path or a border: its box (page space) and the instruction ranges (first
+    construction operator to painting operator, inclusive) that draw it."""
+
+    bbox: Rect
+    spans: tuple[tuple[int, int], ...]
 
 
 @dataclass(frozen=True)
@@ -60,6 +83,8 @@ class Figure:
     """``image``, ``form``, ``shading`` or ``drawing``."""
     bbox: Rect | None
     """In pdfminer's page space; None for a shading, whose area is not tracked."""
+    spans: tuple[tuple[int, int], ...] = ()
+    """Instruction ranges that draw it (one index for an image, a form or a shading)."""
 
 
 @dataclass
@@ -69,12 +94,16 @@ class PagePlan:
     """Width and height as the reader sees the page."""
     blocks: list[Block] = field(default_factory=lambda: [])
     figures: list[Figure] = field(default_factory=lambda: [])
-    decorative: list[Rect] = field(default_factory=lambda: [])
-    """Paths the artifacts-graphics rules mark, in page space."""
+    decorative: list[Mark] = field(default_factory=lambda: [])
+    """Artifact paths: decorative ones and the straight borders of drawings with text in them."""
+    form_objs: dict[int, tuple[int, int]] = field(default_factory=lambda: {})
+    """Object number and generation of the form that each text-drawing ``Do`` draws."""
     merges: int = 0
     columns: int = 1
     paths_left: int = 0
-    """Boxes of painted paths that are neither decorative nor text."""
+    """Painted paths that are neither decorative nor text."""
+    placed: int = 0
+    """Margin lines ordered by their position instead of content order."""
     has_text: bool = False
     """The page draws text, even if the page was refused before its blocks were built."""
     refused: str | None = None
@@ -151,15 +180,23 @@ def _form_box(form: Any, ctm: Matrix) -> Rect | None:
     return (min(xs), min(ys), max(xs), max(ys))
 
 
-def _xobjects(instructions: list[Any], resources: Any) -> list[tuple[str, Rect | None]]:
+@dataclass(frozen=True)
+class _Drawn:
+    index: int
+    kind: str
+    bbox: Rect | None
+    obj: Any = None
+
+
+def _xobjects(instructions: list[Any], resources: Any) -> list[_Drawn]:
     """Images, forms and shadings the page draws, in default user space (the page's own
     content: a form's inside is not looked at)."""
-    out: list[tuple[str, Rect | None]] = []
+    out: list[_Drawn] = []
     ctm = IDENTITY
     stack: list[Matrix] = []
-    for instr in instructions:
+    for index, instr in enumerate(instructions):
         if isinstance(instr, pikepdf.ContentStreamInlineImage):
-            out.append(("image", _unit_box(ctm)))
+            out.append(_Drawn(index, "image", _unit_box(ctm)))
             continue
         op = str(instr.operator)
         ops = list(instr.operands)
@@ -174,57 +211,54 @@ def _xobjects(instructions: list[Any], resources: Any) -> list[tuple[str, Rect |
                 v = [float(x) for x in vals if x is not None]
                 ctm = multiply((v[0], v[1], v[2], v[3], v[4], v[5]), ctm)
         elif op == "sh":
-            out.append(("shading", None))
+            out.append(_Drawn(index, "shading", None))
         elif op == "Do" and len(ops) == 1 and isinstance(ops[0], pikepdf.Name):
             xobj = get(get(resources, "/XObject"), str(ops[0]))
             sub = get(xobj, "/Subtype")
             if sub == pikepdf.Name.Image:
-                out.append(("image", _unit_box(ctm)))
-            elif sub == pikepdf.Name.Form:
-                out.append(("form", _form_box(xobj, ctm)))
+                out.append(_Drawn(index, "image", _unit_box(ctm)))
+            elif sub == pikepdf.Name.Form and isinstance(xobj, pikepdf.Stream):
+                out.append(_Drawn(index, "form", _form_box(xobj, ctm), xobj))
     return out
 
 
-def _drawings(boxes: list[Rect]) -> list[Rect]:
-    """Join boxes that touch into drawings; each result is the box of one drawing. Past
-    ``MAX_DRAWING_BOXES`` the page's boxes are one drawing."""
-    if not boxes:
-        return []
-    if len(boxes) > MAX_DRAWING_BOXES:
-        return [
-            (
-                min(b[0] for b in boxes),
-                min(b[1] for b in boxes),
-                max(b[2] for b in boxes),
-                max(b[3] for b in boxes),
-            )
-        ]
-    items = sorted(boxes)
-    parent = list(range(len(items)))
-
-    def find(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    for i, a in enumerate(items):
-        for j in range(i + 1, len(items)):
-            b = items[j]
-            if b[0] > a[2] + DRAWING_REACH:
-                break  # sorted by x0: no later box starts closer
-            if b[1] <= a[3] + DRAWING_REACH and b[3] >= a[1] - DRAWING_REACH:
-                ri, rj = find(i), find(j)
-                if ri != rj:
-                    parent[max(ri, rj)] = min(ri, rj)
-    groups: dict[int, Rect] = {}
-    for i, b in enumerate(items):
-        r = find(i)
-        g = groups.get(r)
-        groups[r] = (
-            b if g is None else (min(g[0], b[0]), min(g[1], b[1]), max(g[2], b[2]), max(g[3], b[3]))
-        )
-    return [groups[k] for k in sorted(groups)]
+def _draws_only_text(
+    form: pikepdf.Stream,
+    resources: Any,
+    memo: dict[tuple[int, int], bool],
+    depth: int = 0,
+) -> bool:
+    """True if the form (and the forms it draws) paint nothing but text."""
+    og = form.objgen
+    if og != (0, 0) and og in memo:
+        return memo[og]
+    inner = get(form, "/Resources")
+    res = inner if is_dict(inner) else resources
+    ok = True
+    try:
+        for n, instr in enumerate(pikepdf.parse_content_stream(form)):
+            if n >= MAX_FORM_OPERATORS or isinstance(instr, pikepdf.ContentStreamInlineImage):
+                ok = False
+                break
+            op = str(instr.operator)
+            if op in _PAINT:
+                ok = False
+                break
+            if op == "Do":
+                ops = list(instr.operands)
+                xobj = get(get(res, "/XObject"), str(ops[0])) if ops else None
+                if isinstance(xobj, pikepdf.Stream) and get(xobj, "/Subtype") == pikepdf.Name.Form:
+                    if depth >= MAX_FORM_DEPTH or not _draws_only_text(xobj, res, memo, depth + 1):
+                        ok = False
+                        break
+                else:
+                    ok = False  # an image, or something that cannot be looked at
+                    break
+    except Exception:
+        ok = False
+    if og != (0, 0):
+        memo[og] = ok
+    return ok
 
 
 def _page_chars(read: PageRead) -> PageChars:
@@ -239,12 +273,28 @@ def _page_chars(read: PageRead) -> PageChars:
     )
 
 
+def _members(scan_thin: list[Span], scan: Any, dec: list[set[Span]]) -> list[Member]:
+    """The paths nobody marked, with why. ``dec`` holds the decorative spans after each step:
+    after the text check, after the neighbourhood rule and after the pattern rule."""
+    after_text, after_near, after_patterns = dec
+    out = [Member(span, label) for span, label in scan.left_spans]
+    out += [Member(s, "strike") for s in scan_thin if s not in after_text]
+    out += [Member(s, "bar") for s in scan.boxes if s not in after_text]
+    out += [Member(s, "line") for s in after_text - after_near]
+    out += [Member(s, "pattern") for s in after_near - after_patterns]
+    return out
+
+
 def _plan_page(
-    pdf: pikepdf.Pdf, plan: PagePlan, read: PageRead, memo: dict[tuple[int, int], Counts]
+    pdf: pikepdf.Pdf,
+    plan: PagePlan,
+    read: PageRead,
+    memo: dict[tuple[int, int], Counts],
+    forms_memo: dict[tuple[int, int], bool],
 ) -> None:
     page = pdf.pages[plan.index]
     plan.size = _page_size(read.mediabox, read.rotate)
-    plan.has_text = read.form_text or any(not c.blank for c in read.chars)
+    plan.has_text = any(not c.blank for c in read.chars)
     try:
         instructions = list(pikepdf.parse_content_stream(page))
     except Exception:
@@ -254,7 +304,6 @@ def _plan_page(
         plan.refused = "operators do not match"
         return
     for flag, why in (
-        (read.form_text, "text inside a form XObject"),
         (read.invisible, "invisible text"),
         (read.rotated, "rotated text"),
         (read.vertical, "vertical text"),
@@ -263,11 +312,26 @@ def _plan_page(
             plan.refused = why
             return
     try:
-        plan.blocks, plan.merges = build_blocks(read.chars)
+        plan.blocks, plan.merges, split_forms = build_blocks(read.chars)
     except TooManyBlocks:
         plan.refused = TOO_MUCH
         return
+    if split_forms:
+        plan.refused = FORM_SPLIT
+        return
     resources = inherited(page.obj, "/Resources")
+    drawn = _xobjects(instructions, resources)
+    text_forms = {op for b in plan.blocks for op in b.forms}
+    by_index = {d.index: d for d in drawn}
+    for op in sorted(text_forms):
+        d = by_index.get(op)
+        if d is None or d.obj is None:
+            plan.refused = "text drawn by something that is not a plain form"
+            return
+        if not _draws_only_text(d.obj, resources, forms_memo):
+            plan.refused = FORM_MORE
+            return
+        plan.form_objs[op] = d.obj.objgen
     try:
         scan = scan_page(instructions, resources, Budget(), memo)
     except ScanLimit:
@@ -279,28 +343,86 @@ def _plan_page(
     if scan.problem is not None:
         plan.refused = f"the page content cannot be trusted: {scan.problem}"
         return
-    analysis = PageAnalysis(plan.index, scan, instructions, list(scan.thin), left=list(scan.left))
-    if scan.boxes or _needs_text(pdf, analysis):
-        note = _check_page(pdf, analysis, _page_chars(read))
+    chars = _page_chars(read)
+    analysis = PageAnalysis(plan.index, scan, list(scan.thin), left=list(scan.left))
+    if scan.boxes or bool(_horizontal(pdf, analysis)):
+        note = _check_page(pdf, analysis, chars)
         if note is not None:
             plan.refused = note.removeprefix("Page left alone: ").rstrip(".")
             return
+    after_text = set(analysis.decorative)
     _drop_near_graphics(analysis)
+    after_near = set(analysis.decorative)
     _drop_patterns(analysis)
+    after_patterns = set(analysis.decorative)
 
     def moved(r: Rect) -> Rect:
         return to_layout_space(r, read.mediabox, read.rotate)
 
-    plan.decorative = [moved(s.bbox) for s in analysis.decorative]
-    plan.paths_left = len(analysis.left)
-    plan.figures = [
-        Figure(k, None if b is None else moved(b)) for k, b in _xobjects(instructions, resources)
+    marks = [Mark(moved(s.bbox), ((s.start, s.end),)) for s in analysis.decorative]
+    members = _members(scan.thin, scan, [after_text, after_near, after_patterns])
+    plan.paths_left = len(members)
+    artifact_groups, figure_groups = split(group(members), chars)
+    for g in artifact_groups:
+        marks.append(Mark(moved(box_of(g)), tuple((m.span.start, m.span.end) for m in g)))
+    plan.decorative = sorted(marks, key=lambda m: m.spans[0])
+    figures = [
+        Figure(d.kind, None if d.bbox is None else moved(d.bbox), ((d.index, d.index),))
+        for d in drawn
+        if d.index not in text_forms
     ]
-    plan.figures.extend(Figure("drawing", moved(b)) for b in _drawings(analysis.left))
+    figures += [
+        Figure("drawing", moved(box_of(g)), tuple((m.span.start, m.span.end) for m in g))
+        for g in figure_groups
+    ]
+    plan.figures = sorted(figures, key=lambda f: f.spans[0])
 
 
-def _needs_text(pdf: pikepdf.Pdf, analysis: PageAnalysis) -> bool:
-    return bool(_horizontal(pdf, analysis))
+def _gate(plan: PagePlan) -> None:
+    """The reading-order gate, with the one exception: a one-line text in the top or bottom
+    margin is ordered by its position when content order is what breaks the page."""
+    body = [b for b in plan.blocks if not b.artifact]
+    order = check_order(body)
+    plan.columns = order.columns
+    plan.refused = order.reason
+    if order.reason is None or "overlaps" in order.reason:
+        return
+    height = plan.size[1]
+    movable = [
+        b for b in body if b.lines == 1 and len(b.text) <= MAX_PLACED_CHARS and in_margin(b, height)
+    ]
+    ids = {id(b) for b in movable}
+    rest = check_order([b for b in body if id(b) not in ids])
+    if movable and rest.reason is None:
+        for b in movable:
+            b.placed = True
+        plan.placed = len(movable)
+        plan.columns = rest.columns
+        plan.refused = None
+        return
+    inner = [b for b in body if not in_margin(b, height)]
+    if len(inner) < len(body) and check_order(inner).reason is None:
+        plan.refused = MARGIN_ORDER
+
+
+def _check_form_roles(doc: DocumentPlan) -> None:
+    """A form drawn as a running artifact on some pages and as content on others: refuse the
+    pages that draw it."""
+    roles: dict[tuple[int, int], set[bool]] = {}
+    pages: dict[tuple[int, int], set[int]] = {}
+    for plan in doc.pages:
+        for b in plan.blocks:
+            for op in b.forms:
+                og = plan.form_objs.get(op)
+                if og is None:
+                    continue  # the page was refused before its forms were looked at
+                roles.setdefault(og, set()).add(b.artifact)
+                pages.setdefault(og, set()).add(plan.index)
+    for og, kinds in roles.items():
+        if len(kinds) > 1:
+            for index in pages[og]:
+                if doc.pages[index].refused is None:
+                    doc.pages[index].refused = FORM_ROLE
 
 
 def plan_document(pdf: pikepdf.Pdf, ctx: Context) -> DocumentPlan:
@@ -322,6 +444,7 @@ def plan_document(pdf: pikepdf.Pdf, ctx: Context) -> DocumentPlan:
         else:
             wanted[plan.index] = obj.objgen[0]
     memo: dict[tuple[int, int], Counts] = {}
+    forms_memo: dict[tuple[int, int], bool] = {}
     seen: set[int] = set()
     for index, got in read_pages(ctx.source, wanted):
         seen.add(index)
@@ -329,61 +452,17 @@ def plan_document(pdf: pikepdf.Pdf, ctx: Context) -> DocumentPlan:
         if isinstance(got, str):
             plan.refused = got
         else:
-            _plan_page(pdf, plan, got, memo)
+            _plan_page(pdf, plan, got, memo, forms_memo)
     for index in wanted:
         if index not in seen:
             doc.pages[index].refused = "the page text could not be read"
     doc.has_text = any(p.has_text for p in doc.pages)
     doc.running = mark_running([(p.size[1], p.blocks) for p in doc.pages])
+    _check_form_roles(doc)
     for plan in doc.pages:
         if plan.refused is None:
-            order = check_order([b for b in plan.blocks if not b.artifact])
-            plan.columns = order.columns
-            plan.refused = order.reason
-            if order.reason is not None and "overlaps" not in order.reason:
-                body = [b for b in plan.blocks if not b.artifact]
-                inner = [b for b in body if not in_margin(b, plan.size[1])]
-                if len(inner) < len(body) and check_order(inner).reason is None:
-                    plan.refused = MARGIN_ORDER
-    return doc
-    lang = get(pdf.Root, "/Lang")
-    doc.has_lang = isinstance(lang, pikepdf.String) and bool(str(lang).strip())
-    bounds = bounds_of(pdf, ctx)
-    doc.pages = [PagePlan(i) for i in range(len(pdf.pages))]
-    wanted: dict[int, int] = {}
-    for plan in doc.pages:
-        obj = pdf.pages[plan.index].obj
-        total = sum(decoded_size(s, MAX_PAGE_CONTENT_BYTES) for s in _page_streams(obj))
-        if bounds.problem([plan.index]) is not None or total > MAX_PAGE_CONTENT_BYTES:
-            plan.refused = TOO_MUCH
-        else:
-            wanted[plan.index] = obj.objgen[0]
-    memo: dict[tuple[int, int], Counts] = {}
-    seen: set[int] = set()
-    for index, got in read_pages(ctx.source, wanted):
-        seen.add(index)
-        plan = doc.pages[index]
-        if isinstance(got, str):
-            plan.refused = got
-        else:
-            _plan_page(pdf, plan, got, memo)
-    for index in wanted:
-        if index not in seen:
-            doc.pages[index].refused = "the page text could not be read"
-    doc.has_text = any(p.has_text for p in doc.pages)
-    doc.running = mark_running([(p.size[1], p.blocks) for p in doc.pages])
-    for plan in doc.pages:
-        if plan.refused is None:
-            order = check_order([b for b in plan.blocks if not b.artifact])
-            plan.columns = order.columns
-            plan.refused = order.reason
-            if order.reason is not None and "overlaps" not in order.reason:
-                inner = [
-                    b for b in plan.blocks if not b.artifact and not in_margin(b, plan.size[1])
-                ]
-                if len(inner) < len(plan.blocks) and check_order(inner).reason is None:
-                    plan.refused = MARGIN_ORDER
+            _gate(plan)
     return doc
 
 
-__all__ = ["DocumentPlan", "Figure", "PagePlan", "plan_document"]
+__all__ = ["DocumentPlan", "Figure", "Mark", "PagePlan", "plan_document"]

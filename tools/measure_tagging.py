@@ -61,6 +61,9 @@ def summarise(path: Path, plan: DocumentPlan) -> dict[str, Any]:
         "merges": sum(p.merges for p in pages),
         "figures": dict(sorted(figures.items())),
         "decorative": sum(len(p.decorative) for p in pages),
+        "margin_placed": sum(p.placed for p in pages),
+        "pages_with_margin_placed": sum(1 for p in pages if p.placed and p.refused is None),
+        "form_blocks": sum(len(b.forms) for p in pages for b in p.blocks),
         "paths_left": sum(p.paths_left for p in pages),
         "running": plan.running,
         "max_columns": max((p.columns for p in pages), default=1),
@@ -98,7 +101,8 @@ def _line(r: dict[str, Any]) -> str:
     figs = ", ".join(f"{k}={v}" for k, v in r["figures"].items()) or "none"
     parts.append(
         f"blocks={r['blocks']} merges={r['merges']} figures[{figs}] "
-        f"decorative={r['decorative']} running={r['running']} columns<={r['max_columns']}"
+        f"decorative={r['decorative']} running={r['running']} columns<={r['max_columns']} "
+        f"placed={r['margin_placed']} form_blocks={r['form_blocks']}"
     )
     return "; ".join(parts)
 
@@ -122,6 +126,10 @@ def totals(results: list[dict[str, Any]]) -> list[str]:
         f"blocks: {sum(r['blocks'] for r in accepted)}, "
         f"merges: {sum(r['merges'] for r in accepted)}, running artifacts: "
         f"{sum(r['running'] for r in accepted)}",
+        f"  accepted files that needed margin lines placed by position: "
+        f"{sum(1 for r in accepted if r['margin_placed'])} "
+        f"({sum(r['pages_with_margin_placed'] for r in accepted)} pages); "
+        f"with form text: {sum(1 for r in accepted if r['form_blocks'])}",
         "refused files by first reason:",
     ]
     out += [f"  {n:4d}  {k}" for k, n in sorted(first.items(), key=lambda kv: (-kv[1], kv[0]))]

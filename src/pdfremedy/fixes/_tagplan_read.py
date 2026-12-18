@@ -7,8 +7,8 @@ operators pdfminer executed is returned too: the caller compares it with the one
 parses, and refuses the page if they differ, because only then do the indexes point at the
 same instructions.
 
-Text drawn by a form XObject is only flagged, not recorded: it cannot be wrapped from the page's
-own content stream.
+Text drawn by a form XObject is recorded too, with the index of the page-level ``Do`` that
+draws the form (also when forms nest), because the whole ``Do`` can be wrapped as one unit.
 """
 
 from __future__ import annotations
@@ -61,6 +61,8 @@ class Ch:
     size: float
     """Font size in points, as the reader sees it."""
     text: str
+    form: bool = False
+    """Drawn by a form XObject: ``op`` is then the page-level ``Do`` that draws the form."""
 
     @property
     def blank(self) -> bool:
@@ -97,9 +99,6 @@ class _Recorder(PDFPageAggregator):
 
     def render_char(self, *args: Any, **kwargs: Any) -> float:
         read = self.read
-        if self.figures:
-            read.form_text = True
-            return super().render_char(*args, **kwargs)
         if len(read.chars) >= MAX_CHARS_PER_PAGE:
             raise TooMuchText
         adv = super().render_char(*args, **kwargs)
@@ -120,6 +119,8 @@ class _Recorder(PDFPageAggregator):
             if font.is_vertical():
                 read.vertical = True
         x0, y0, x1, y1 = item.bbox
+        if self.figures:
+            read.form_text = True
         read.chars.append(
             Ch(
                 self.op,
@@ -130,6 +131,7 @@ class _Recorder(PDFPageAggregator):
                 float(matrix[5]),
                 abs(fontsize) * math.hypot(c, d),
                 text,
+                self.figures > 0,
             )
         )
         return adv
@@ -192,9 +194,9 @@ class _Interpreter(PDFPageInterpreter):
             name = keyword_name(obj)
             if not self.nested:
                 self.names.append(name)
-                if name in _SHOW:
-                    device.op = len(self.names) - 1
-                    device.render = int(self.textstate.render)
+                device.op = len(self.names) - 1
+            if name in _SHOW:
+                device.render = int(self.textstate.render)
             method = "do_" + name.replace("*", "_a").replace('"', "_w").replace("'", "_q")
             if hasattr(self, method):
                 func = getattr(self, method)
