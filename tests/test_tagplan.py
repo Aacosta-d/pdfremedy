@@ -577,3 +577,12 @@ def test_a_number_on_a_line_with_other_text_is_not_a_page_number(tmp_path: Path)
     doc = plan_pages(tmp_path, pages)
     assert doc.pages[0].blocks[-1].text == "1"
     assert not doc.pages[0].blocks[-1].artifact
+
+
+def test_too_many_figures_refuse_the_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_tagplan, "MAX_FIGURES_PER_PAGE", 2)
+    curves = "".join(
+        f"0 0 1 rg {x} 400 m {x} 420 {x + 20} 420 {x + 20} 400 c f\n" for x in (100, 200, 300)
+    )
+    doc = plan_pages(tmp_path, [para(72, 700) + curves])
+    assert doc.pages[0].refused == _tagplan.TOO_MANY_FIGURES

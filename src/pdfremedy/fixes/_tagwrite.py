@@ -47,7 +47,7 @@ class Seq:
     end: int
     kind: str
     element: int | None = None
-    rank: int = 0
+    rank: float = 0
 
 
 @dataclass
@@ -155,14 +155,28 @@ def _reading_order(plan: PagePlan) -> list[tuple[str, Any]]:
             (n for n, (k, item) in enumerate(order) if k == "block" and item.bbox[3] < top_edge),
             len(order),
         )
-        while (
-            at < len(order)
-            and order[at][0] == "figure"
-            and order[at][1] in placed[: placed.index(f)]
-        ):
-            at += 1
         order.insert(at, ("figure", f))
     return order
+
+
+def _join_blank(i: int, blocks: list[tuple[Any, int | None, list[Seq]]]) -> Seq | None:
+    """A text operator that shows only spaces becomes one more unit of the block before it in
+    content order (read right after that block's last unit), or of the block after it when
+    nothing precedes it (read before that block's first unit)."""
+    before = [(max(q.end for q in got), n) for n, (_, _, got) in enumerate(blocks) if got]
+    before = [t for t in before if t[0] < i]
+    if before:
+        _, n = max(before)
+        _, element, got = blocks[n]
+        last = max(got, key=lambda q: q.end)
+        return Seq(i, i, last.kind, element, last.rank + 0.5)
+    after = [(min(q.start for q in got), n) for n, (_, _, got) in enumerate(blocks) if got]
+    if not after:
+        return None
+    _, n = min(after)
+    _, element, got = blocks[n]
+    first = min(got, key=lambda q: q.start)
+    return Seq(i, i, first.kind, element, first.rank - 0.5)
 
 
 def sequences(plan: PagePlan, instructions: list[Any]) -> tuple[list[Seq], list[Element]] | str:
@@ -170,21 +184,27 @@ def sequences(plan: PagePlan, instructions: list[Any]) -> tuple[list[Seq], list[
     order. A string is the reason the page cannot be done."""
     seqs: list[Seq] = []
     elements: list[Element] = []
+    mine: list[tuple[Any, int | None, list[Seq]]] = []  # block, element, its sequences
     for kind, item in _reading_order(plan):
         index = len(elements)
         if kind == "block":
             if not item.units:
                 return "a text block has no units"
             elements.append(Element(PARAGRAPH))
-            seqs += [
+            got = [
                 Seq(u.first, u.last, PARAGRAPH, index, rank) for rank, u in enumerate(item.units)
             ]
+            seqs += got
+            if not item.artifact:
+                mine.append((item, index, got))
         else:
             elements.append(Element(FIGURE))
             seqs += [Seq(a, b, FIGURE, index, rank) for rank, (a, b) in enumerate(item.spans)]
     for b in plan.blocks:
-        if b.artifact:
-            seqs += [Seq(u.first, u.last, PAGINATION) for u in b.units]
+        if b.artifact and b.units:
+            got = [Seq(u.first, u.last, PAGINATION) for u in b.units]
+            seqs += got
+            mine.append((b, None, got))
     for mark in plan.decorative:
         seqs += [Seq(a, b, ARTIFACT) for a, b in mark.spans]
     seqs.sort(key=lambda s: (s.start, s.end))
@@ -203,7 +223,10 @@ def sequences(plan: PagePlan, instructions: list[Any]) -> tuple[list[Seq], list[
         if op not in _PAINT or covered[i]:
             continue
         if op in _SHOW and i not in solid:
-            extra.append(Seq(i, i, ARTIFACT))  # shows nothing visible (spaces)
+            joined = _join_blank(i, mine)  # shows nothing visible (spaces): joins a block
+            if joined is None:
+                return "text of spaces with no block to join"
+            extra.append(joined)
         else:
             return f"a {op} operator is not part of the plan"
     seqs = sorted(seqs + extra, key=lambda s: s.start)
@@ -243,7 +266,7 @@ def number(seqs: list[Seq], elements: list[Element]) -> dict[int, int]:
     """Give each sequence with an owner an MCID, from 0 in content order, and fill in the
     ``mcids`` of the elements in the order of their ranks. Returns MCID by start index."""
     mcids: dict[int, int] = {}
-    ranked: list[list[tuple[int, int]]] = [[] for _ in elements]
+    ranked: list[list[tuple[float, int]]] = [[] for _ in elements]
     for s in seqs:
         if s.element is None:
             continue

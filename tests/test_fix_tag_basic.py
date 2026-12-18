@@ -306,3 +306,22 @@ def test_a_figure_is_read_where_it_sits_not_where_it_is_drawn(tmp_path: Path) ->
     assert [t for t, _, _ in got] == ["/Figure", "/P", "/P"]
     assert [m for _, _, m in got] == [[2], [0], [1]]
     assert render(out) == render(src)
+
+
+def test_a_blank_text_operator_joins_the_block_before_it(tmp_path: Path) -> None:
+    body = column(700) + "\nBT /F1 10 Tf 40 500 Td (   ) Tj ET\n" + column(400, 2)
+    src = build(tmp_path, [body])
+    out = tmp_path / "out.pdf"
+    assert tag(src, out).changed
+    ops = operators(out)
+    names = [o[0] for o in ops]
+    blank = next(i for i, o in enumerate(ops) if o[0] == "Tj" and o[1] == ("   ",))
+    # inside a P sequence, not an artifact
+    j = max(i for i in range(blank) if names[i] == "BDC")
+    assert ops[j][1][0] == "/P"
+    assert names[blank + 1] == "EMC"
+    got, pdf = tree_of(out)
+    pdf.close()
+    assert [t for t, _, _ in got] == ["/P", "/P"]
+    assert len(got[0][2]) == 2  # the paragraph and the blank piece
+    assert render(out) == render(src)
