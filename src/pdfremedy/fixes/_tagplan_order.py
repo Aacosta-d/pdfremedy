@@ -107,6 +107,8 @@ def _band(blocks: Sequence[Block]) -> tuple[str | None, int]:
                 cols.append(_Column(x0, x1, y1, 0))
             elif x0 >= cur.x1:
                 return f"columns too close together at block {b.order}", len(cols)
+            elif x0 >= prev.bbox[2]:
+                return "interleaved columns", len(cols)
             else:
                 return f"jumps back up the page at block {b.order}", len(cols)
         cols[-1].grow(b)

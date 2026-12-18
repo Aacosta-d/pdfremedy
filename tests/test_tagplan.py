@@ -1,0 +1,235 @@
+"""The read-only plan for tagging untagged documents."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pikepdf
+import pytest
+from builders import add_page, esc, new_pdf, save, tagged_pdf, text_at
+from pikepdf import Dictionary, Name
+
+from pdfremedy.core.model import Context
+from pdfremedy.fixes import _tagplan
+from pdfremedy.fixes._tagplan import DocumentPlan, plan_document
+from pdfremedy.fixes._tagplan_read import PageRead
+
+LINE = "The committee reviews the annual report on public transport and housing"
+
+
+def para(x: float, top: float, lines: int = 3, size: float = 10, lead: float = 12) -> str:
+    """A paragraph of ``lines`` lines about 170 pt wide, its first baseline at ``top``."""
+    out = [f"BT /F1 {size} Tf {lead} TL {x} {top} Td"]
+    out += [f"({esc(LINE[:34])}) Tj T*" for _ in range(lines)]
+    out.append("ET\n")
+    return "\n".join(out)
+
+
+def plan_pages(tmp_path: Path, pages: list[str], name: str = "doc.pdf") -> DocumentPlan:
+    pdf = new_pdf()
+    for content in pages:
+        add_page(pdf, content)
+    return plan_saved(tmp_path, pdf, name)
+
+
+def plan_saved(tmp_path: Path, pdf: pikepdf.Pdf, name: str = "doc.pdf") -> DocumentPlan:
+    path = save(pdf, tmp_path / name)
+    with pikepdf.open(path) as reopened:
+        return plan_document(reopened, Context(source=path))
+
+
+def test_one_column_in_order_is_accepted(tmp_path: Path) -> None:
+    doc = plan_pages(tmp_path, [para(72, 700) + para(72, 640) + para(72, 580, 2)])
+    assert doc.accepted
+    page = doc.pages[0]
+    assert [b.order for b in page.blocks] == [0, 1, 2]
+    assert [b.lines for b in page.blocks] == [3, 3, 2]
+    tops = [b.bbox[3] for b in page.blocks]
+    assert tops == sorted(tops, reverse=True)
+    assert all(b.ops for b in page.blocks)
+
+
+def test_text_written_bottom_up_is_refused(tmp_path: Path) -> None:
+    doc = plan_pages(tmp_path, [para(72, 200) + para(72, 640)])
+    assert not doc.accepted
+    assert doc.pages[0].refused == "jumps back up the page at block 1"
+    assert doc.reason == "page 1: jumps back up the page at block 1"
+
+
+def test_two_clean_columns_are_accepted(tmp_path: Path) -> None:
+    content = para(40, 700) + para(40, 640) + para(330, 700) + para(330, 640)
+    doc = plan_pages(tmp_path, [content])
+    assert doc.accepted
+    assert doc.pages[0].columns == 2
+    assert len(doc.pages[0].blocks) == 4
+
+
+def test_interleaved_columns_are_refused(tmp_path: Path) -> None:
+    content = para(40, 700) + para(330, 700) + para(40, 640) + para(330, 640)
+    doc = plan_pages(tmp_path, [content])
+    assert doc.pages[0].refused == "interleaved columns"
+
+
+def test_columns_of_very_different_width_are_refused(tmp_path: Path) -> None:
+    narrow = "BT /F1 10 Tf 12 TL 330 500 Td (Short) Tj T* (Short) Tj T* (Short) Tj ET\n"
+    doc = plan_pages(tmp_path, [para(40, 500) + narrow])
+    assert doc.pages[0].refused == "columns of different width"
+
+
+def test_label_and_value_on_one_row_are_accepted(tmp_path: Path) -> None:
+    content = text_at(72, 700, "Name:") + text_at(200, 700, "Ada Lovelace")
+    content += text_at(72, 660, "Date:") + text_at(200, 660, "2026-01-02")
+    doc = plan_pages(tmp_path, [content])
+    assert doc.accepted
+    assert [b.text for b in doc.pages[0].blocks] == ["Name:", "Ada Lovelace", "Date:", "2026-01-02"]
+
+
+def test_one_operator_over_two_blocks_merges_them(tmp_path: Path) -> None:
+    content = "BT /F1 10 Tf 72 700 Td [(Hello) -30000 (World)] TJ ET"
+    doc = plan_pages(tmp_path, [content])
+    page = doc.pages[0]
+    assert page.merges == 1
+    assert len(page.blocks) == 1
+    assert page.blocks[0].text == "Hello World"
+    assert page.blocks[0].ops == (3,)
+
+
+def test_text_in_a_form_xobject_is_refused(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    page = add_page(pdf, "/Fm1 Do")
+    font = page.Resources.Font.F1
+    form = pdf.make_stream(b"BT /F1 12 Tf 72 700 Td (Inside a form) Tj ET")
+    form.Type = Name.XObject
+    form.Subtype = Name.Form
+    form.BBox = [0, 0, 612, 792]
+    form.Resources = Dictionary(Font=Dictionary(F1=font))
+    page.Resources.XObject = Dictionary(Fm1=form)
+    doc = plan_saved(tmp_path, pdf)
+    assert doc.has_text
+    assert doc.pages[0].refused == "text inside a form XObject"
+    assert not doc.accepted
+
+
+def test_invisible_text_is_refused(tmp_path: Path) -> None:
+    doc = plan_pages(tmp_path, ["BT /F1 10 Tf 3 Tr 72 700 Td (Hidden words) Tj ET"])
+    assert doc.pages[0].refused == "invisible text"
+
+
+def test_rotated_text_is_refused(tmp_path: Path) -> None:
+    doc = plan_pages(tmp_path, ["BT /F1 10 Tf 0 1 -1 0 300 300 Tm (Sideways) Tj ET"])
+    assert doc.pages[0].refused == "rotated text"
+
+
+def test_an_already_tagged_document_is_not_planned(tmp_path: Path) -> None:
+    pdf = tagged_pdf([para(72, 700)])
+    doc = plan_saved(tmp_path, pdf)
+    assert doc.already_tagged
+    assert doc.reason == "already tagged"
+    assert doc.pages == []
+
+
+def test_a_document_without_text_needs_ocr(tmp_path: Path) -> None:
+    doc = plan_pages(tmp_path, ["0 0 100 100 re f"])
+    assert doc.reason == "no text, needs OCR"
+
+
+def test_operators_that_do_not_match_refuse_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = _tagplan.read_pages
+
+    def lying(path: Path, wanted: dict[int, int]):  # type: ignore[no-untyped-def]
+        for index, got in real(path, wanted):
+            if isinstance(got, PageRead):
+                got.ops = [*got.ops, "Q"]
+            yield index, got
+
+    monkeypatch.setattr(_tagplan, "read_pages", lying)
+    doc = plan_pages(tmp_path, [para(72, 700)])
+    assert doc.pages[0].refused == "operators do not match"
+
+
+def test_an_image_is_a_figure_candidate(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    page = add_page(pdf, para(72, 700) + "q 100 0 0 80 50 400 cm /Im1 Do Q")
+    image = pdf.make_stream(b"\x80")
+    image.Type = Name.XObject
+    image.Subtype = Name.Image
+    image.Width = 1
+    image.Height = 1
+    image.ColorSpace = Name.DeviceGray
+    image.BitsPerComponent = 8
+    page.Resources.XObject = Dictionary(Im1=image)
+    doc = plan_saved(tmp_path, pdf)
+    assert doc.accepted
+    figures = doc.pages[0].figures
+    assert [f.kind for f in figures] == ["image"]
+    assert figures[0].bbox == (50, 400, 150, 480)
+
+
+def test_a_rule_is_decorative_and_a_drawing_is_a_figure(tmp_path: Path) -> None:
+    rule = "0.5 w 72 600 m 300 600 l S\n"
+    chart = "10 w 100 300 m 200 300 l S 100 300 m 150 350 150 250 200 300 c S\n"
+    doc = plan_pages(tmp_path, [para(72, 700) + rule + chart])
+    page = doc.pages[0]
+    assert len(page.decorative) == 1
+    assert page.decorative[0][1] == pytest.approx(600, abs=1)
+    assert [f.kind for f in page.figures] == ["drawing"]
+
+
+def test_a_running_footer_and_page_numbers_are_artifacts(tmp_path: Path) -> None:
+    pages = [
+        para(72, 700) + text_at(72, 30, "Annual Report 2024") + text_at(300, 30, str(n + 1))
+        for n in range(4)
+    ]
+    doc = plan_pages(tmp_path, pages)
+    assert doc.accepted
+    assert doc.running == 8
+    for page in doc.pages:
+        assert [b.artifact for b in page.blocks] == [False, True, True]
+
+
+def test_a_page_number_drawn_first_on_a_short_document_is_an_artifact(tmp_path: Path) -> None:
+    doc = plan_pages(tmp_path, [text_at(300, 36, "1") + para(72, 700)])
+    assert doc.accepted
+    assert [b.artifact for b in doc.pages[0].blocks] == [True, False]
+
+
+def test_a_footer_drawn_first_is_refused_and_named(tmp_path: Path) -> None:
+    doc = plan_pages(tmp_path, [text_at(72, 30, "Contact: office@example.org") + para(72, 700)])
+    assert doc.pages[0].refused == _tagplan.MARGIN_ORDER
+
+
+def test_text_on_top_of_text_is_refused(tmp_path: Path) -> None:
+    doc = plan_pages(tmp_path, [para(72, 700) + text_at(100, 688, "Written over the paragraph")])
+    assert doc.pages[0].refused == "text overlaps other text"
+
+
+def test_one_refused_page_refuses_the_document(tmp_path: Path) -> None:
+    doc = plan_pages(tmp_path, [para(72, 700), para(72, 200) + para(72, 640)])
+    assert [p.refused is None for p in doc.pages] == [True, False]
+    assert doc.reason == "page 2: jumps back up the page at block 1"
+    assert [p.index for p in doc.refused_pages] == [1]
+
+
+def test_lang_is_recorded(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    add_page(pdf, para(72, 700))
+    pdf.Root.Lang = pikepdf.String("en-US")
+    assert plan_saved(tmp_path, pdf).has_lang
+    other = new_pdf()
+    add_page(other, para(72, 700))
+    assert not plan_saved(tmp_path, other, "other.pdf").has_lang
+
+
+def test_the_plan_is_deterministic(tmp_path: Path) -> None:
+    content = para(40, 700) + para(330, 700) + text_at(72, 30, "Footer") + "72 600 m 300 600 l S\n"
+    pdf = new_pdf()
+    for _ in range(3):
+        add_page(pdf, content)
+    path = save(pdf, tmp_path / "doc.pdf")
+    runs: list[DocumentPlan] = []
+    for _ in range(2):
+        with pikepdf.open(path) as reopened:
+            runs.append(plan_document(reopened, Context(source=path)))
+    assert runs[0] == runs[1]

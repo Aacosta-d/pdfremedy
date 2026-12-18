@@ -92,7 +92,9 @@ def _line(r: dict[str, Any]) -> str:
     state = "ACCEPTED" if r["accepted"] else f"refused ({r['reason']})"
     parts = [f"{r['file']}: {r['pages']} p, {state}"]
     if r["refused_by_reason"]:
-        parts.append("pages refused " + ", ".join(f"{k}={v}" for k, v in r["refused_by_reason"].items()))
+        parts.append(
+            "pages refused " + ", ".join(f"{k}={v}" for k, v in r["refused_by_reason"].items())
+        )
     figs = ", ".join(f"{k}={v}" for k, v in r["figures"].items()) or "none"
     parts.append(
         f"blocks={r['blocks']} merges={r['merges']} figures[{figs}] "
@@ -110,12 +112,14 @@ def totals(results: list[dict[str, Any]]) -> list[str]:
     for r in text:
         pages.update(r["refused_by_reason"])
     out = [
-        f"files read: {len(results)}; already tagged: {sum(1 for r in results if r.get('tagged'))}; "
+        f"files read: {len(results)}; already tagged: "
+        f"{sum(1 for r in results if r.get('tagged'))}; "
         f"errors: {sum(1 for r in results if 'error' in r)}",
         f"untagged: {len(plans)}; with text: {len(text)}; without text: {len(plans) - len(text)}",
         f"ACCEPTED: {len(accepted)} of {len(text)} untagged files with text",
         f"  of them with /Lang already: {sum(1 for r in accepted if r['has_lang'])}",
-        f"  pages: {sum(r['pages'] for r in accepted)}, blocks: {sum(r['blocks'] for r in accepted)}, "
+        f"  pages: {sum(r['pages'] for r in accepted)}, "
+        f"blocks: {sum(r['blocks'] for r in accepted)}, "
         f"merges: {sum(r['merges'] for r in accepted)}, running artifacts: "
         f"{sum(r['running'] for r in accepted)}",
         "refused files by first reason:",
