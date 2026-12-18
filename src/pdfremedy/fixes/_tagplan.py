@@ -44,6 +44,7 @@ from pdfremedy.fixes._bounds import (
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
 from pdfremedy.fixes._tagplan_blocks import (
+    BLOCK_GAP,
     Block,
     LineData,
     Piece,
@@ -513,7 +514,10 @@ def _plan_page(
 def _gate(plan: PagePlan) -> None:
     """The reading-order gate, with the one exception: a one-line text in the top or bottom
     margin is ordered by its position when content order is what breaks the page."""
-    fragments = attach_fragments(plan.blocks)
+    pre = check_order(
+        [b for b in plan.blocks if not b.candidate and not b.artifact and not b.rotated]
+    )
+    fragments = attach_fragments(plan.blocks, pre.ranges if pre.reason is None else [])
     why = build_units(plan.blocks, fragments, plan.op_text, plan.solid_ops)
     if why is not None:
         plan.refused = why
@@ -531,7 +535,7 @@ def _gate(plan: PagePlan) -> None:
     ]
     ids = {id(b) for b in movable}
     rest = check_order([b for b in body if id(b) not in ids])
-    if movable and rest.reason is None:
+    if movable and rest.reason is None and rest.columns == 1 and _apart(movable, body, ids):
         for b in movable:
             b.placed = True
         plan.placed = len(movable)
@@ -541,6 +545,17 @@ def _gate(plan: PagePlan) -> None:
     inner = [b for b in body if not in_margin(b, height)]
     if len(inner) < len(body) and check_order(inner).reason is None:
         plan.refused = MARGIN_ORDER
+
+
+def _apart(movable: list[Block], body: list[Block], ids: set[int]) -> bool:
+    """Every line to be placed is a block gap away from the nearest body block."""
+    rest = [b for b in body if id(b) not in ids]
+    for b in movable:
+        for o in rest:
+            gap = max(0.0, o.bbox[1] - b.bbox[3], b.bbox[1] - o.bbox[3])
+            if gap < BLOCK_GAP * b.size:
+                return False
+    return True
 
 
 def _check_form_roles(doc: DocumentPlan) -> None:

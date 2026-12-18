@@ -50,6 +50,8 @@ class Order:
     reason: str | None = None
     columns: int = 1
     bands: list[list[Block]] = field(default_factory=lambda: [])
+    ranges: list[tuple[float, float]] = field(default_factory=lambda: [])
+    """x range of each column, merged over the bands, when the page has more than one."""
 
 
 def _overlap_problem(blocks: Sequence[Block]) -> str | None:
@@ -80,8 +82,8 @@ def _same_row(a: Block, b: Block) -> bool:
     return h > 0 and v >= ROW_OVERLAP * h
 
 
-def _band(blocks: Sequence[Block]) -> tuple[str | None, int]:
-    """Check one band of narrow blocks. Returns (reason, columns)."""
+def _band(blocks: Sequence[Block]) -> tuple[str | None, int, list[tuple[float, float]]]:
+    """Check one band of narrow blocks. Returns (reason, columns, column x ranges)."""
     cols: list[_Column] = []
     prev: Block | None = None
     for b in blocks:
@@ -101,26 +103,36 @@ def _band(blocks: Sequence[Block]) -> tuple[str | None, int]:
                 pass  # next to it, on the same row
             elif x0 >= cur.x1 + MIN_GUTTER:
                 if abs(y1 - cur.top) > COLUMN_TOP_TOL * prev.size:
-                    return f"column starts at a different height at block {b.order}", len(cols)
+                    return f"column starts at a different height at block {b.order}", len(cols), []
                 if len(cols) >= MAX_COLUMNS:
-                    return "more than three columns", len(cols)
+                    return "more than three columns", len(cols), []
                 cols.append(_Column(x0, x1, y1, 0))
             elif x0 >= cur.x1:
-                return f"columns too close together at block {b.order}", len(cols)
+                return f"columns too close together at block {b.order}", len(cols), []
             elif x0 >= prev.bbox[2]:
-                return "interleaved columns", len(cols)
+                return "interleaved columns", len(cols), []
             else:
-                return f"jumps back up the page at block {b.order}", len(cols)
+                return f"jumps back up the page at block {b.order}", len(cols), []
         cols[-1].grow(b)
         prev = b
     for left, right in itertools.pairwise(cols):
         if right.x0 < left.x1 + MIN_GUTTER:
-            return "interleaved columns", len(cols)
+            return "interleaved columns", len(cols), []
     if len(cols) > 1:
         widths = [c.x1 - c.x0 for c in cols]
         if min(widths) < COLUMN_WIDTH_RATIO * max(widths):
-            return "columns of different width", len(cols)
-    return None, len(cols)
+            return "columns of different width", len(cols), []
+    return None, len(cols), [(c.x0, c.x1) for c in cols] if len(cols) > 1 else []
+
+
+def _merge(ranges: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    out: list[tuple[float, float]] = []
+    for lo, hi in sorted(ranges):
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
 
 
 def check_order(blocks: Sequence[Block]) -> Order:
@@ -150,8 +162,9 @@ def check_order(blocks: Sequence[Block]) -> Order:
             first = min(band, key=lambda b: b.order)
             out.reason = f"jumps back up the page at block {first.order}"
             return out
-        reason, n = (None, 1) if wide else _band(band)
+        reason, n, found = (None, 1, []) if wide else _band(band)
         out.columns = max(out.columns, n)
+        out.ranges = _merge(out.ranges + found)
         if reason is not None:
             out.reason = reason
             return out

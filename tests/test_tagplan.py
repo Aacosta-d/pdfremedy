@@ -586,3 +586,32 @@ def test_too_many_figures_refuse_the_page(tmp_path: Path, monkeypatch: pytest.Mo
     )
     doc = plan_pages(tmp_path, [para(72, 700) + curves])
     assert doc.pages[0].refused == _tagplan.TOO_MANY_FIGURES
+
+
+def _line_block(order: int, bbox: tuple[float, float, float, float], text: str, op: int):  # type: ignore[no-untyped-def]
+    from pdfremedy.fixes._tagplan_blocks import Block, LineData, Piece
+
+    return Block(order, bbox, text, 10, 1, (op,), line_data=(LineData(bbox, (Piece(op, bbox),)),))
+
+
+def test_a_fragment_attaches_only_to_a_line_in_its_own_column() -> None:
+    from pdfremedy.fixes._tagplan_units import attach_fragments
+
+    left = _line_block(0, (40, 400, 280, 410), "left column line", 1)
+    right = _line_block(1, (300, 500, 540, 510), "right column line", 2)
+    frag = _line_block(2, (284, 500, 292, 510), "a.", 3)
+    frag.candidate = True
+    columns = [(40.0, 282.0), (300.0, 540.0)]
+    assert attach_fragments([left, right, frag], columns) == {}
+    assert frag.attached_to is None  # nearest column is the left one, the line is in the right
+    assert attach_fragments([left, right, frag])  # one column: the old behaviour
+    assert frag.attached_to == 1
+
+
+def test_a_margin_line_is_not_placed_on_a_page_with_two_columns(tmp_path: Path) -> None:
+    footer = text_at(40, 40, "Bottom left") + text_at(330, 40, "Bottom right")
+    content = footer + para(40, 700) + para(40, 640) + para(330, 700) + para(330, 640)
+    doc = plan_pages(tmp_path, [content])
+    page = doc.pages[0]
+    assert page.placed == 0
+    assert page.refused is not None

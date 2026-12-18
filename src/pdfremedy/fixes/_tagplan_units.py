@@ -63,8 +63,22 @@ def mark_candidates(blocks: Sequence[Block], chars: Sequence[Ch]) -> None:
         b.candidate = clear
 
 
-def _target(frag: Block, targets: Sequence[Block]) -> tuple[Block, int] | None:
-    """The block and line index the fragment sits on, the closest one sideways."""
+def _column(ranges: Sequence[tuple[float, float]], x0: float, x1: float) -> int:
+    """The column whose range is nearest to the centre of a box (0 when there is one column)."""
+    mid = (x0 + x1) / 2
+    return min(
+        range(len(ranges)),
+        key=lambda i: max(0.0, ranges[i][0] - mid, mid - ranges[i][1]),
+        default=0,
+    )
+
+
+def _target(
+    frag: Block, targets: Sequence[Block], ranges: Sequence[tuple[float, float]] = ()
+) -> tuple[Block, int] | None:
+    """The block and line index the fragment sits on, the closest one sideways. With several
+    columns, only a line in the fragment's own column."""
+    mine = _column(ranges, frag.bbox[0], frag.bbox[2]) if ranges else 0
     x0, y0, x1, y1 = frag.bbox
     height = max(y1 - y0, 1e-6)
     best: tuple[float, int, int] | None = None
@@ -73,6 +87,8 @@ def _target(frag: Block, targets: Sequence[Block]) -> tuple[Block, int] | None:
         found[b.order] = b
         for li, line in enumerate(b.line_data):
             lb = line.bbox
+            if ranges and _column(ranges, lb[0], lb[2]) != mine:
+                continue
             overlap = min(y1, lb[3]) - max(y0, lb[1])
             if overlap < ATTACH_OVERLAP * height:
                 continue
@@ -87,7 +103,9 @@ def _target(frag: Block, targets: Sequence[Block]) -> tuple[Block, int] | None:
     return found[best[1]], best[2]
 
 
-def attach_fragments(blocks: Sequence[Block]) -> dict[tuple[int, int], list[Block]]:
+def attach_fragments(
+    blocks: Sequence[Block], ranges: Sequence[tuple[float, float]] = ()
+) -> dict[tuple[int, int], list[Block]]:
     """Attach the candidates that sit on a line. Returns the fragments per (block order, line
     index); the fragments get ``attached_to``."""
     targets = [b for b in blocks if not b.candidate and not b.artifact and not b.rotated]
@@ -95,7 +113,7 @@ def attach_fragments(blocks: Sequence[Block]) -> dict[tuple[int, int], list[Bloc
     for b in blocks:
         if not b.candidate or b.artifact:
             continue
-        hit = _target(b, targets)
+        hit = _target(b, targets, ranges)
         if hit is None:
             continue
         target, li = hit
