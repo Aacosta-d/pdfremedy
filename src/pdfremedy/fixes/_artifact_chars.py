@@ -62,6 +62,8 @@ class _Recorder(PDFPageAggregator):
 
     def begin_page(self, page: Any, ctm: Any) -> None:
         super().begin_page(page, ctm)
+        # every page read counts against the document, also one that stopped at a cap
+        self.spent += len(self.centres)
         self.stack = []
         self.centres = []
         self.boxes = []
@@ -165,6 +167,8 @@ def iter_chars(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageCha
                     break
                 if pages.get(index) != page.pageid:
                     continue
+                if device.spent + len(device.centres) >= MAX_CHARS_PER_DOCUMENT:
+                    break  # the document's share is spent: the remaining pages stay unread
                 try:
                     interp.process_page(page)
                     mb = tuple(float(v) for v in page.mediabox)
@@ -176,7 +180,6 @@ def iter_chars(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageCha
                     )
                     order = [device.centres[k] for k in order_ix]
                     boxes = [device.boxes[k] for k in order_ix]
-                    device.spent += len(device.centres)
                     chars = PageChars(
                         (mb[0], mb[1], mb[2], mb[3]),
                         rotate,

@@ -178,7 +178,14 @@ class ArtifactsGraphicsPass:
         total = Counts()
         changes: list[Note] = []
         rects_no_text = rects_untagged = patterns = through_text = near = 0
+        rewritten: set[tuple[int, int]] = set()
         for p in pages:
+            og = pdf.pages[p.index].obj.objgen
+            if p.decorative and og in rewritten:
+                # the same page object listed twice: its content was already rewritten
+                skipped.append(Note("Page left alone: it repeats an earlier page.", p.index + 1))
+                continue
+            rewritten.add(og)
             if p.decorative:
                 # parsed again rather than kept from the analysis: holding every page's
                 # instructions at once takes gigabytes on a document of a few thousand pages

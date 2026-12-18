@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pikepdf
 import pytest
@@ -385,3 +386,30 @@ def test_document_budget_stops_later_pages(tmp_path: Path, monkeypatch: pytest.M
     assert [n.page for n in res.pending if "too much content" in n.message] == [2, 3]
     assert artifacts(out, 0) == 1
     assert artifacts(out, 1) == 0
+
+
+def test_character_cap_per_document_stops_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # a page cut short by the document's cap still counts, and later pages are not read
+    import pdfremedy.fixes._artifact_chars as ac
+
+    pdf = new_pdf()
+    for _ in range(3):
+        add_page(pdf, loose_run("abcdefghij", 50, 700))
+    src = save(pdf, tmp_path / "in.pdf")
+    with pikepdf.open(src) as opened:
+        ids = {i: opened.pages[i].obj.objgen[0] for i in range(3)}
+    started: list[int] = []
+    begin = ac._Recorder.begin_page  # pyright: ignore[reportPrivateUsage]
+
+    def spy(self: Any, page: Any, ctm: Any) -> None:
+        started.append(1)
+        begin(self, page, ctm)
+
+    monkeypatch.setattr(ac._Recorder, "begin_page", spy)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(ac, "MAX_CHARS_PER_DOCUMENT", 15)
+    assert [i for i, _ in ac.iter_chars(src, ids)] == [0]
+    assert len(started) == 2  # page 2 stopped at the cap; page 3 was never started
+    monkeypatch.setattr(ac, "MAX_CHARS_PER_DOCUMENT", 1000)
+    assert [i for i, _ in ac.iter_chars(src, ids)] == [0, 1, 2]
