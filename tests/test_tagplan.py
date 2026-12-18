@@ -238,7 +238,7 @@ def test_a_rule_is_decorative_and_a_drawing_is_a_figure(tmp_path: Path) -> None:
 
 def test_a_running_footer_and_page_numbers_are_artifacts(tmp_path: Path) -> None:
     pages = [
-        para(72, 700) + text_at(72, 30, "Annual Report 2024") + text_at(300, 30, str(n + 1))
+        para(72, 700) + text_at(72, 30, "Annual Report 2024") + text_at(300, 16, str(n + 1))
         for n in range(4)
     ]
     doc = plan_pages(tmp_path, pages)
@@ -555,3 +555,25 @@ def test_a_small_curve_figure_stays_a_figure(tmp_path: Path) -> None:
     doc = plan_pages(tmp_path, [para(72, 700) + curve])
     assert doc.accepted
     assert [f.kind for f in doc.pages[0].figures] == ["drawing"]
+
+
+def _footers(tmp_path: Path, notes: list[str], pages: int = 3) -> list[bool]:
+    docs = [para(72, 700) + text_at(72, 30, notes[i]) for i in range(pages)]
+    doc = plan_pages(tmp_path, docs)
+    assert doc.accepted
+    return [doc.pages[i].blocks[-1].artifact for i in range(pages)]
+
+
+def test_in_a_short_document_changing_digits_are_not_furniture(tmp_path: Path) -> None:
+    assert _footers(tmp_path, ["Total: 120", "Total: 340", "Total: 560"]) == [False] * 3
+    assert _footers(tmp_path, ["Fecha 12/03", "Fecha 13/03", "Fecha 14/03"]) == [False] * 3
+    assert _footers(tmp_path, ["Annual Report", "Annual Report", "Annual Report"]) == [True] * 3
+
+
+def test_a_number_on_a_line_with_other_text_is_not_a_page_number(tmp_path: Path) -> None:
+    pages = [
+        para(72, 700) + text_at(72, 30, "Section") + text_at(400, 30, str(n + 1)) for n in range(3)
+    ]
+    doc = plan_pages(tmp_path, pages)
+    assert doc.pages[0].blocks[-1].text == "1"
+    assert not doc.pages[0].blocks[-1].artifact

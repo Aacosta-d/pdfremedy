@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from pdfremedy.fixes._tagplan_blocks import Block
 
 MIN_PAGES = 3
+SHORT_DOCUMENT = 6  # fewer pages: text must repeat letter for letter, digits included
 MARGIN = 0.12  # of the page height: the top and bottom strips where furniture lives
 POSITION_TOL = 3.0  # points: how far a repeated block may move from page to page
 MIN_CHAIN = 3  # pages in a run of page numbers
@@ -59,6 +60,15 @@ def _mirrored(seen: set[int], n: int) -> bool:
     return len(seen) >= MIRROR_SHARE * len(range(parity, n, 2))
 
 
+def _alone(b: Block, blocks: Sequence[Block]) -> bool:
+    """No other block shares the line of ``b`` (their vertical extents overlap by half)."""
+    h = max(b.bbox[3] - b.bbox[1], 1e-6)
+    return not any(
+        o is not b and min(b.bbox[3], o.bbox[3]) - max(b.bbox[1], o.bbox[1]) > 0.5 * h
+        for o in blocks
+    )
+
+
 def mark_running(pages: Sequence[tuple[float, Sequence[Block]]]) -> int:
     """Set ``artifact`` on the furniture blocks. ``pages`` has, for each page of the document,
     its height and its blocks (none for a page that cannot be read). Returns how many blocks
@@ -71,10 +81,15 @@ def mark_running(pages: Sequence[tuple[float, Sequence[Block]]]) -> int:
             edge = _edge(b, height)
             if edge is None or len(b.text) > MAX_TEXT or not b.text.strip():
                 continue
-            groups.setdefault(_key(b.text), []).append((p, b))
             m = _NUMBER.match(_SPACES.sub(" ", b.text.strip()))
             if m:
-                numbers[p].append((int(m.group(1)), edge, b))
+                if _alone(b, blocks):
+                    numbers[p].append((int(m.group(1)), edge, b))
+                if n < SHORT_DOCUMENT:
+                    continue  # in a short document a number is furniture only as its page's
+            groups.setdefault(
+                _key(b.text) if n >= SHORT_DOCUMENT else _SPACES.sub(" ", b.text.strip()), []
+            ).append((p, b))
     need = (n + 1) // 2
     marked: set[int] = set()
     # a number in the margin that is the number of its own page, in a document of any length
@@ -103,7 +118,7 @@ def mark_running(pages: Sequence[tuple[float, Sequence[Block]]]) -> int:
         for value, edge, b in numbers[p]:
             flat.append((p, value, edge, b))
     index = {id(b): i for i, (_, _, _, b) in enumerate(flat)}
-    for i, (p, value, edge, _) in enumerate(flat if n >= MIN_PAGES else ()):
+    for i, (p, value, edge, _) in enumerate(flat if n >= SHORT_DOCUMENT else ()):
         for j in range(i + 1, len(flat)):
             q, v2, e2, b2 = flat[j]
             if q > p + 1:
@@ -112,7 +127,7 @@ def mark_running(pages: Sequence[tuple[float, Sequence[Block]]]) -> int:
                 nxt[i] = index[id(b2)]
                 break
     has_prev = set(nxt.values())
-    for start in range(len(flat) if n >= MIN_PAGES else 0):
+    for start in range(len(flat) if n >= SHORT_DOCUMENT else 0):
         if start in has_prev:
             continue
         chain = [start]
