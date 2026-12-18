@@ -80,3 +80,25 @@ Tagged documents with a `/ParentTree` only. For each link annotation:
 
 - **New structure check**: every annotation with a `/StructParent` must resolve, through the `/ParentTree`, to an element whose `/K` holds an `OBJR` for it. A higher count of broken ones after a pass is a regression, like orphan MCIDs.
 - **Manual review**: the plan asks for 20 PDFs reviewed by hand with 0 false positives. For graphics, a script draws the paths each pass marked onto the rendered page, and a person looks for any that carry meaning. The screen reader check stays with the person (D9).
+
+## Results (2026-12-18)
+
+`bench/results/2026-12-18-b31d87b-*.json`, all eight passes, 72 dpi, no `--lang` or `--title`. Compared with the six-pass run of 2026-12-16 (`bench diff`):
+
+| | Six passes | Eight passes |
+|---|---|---|
+| PDFs failing 7.1-3 after the fix | 218 | 144 |
+| 7.1-3 failed checks after the fix | 427,063 | 408,403 |
+| PDFs failing 7.18.5-1 after the fix | 38 | 26 |
+| 7.18.5-1 failed checks after the fix | 3,624 | 498 |
+| Files improved or fixed | 262 | 279 |
+| PDFs that pass every automated check | 7 | 7 |
+
+No regression of any kind (visual, text, structure including `broken_annot_refs`, qpdf, rules) and no errors. Compared with the six-pass run, no rule gained a failed check; the 10 files that show rule 5-1 after the fix are the same unmasked files described in ADR 0005. 17 files went from unchanged to improved.
+
+- **7.1-3:** `artifacts-graphics` changed 135 files. 74 PDFs no longer fail the rule. The count of failed checks falls only 4%, because the pass leaves untagged text, images and charts alone on purpose and veraPDF counts each of those too. The pass reported 76 files with paths left alone.
+- **7.18.5-1:** `link-struct` changed 14 files; 12 no longer fail the rule and 2 still have links that fail it. Of the 498 links still failing, 482 are in 16 PDFs with no structure tree, where there is nothing to attach a `Link` to. The other 16 are in 10 tagged PDFs; the pass reports 15 of them (no tagged text under the link, or text in several elements).
+- Before any fix the bench finds 38 PDFs failing 7.18.5-1, not the 22 in the survey above, because the survey looked only at tagged PDFs.
+- No new file passes every check.
+- The two slowest files, catalogs of 2,008 and 2,663 pages, took 72 and 76 minutes in the bench, within the 7,200 s limit. Most of that is the bench's own text extraction. The passes themselves took 6 and 30 minutes on them, 1 to 2 minutes more than with six passes.
+

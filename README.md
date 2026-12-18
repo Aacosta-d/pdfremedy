@@ -3,7 +3,7 @@
 A deterministic (no AI) Python tool that fixes PDF/UA-1 accessibility failures that need no
 human judgment.
 
-**Status: pre-alpha.** `check` and `fix` work, with six document-level passes. Not on PyPI yet.
+**Status: pre-alpha.** `check` and `fix` work, with eight passes. Not on PyPI yet.
 Expect rough edges and changes.
 
 ## Install
@@ -46,11 +46,14 @@ against changes), with no `--lang` or `--title` given:
 | PDFs with a wrong `CIDSet` (7.21.4.2-2) | 159 | 0 |
 | PDFs with text in an unknown language (7.2-34) | 71 | 19 |
 | PDFs that do not show their title (7.1-10) | 145 | 120 |
+| PDFs with content neither tagged nor marked as an artifact (7.1-3) | 218 | 144 |
+| PDFs with links outside a `Link` structure element (7.18.5-1) | 38 | 26 |
 | PDFs that pass every automated PDF/UA-1 check | 2 | 7 |
 
-262 of the 333 files improved. No file changed how it renders or what its text says, and no
-rule got worse. Few files pass everything because untagged decoration, fonts and alt text are
-not covered. The full data is in `bench/results/`.
+279 of the 333 files improved. No file changed how it renders or what its text says, and no
+rule or structure check got worse. Few files pass everything because untagged text and
+images, fonts and alt text are not covered. Most links still outside a `Link` element are in
+PDFs with no structure tree. The full data is in `bench/results/`.
 
 ## Usage
 
