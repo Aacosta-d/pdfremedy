@@ -295,3 +295,13 @@ def test_a_title_wrapped_over_two_blocks_is_one_heading(tmp_path: Path) -> None:
     src, out, _ = tagged(tmp_path, [page])
     assert tags(out) == ["/H1", "/P"]
     assert render(out) == render(src)
+
+
+def test_two_headings_with_different_alignment_stay_apart(tmp_path: Path) -> None:
+    page = (
+        put(250, 740, "CENTRED TITLE", 16)
+        + put(72, 712, "Left aligned heading", 16)
+        + para(72, 680, BODY)
+    )
+    _, out, _ = tagged(tmp_path, [page])
+    assert tags(out) == ["/H1", "/H1", "/P"]

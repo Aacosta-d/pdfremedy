@@ -454,6 +454,10 @@ def _joins(a: Block, b: Block, page_of: dict[int, int]) -> bool:
     sb, bb = _block_stats(b)
     if set(sa) != set(sb) or (ba == sum(sa.values())) != (bb == sum(sb.values())):
         return False
+    left = abs(a.bbox[0] - b.bbox[0]) <= LABEL_TOL
+    centre = abs((a.bbox[0] + a.bbox[2]) - (b.bbox[0] + b.bbox[2])) / 2 <= LABEL_TOL
+    if not (left or centre):
+        return False
     size = next(iter(sa))
     gap = a.bbox[1] - b.bbox[3]
     return 0 <= gap < BLOCK_GAP * 1.2 * size
