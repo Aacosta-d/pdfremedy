@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import sys
@@ -11,13 +12,14 @@ from typing import Any
 import pikepdf
 import pytest
 from builders import EN, add_page, new_pdf, paragraph, save, text_ops
-from test_cli import fake_vera, invoke
+from test_cli import fake_vera, invoke, posix_only
 
 from pdfremedy import folder, html_report, report, verapdf
 from pdfremedy.core.model import Note, PassResult
 from pdfremedy.core.pipeline import PipelineResult
 
-HOSTILE_NAME = "<script>alert(1)<!script>.pdf"  # a real name cannot hold a slash
+# a real name cannot hold a slash, and Windows also refuses < > in file names
+HOSTILE_NAME = "<script>alert(1)<!script>.pdf" if sys.platform != "win32" else "&amp;'x'.pdf"
 HOSTILE_TITLE = '"><img src=x onerror=alert(2)>'
 
 
@@ -204,7 +206,7 @@ def test_hostile_pdf_end_to_end(tmp_path: Path) -> None:
     assert res.exit_code in (0, 1)
     page = (tmp_path / "out" / "pdfremedy-report.html").read_text()
     assert "<script" not in page and "<img" not in page
-    assert "&lt;script&gt;alert(1)&lt;!script&gt;.pdf" in page
+    assert html.escape(HOSTILE_NAME, quote=True) in page
 
 
 def test_report_without_vera_says_so_and_claims_nothing() -> None:
@@ -250,6 +252,7 @@ def test_report_is_deterministic_except_the_date(tree: Path, tmp_path: Path) -> 
     assert pages[0] == pages[1]
 
 
+@posix_only
 def test_report_with_fake_vera_shows_rules_and_pass_count(
     tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -349,6 +352,7 @@ def test_an_unwritable_report_path_exits_2_without_a_traceback(
     assert "Traceback" not in res.output
 
 
+@posix_only
 def test_report_does_not_claim_a_check_when_no_file_was_checked(
     tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
