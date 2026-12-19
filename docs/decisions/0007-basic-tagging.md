@@ -117,3 +117,11 @@ Decisions made while writing and reviewing the output:
 - **Rules that grow when content is tagged.** Tagging makes veraPDF test `Figure` elements for alternative text (7.3-1, never evaluable before) and test a broken font at every use in tagged text (7.21.7-1 and 7.21.8-1, 1 to 15 checks in one file, with byte-identical glyph data). The bench counts these as unmasked, not as regressions: 7.3-1 only when 7.1-3 went from failing to passing, and the two font rules only when they already failed before. Their checks still count in the totals.
 
 Corpus result: with the `/Lang` the files have or the `lang` pass detects, 5 of the 50 untagged files with text are tagged (6 with `--lang en`). 19 files lack a language the `lang` pass is confident about, and no language is guessed. Every tagged file keeps pixel and text identity, has no orphan or dangling MCID, and its 7.1-3 failures go to 0. Known limit: on `682de3c8` the double-line page frame is still a `Figure`, read first; why its pieces miss the frame rule is not yet known.
+
+## Results of step 2 (2026-12-18, `bench/results/2026-12-18-6554444-*.json`)
+
+Full bench with the nine passes: 0 regressions of any kind, 0 errors. `tag-basic` tags 5 of the 50 untagged files with text, and `link-struct` and `artifacts-graphics` then also work on 3 of them, because they now have a tree. The bench counts as unmasked, not as regressions: 7.3-1 in 3 files (6 checks, Figures without alternative text) and 7.21.7-1 and 7.21.8-1 in one file (15 checks each, see above).
+
+Without rule 7.2-34, failed checks drop 32.5% (517,881 to 349,727); it was 31.9% after step 1. Without the five largest files, the drop is 15.6% (14.8% after step 1). PDFs that fail 7.1-3 go from 144 to 139 of 333.
+
+Most untagged files are refused, and that is by design. The largest group (14 files by first reason, 1,045 pages) already has marked content around painted content, which a new tree cannot nest with safely. The two 450-page files are among them. The target is met on the total of checks, but on per-file counts tagging moves little, and that should be said whenever the 32.5% is quoted.
