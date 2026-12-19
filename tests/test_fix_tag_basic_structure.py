@@ -351,6 +351,21 @@ def test_a_large_title_in_the_top_band_can_be_a_heading(tmp_path: Path) -> None:
     assert tags(out) == ["/H1", "/P"]
 
 
+def test_a_centred_bold_title_in_the_top_band_is_a_heading(tmp_path: Path) -> None:
+    from pdfminer.high_level import extract_pages
+    from pdfminer.layout import LTTextContainer
+
+    body = para(72, 640, BODY)
+    probe = build(tmp_path, [body])
+    boxes = [e for pg in extract_pages(str(probe)) for e in pg if isinstance(e, LTTextContainer)]
+    left, right = min(e.x0 for e in boxes), max(e.x1 for e in boxes)
+    title_width = 41.6  # "Centred" in 11 pt Helvetica-Bold
+    title = put((left + right) / 2 - title_width / 2, 750, "Centred", 11, "F2")
+    (tmp_path / "t").mkdir()
+    _, out, _ = tagged(tmp_path / "t", [title + body])
+    assert tags(out) == ["/H1", "/P"]
+
+
 def test_a_body_size_bold_line_in_a_band_is_not_a_heading(tmp_path: Path) -> None:
     page = put(72, 750, "Report", 11, "F2") + para(72, 640, BODY)
     page += put(72, 60, "Appendix", 11, "F2")

@@ -429,6 +429,24 @@ def _gap_above(p: Any, b: Block) -> float | None:
     return min(gaps) if gaps else None
 
 
+def _centred_in_column(p: Any, b: Block) -> bool:
+    """``b`` is centred in the column of body text it sits over (the x-extent of the blocks
+    outside the margin bands that overlap it sideways)."""
+    column = [
+        o
+        for o in reading_blocks(p)
+        if o is not b
+        and not o.placed
+        and not in_margin(o, p.size[1])
+        and min(b.bbox[2], o.bbox[2]) > max(b.bbox[0], o.bbox[0])
+    ]
+    if not column:
+        return False
+    left = min(o.bbox[0] for o in column)
+    right = max(o.bbox[2] for o in column)
+    return abs((b.bbox[0] + b.bbox[2]) - (left + right)) / 2 <= CENTRE_TOL
+
+
 def _clear(p: Any, b: Block, size: float, body: float) -> bool:
     """A heading candidate stands alone: no other block shares its row, and a bold line at
     body size starts its column or is centred in it, with space above."""
@@ -472,7 +490,7 @@ def find_headings(pages: list[Any]) -> int:
         size = cand[i]
         if size is None:
             continue
-        if in_margin(b, p.size[1]) and size < body * HEADING_RATIO:
+        if in_margin(b, p.size[1]) and size < body * HEADING_RATIO and not _centred_in_column(p, b):
             b.rejected = "body-size line in the top or bottom band"
             cand[i] = None
         elif not _clear(p, b, size, body):
