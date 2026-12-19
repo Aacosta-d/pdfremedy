@@ -140,3 +140,7 @@ Marked content already present in untagged files (measured on the 54): `/Span` i
 - If a page cannot be written with this structure, it is written with paragraphs only; if that fails too, the document is left alone.
 
 On the tagged files: 11631f88 gets `H1`, six `H2`, one `H3` and a numbered list; 7b963da5 three `H1` and 8 lists with 31 items; 66332bb1 and b06f9a22 one `H1` and a list each. Two real titles stay `P` because a subtitle, not body text, follows them (682de3c8, the Appendix A title in 7b963da5). That is the cautious side. Checkbox lists (☐) are not recognised and stay `P`.
+
+## Forms and links in newly tagged files (step 4, measured 2026-12-18)
+
+`link-struct` needs a `/ParentTree`, which `tag-basic` now writes, so it already puts the links of newly tagged files into the tree: in the step 2 bench it changed 14 files instead of 11. Of the 5 tagged files, only one still fails an annotation rule (7.18.5-1, one link that `link-struct` reports as pending), and none has form fields. A new pass for forms and links in tagged files has nothing to work on in this corpus, so step 4 ends here; the one link stays in the report for a person.
