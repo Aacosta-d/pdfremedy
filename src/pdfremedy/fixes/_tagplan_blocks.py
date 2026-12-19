@@ -125,6 +125,8 @@ class Block:
     """The marked-content units of the block in reading order (line, then x)."""
     original: tuple[Any, ...] | None = None
     """What the block was before it took the units of the heading after it."""
+    rejected: str = ""
+    """Why a block that looked like a heading by size or boldness was left a paragraph."""
     absorbed: bool = False
     """Its units were given to the heading block before it, which now holds both."""
     role: str = "P"

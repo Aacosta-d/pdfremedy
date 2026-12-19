@@ -70,6 +70,13 @@ def summarise(path: Path, plan: DocumentPlan) -> dict[str, Any]:
         "headings": dict(
             sorted(Counter(b.role for p in pages for b in p.blocks if b.role != "P").items())
         ),
+        "rejected": [
+            [p.index + 1, b.text[:50], b.rejected]
+            for p in pages
+            if p.refused is None
+            for b in p.blocks
+            if b.rejected and b.role == "P" and not b.absorbed
+        ],
         "lists": sum(len(p.lists) for p in pages),
         "items": sum(len(lst.items) for p in pages for lst in p.lists),
         "clamps": plan.clamps,
@@ -167,6 +174,9 @@ def main() -> int:
     ap.add_argument("target", type=Path, nargs="?", default=Path("bench/corpus/pdfs"))
     ap.add_argument("--out", type=Path, help="write the results as JSON")
     ap.add_argument("--jobs", type=int, default=1)
+    ap.add_argument(
+        "--rejected", action="store_true", help="list blocks that looked like headings but are P"
+    )
     ap.add_argument("--ids", nargs="+", default=[], help="only files whose name has one of these")
     args = ap.parse_args()
     files = (
@@ -188,6 +198,10 @@ def main() -> int:
             results.append(r)
             print(_line(r), flush=True)
     results.sort(key=lambda r: r["file"])
+    if args.rejected:
+        for r in results:
+            for page, text, why in r.get("rejected", []):
+                print(f"REJECTED {r['file']} p{page}: {text!r}: {why}")
     print()
     print("\n".join(totals(results)))
     if args.out:

@@ -345,9 +345,15 @@ def test_a_heading_followed_by_footnote_size_text_is_a_paragraph(tmp_path: Path)
     assert not any(t.startswith("/H") for t in tags(out))
 
 
-def test_text_in_the_margin_bands_is_never_a_heading(tmp_path: Path) -> None:
+def test_a_large_title_in_the_top_band_can_be_a_heading(tmp_path: Path) -> None:
     page = put(72, 750, "Report", 16) + para(72, 640, BODY)
-    page += put(72, 60, "Appendix", 16) + put(72, 40, BODY[0])
+    _, out, _ = tagged(tmp_path, [page])
+    assert tags(out) == ["/H1", "/P"]
+
+
+def test_a_body_size_bold_line_in_a_band_is_not_a_heading(tmp_path: Path) -> None:
+    page = put(72, 750, "Report", 11, "F2") + para(72, 640, BODY)
+    page += put(72, 60, "Appendix", 11, "F2")
     _, out, _ = tagged(tmp_path, [page])
     assert not any(t.startswith("/H") for t in tags(out))
 

@@ -394,19 +394,24 @@ def body_size(blocks: list[Block]) -> tuple[float, bool] | None:
 
 
 def heading_size(b: Block, body: float, body_bold: bool) -> float | None:
-    """The size class of ``b`` if it looks like a heading before looking at what follows it."""
-    if b.parts or b.lines > MAX_HEADING_LINES or len(b.text) > MAX_HEADING_CHARS:
-        return None
-    text = b.text.strip()
-    if not text or text.endswith(SENTENCE_END):
-        return None
+    """The size class of ``b`` if it looks like a heading before looking at what follows it.
+    A block that is large or bold enough but fails another test gets ``rejected`` set."""
     sizes, bold = _block_stats(b)
     if len(sizes) != 1:
         return None
     (size,) = sizes
-    if size >= body * HEADING_RATIO:
-        return size
-    if size == body and not body_bold and bold == sum(sizes.values()):
+    if size < body * HEADING_RATIO and not (
+        size == body and not body_bold and bold == sum(sizes.values())
+    ):
+        return None
+    text = b.text.strip()
+    if b.parts:
+        b.rejected = "holds list items"
+    elif b.lines > MAX_HEADING_LINES or len(b.text) > MAX_HEADING_CHARS:
+        b.rejected = "too long"
+    elif not text or text.endswith(SENTENCE_END):
+        b.rejected = "ends like a sentence"
+    else:
         return size
     return None
 
@@ -431,6 +436,7 @@ def _clear(p: Any, b: Block, size: float, body: float) -> bool:
     others = [o for o in reading_blocks(p) if o is not b]
     for o in others:
         if min(b.bbox[3], o.bbox[3]) - max(b.bbox[1], o.bbox[1]) > ROW_OVERLAP * height:
+            b.rejected = "shares its row with another block"
             return False
     if size >= body * HEADING_RATIO:
         return True
@@ -440,9 +446,13 @@ def _clear(p: Any, b: Block, size: float, body: float) -> bool:
     at_left = abs(b.bbox[0] - left) <= LABEL_TOL
     centred = abs((b.bbox[0] + b.bbox[2]) - (left + right)) / 2 <= CENTRE_TOL
     if not (at_left or centred):
+        b.rejected = "bold line not at its column's edge or centre"
         return False
     gap = _gap_above(p, b)
-    return gap is None or gap >= BOLD_SPACE * body
+    if gap is not None and gap < BOLD_SPACE * body:
+        b.rejected = "bold line without space above"
+        return False
+    return True
 
 
 def find_headings(pages: list[Any]) -> int:
@@ -450,21 +460,22 @@ def find_headings(pages: list[Any]) -> int:
     lowered to avoid a skipped one. Text in the top and bottom margins is never a heading and
     does not count towards the body size."""
     entries = [
-        (p, b)
-        for p in pages
-        if p.refused is None
-        for b in reading_blocks(p)
-        if not b.placed and not in_margin(b, p.size[1])
+        (p, b) for p in pages if p.refused is None for b in reading_blocks(p) if not b.placed
     ]
     order = [b for _, b in entries]
-    got = body_size(order)
+    got = body_size([b for p, b in entries if not in_margin(b, p.size[1])])
     if got is None:
         return 0
     body, body_bold = got
     cand = [heading_size(b, body, body_bold) for b in order]
     for i, (p, b) in enumerate(entries):
         size = cand[i]
-        if size is not None and not _clear(p, b, size, body):
+        if size is None:
+            continue
+        if in_margin(b, p.size[1]) and size < body * HEADING_RATIO:
+            b.rejected = "body-size line in the top or bottom band"
+            cand[i] = None
+        elif not _clear(p, b, size, body):
             cand[i] = None
     found: list[tuple[int, float]] = []
     for i, size in enumerate(cand):
@@ -474,9 +485,16 @@ def find_headings(pages: list[Any]) -> int:
         while j < len(order) and cand[j] is not None and j - i <= MAX_CHAIN:
             j += 1
         if j >= len(order) or cand[j] is not None:
+            order[i].rejected = (
+                "nothing after it" if j >= len(order) else "followed by more heading-like blocks"
+            )
             continue
         nxt = _block_stats(order[j])[0]
-        if not nxt or max(nxt) > size or not any(abs(s - body) <= BODY_TOL for s in nxt):
+        if not nxt or max(nxt) > size:
+            order[i].rejected = "the next block is larger"
+            continue
+        if not any(abs(s - body) <= BODY_TOL for s in nxt):
+            order[i].rejected = "the next block is not at body size"
             continue
         found.append((i, size))
     classes = sorted({s for _, s in found}, reverse=True)[:MAX_HEADING_LEVELS]
@@ -485,6 +503,7 @@ def find_headings(pages: list[Any]) -> int:
     prev = 0
     for i, size in found:
         if size not in level_of:
+            order[i].rejected = "its size is beyond the three heading levels"
             continue
         level = min(level_of[size], prev + 1)
         clamps += level < level_of[size]
