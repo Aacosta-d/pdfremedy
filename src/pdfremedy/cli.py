@@ -10,7 +10,10 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import os
+import stat
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import NoReturn
@@ -326,9 +329,32 @@ def fix(
     raise typer.Exit(EXIT_REMAINS if _remains(result, v) else EXIT_OK)
 
 
+def _unsafe_destination(out_dir: Path, dst: Path) -> str | None:
+    """Why ``dst`` must not be written, or None. It has to stay inside ``out_dir`` and no
+    folder between the two may be a symbolic link."""
+    root = out_dir.resolve()
+    try:
+        parent = dst.parent.resolve()
+    except (OSError, RuntimeError):
+        return "its folder cannot be resolved"
+    if parent != root and not parent.is_relative_to(root):
+        return "it would be written outside the output folder"
+    try:
+        rel_parent = dst.parent.relative_to(out_dir)
+    except ValueError:
+        return "it would be written outside the output folder"
+    here = out_dir
+    for part in rel_parent.parts:
+        here = here / part
+        if here.is_symlink():
+            return f"{here.name} in the output folder is a symbolic link"
+    return None
+
+
 def _fix_one(
     src: Path,
     dst: Path,
+    out_dir: Path,
     rel: str,
     passes: list[Pass],
     options: Options,
@@ -336,15 +362,45 @@ def _fix_one(
     verify: bool,
 ) -> folder.FileOutcome:
     """Fix one file of a folder. An error is recorded, not raised."""
+    why = _unsafe_destination(out_dir, dst)
+    if why is not None:
+        return folder.FileOutcome(rel, EXIT_ERROR, error=f"not written, {why}.")
+    made: list[Path] = []
     try:
+        missing = dst.parent
+        while not missing.exists() and missing != out_dir:
+            made.append(missing)
+            missing = missing.parent
         dst.parent.mkdir(parents=True, exist_ok=True)
         result = run_pipeline(passes, src, dst, options=options, limits=limits)
     except Exception as e:
+        for d in made:  # deepest first; leave no empty folders behind
+            with contextlib.suppress(OSError):
+                d.rmdir()
         message, code = _classify(e, Path(rel))
         return folder.FileOutcome(rel, code, error=message)
     v = _verify(src, dst, result.changed) if verify else report.Verification(False)
     code = EXIT_REMAINS if _remains(result, v) else EXIT_OK
     return folder.FileOutcome(rel, code, result, v)
+
+
+def _write_report(page: Path, text: str) -> None:
+    """Write the report to a temp file next to ``page`` and move it into place, so a symbolic
+    link at ``page`` is replaced, not followed."""
+    fd, name = tempfile.mkstemp(dir=page.parent, prefix=".pdfremedy-", suffix=".tmp")
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        if os.name == "posix":
+            umask = os.umask(0)
+            os.umask(umask)
+            tmp.chmod(stat.S_IMODE(0o666 & ~umask))
+        tmp.replace(page)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
 
 
 def _check_folders(src: Path, output: Path | None) -> Path:
@@ -390,15 +446,23 @@ def _fix_folder(
         )
     if any((out_dir / n).is_dir() for n in taken):
         _fail("an output path is a folder where a PDF should go.")
-    default_report = out_dir / "pdfremedy-report.html"
-    page = report_path or default_report
+    page = report_path or out_dir / "pdfremedy-report.html"
     if page.is_dir():
         _fail(f"{page} is a folder.")
-    if report_path is not None:
-        if not page.parent.is_dir():
-            _fail(f"the folder {page.parent} does not exist.")
-        if page.exists() and not force:
-            _fail(f"{page} exists. Use --force to overwrite it.")
+    if not page.parent.is_dir() and report_path is not None:
+        _fail(f"the folder {page.parent} does not exist.")
+    if page.exists() and not force:
+        _fail(f"{page} exists. Use --force to overwrite it.")
+    page_r = page.resolve()
+    if page_r.is_relative_to(src.resolve()):
+        _fail("the report cannot be written inside the input folder.")
+    planned = {(src / n).resolve() for n in names} | {(out_dir / n).resolve() for n in names}
+    if page_r in planned:
+        _fail(f"{page} is one of the PDF files; choose another report path.")
+    if report_path is None:
+        why = _unsafe_destination(out_dir, page)
+        if why is not None:
+            _fail(f"cannot write the report, {why}.")
     if skipped:
         typer.echo(f"pdfremedy: skipped {skipped} symbolic link(s).", err=True)
 
@@ -406,7 +470,9 @@ def _fix_folder(
     options = Options(lang=lang)
     outcomes: list[folder.FileOutcome] = []
     for i, name in enumerate(names, 1):
-        o = _fix_one(src / name, out_dir / name, name, passes, options, limits, not no_verify)
+        o = _fix_one(
+            src / name, out_dir / name, out_dir, name, passes, options, limits, not no_verify
+        )
         outcomes.append(o)
         status = html_report.status_of(o).label
         why = f": {report.clean(o.error, 200)}" if o.error else ""
@@ -415,11 +481,17 @@ def _fix_folder(
     mode: html_report.VeraMode = "off" if no_verify else "missing"
     version = None
     if not no_verify:
-        version = next((o.verification.version for o in outcomes if o.verification.available), None)
-        if any(o.verification.available for o in outcomes) or verapdf.find() is not None:
+        checked = [o for o in outcomes if o.verification.after is not None]
+        version = next((o.verification.version for o in checked), None)
+        if checked:
             mode = "ran"
+        elif verapdf.find() is not None:
+            mode = "none"
     info = html_report.RunInfo(str(src), str(out_dir), mode, version, datetime.now())
-    page.write_text(html_report.render(outcomes, info), encoding="utf-8")
+    try:
+        _write_report(page, html_report.render(outcomes, info))
+    except OSError as e:
+        _fail(f"cannot write the report {page}: {e.strerror or e}.")
     code = max(o.exit_code for o in outcomes)
     if json_out:
         files = []

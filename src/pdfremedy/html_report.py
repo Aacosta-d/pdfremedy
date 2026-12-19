@@ -17,7 +17,7 @@ from pdfremedy import __version__, report
 from pdfremedy.core.model import Note, PassResult
 from pdfremedy.folder import FileOutcome
 
-VeraMode = Literal["ran", "off", "missing"]
+VeraMode = Literal["ran", "off", "missing", "none"]
 
 SHOWN_GROUPS = 8  # distinct notes per pass and file; the JSON output has all of them
 SHOWN_PAGES = 12
@@ -63,7 +63,7 @@ class Status:
     label: str
 
 
-PASSES = Status("passes", "Passes the PDF/UA-1 check")
+PASSES = Status("passes", "Passes the automatic PDF/UA-1 check (veraPDF)")
 IMPROVED_PERSON = Status("improved", "Improved, still needs a person")
 IMPROVED_UNCHECKED = Status("improved", "Improved, not checked by veraPDF")
 UNCHANGED_PERSON = Status("unchanged", "Not changed, still needs a person")
@@ -212,6 +212,10 @@ def _vera_sentence(info: RunInfo) -> str:
             "veraPDF checks were turned off (--no-verify). This report does not say "
             "whether any file passes."
         )
+    if info.vera == "none":
+        return (
+            "veraPDF could not check any file, so this report does not say whether any file passes."
+        )
     return (
         "veraPDF was not found on this computer. This report does not say whether any "
         "file passes. Install veraPDF to get that check."
@@ -227,9 +231,9 @@ def render(outcomes: Sequence[FileOutcome], info: RunInfo) -> str:
     failed = sum(s is FAILED for s in statuses)
     rows = [("Files processed", str(n))]
     if info.vera == "ran":
-        rows.append(("Pass the PDF/UA-1 check (veraPDF)", str(passes)))
+        rows.append(("Pass the automatic PDF/UA-1 check (veraPDF)", str(passes)))
     else:
-        rows.append(("Pass the PDF/UA-1 check (veraPDF)", "Not checked"))
+        rows.append(("Pass the automatic PDF/UA-1 check (veraPDF)", "Not checked"))
     rows += [
         ("Improved by pdfremedy", str(improved)),
         ("Still need a person", str(person)),

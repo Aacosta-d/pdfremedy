@@ -211,9 +211,12 @@ def test_report_without_vera_says_so_and_claims_nothing() -> None:
     o = outcome("a.pdf", {"lang": PassResult(changes=(Note("Set language", None),))})
     page = html_report.render([o], info("missing"))
     assert "veraPDF was not found" in page and "Not checked" in page
-    assert "Passes the PDF/UA-1 check" not in page.split("<h2>Files")[1]
+    assert "Passes the automatic PDF/UA-1 check (veraPDF)" not in page.split("<h2>Files")[1]
     off = html_report.render([o], info("off"))
-    assert "turned off" in off and "Passes the PDF/UA-1 check" not in off.split("<h2>Files")[1]
+    assert (
+        "turned off" in off
+        and "Passes the automatic PDF/UA-1 check (veraPDF)" not in off.split("<h2>Files")[1]
+    )
     assert "accessible" not in page.lower().replace("accessibility", "")
 
 
@@ -265,3 +268,95 @@ def test_no_scripts_or_external_resources_in_a_real_report(tree: Path, tmp_path:
     page = (out / "pdfremedy-report.html").read_text().lower()
     for bad in ("<script", "<link", "<img", "@import", "url(", "http"):
         assert bad not in page
+
+
+# --- paths the run must never write to -----------------------------------------------------
+
+
+def test_report_cannot_replace_an_input_pdf(tree: Path, tmp_path: Path) -> None:
+    before = (tree / "a.PDF").read_bytes()
+    out = tmp_path / "out"
+    res = invoke("fix", tree, "-o", out, "--report", tree / "a.PDF", "--force")
+    assert res.exit_code == 2
+    assert (tree / "a.PDF").read_bytes() == before and not out.exists()
+
+
+def test_report_cannot_be_inside_the_input_folder(tree: Path, tmp_path: Path) -> None:
+    res = invoke("fix", tree, "-o", tmp_path / "out", "--report", tree / "r.html")
+    assert res.exit_code == 2 and not (tree / "r.html").exists()
+
+
+def test_report_cannot_replace_a_planned_output(tree: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    res = invoke("fix", tree, "-o", out, "--report", out / "b.pdf")
+    assert res.exit_code == 2 and not out.exists()
+
+
+def test_default_report_needs_force(tree: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "pdfremedy-report.html").write_text("old")
+    res = invoke("fix", tree, "-o", out)
+    assert res.exit_code == 2 and "--force" in res.stderr
+    assert (out / "pdfremedy-report.html").read_text() == "old"
+    assert not (out / "b.pdf").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks")
+def test_a_symlinked_subfolder_is_never_written_through(tree: Path, tmp_path: Path) -> None:
+    out, elsewhere = tmp_path / "out", tmp_path / "elsewhere"
+    out.mkdir()
+    elsewhere.mkdir()
+    (out / "sub").symlink_to(elsewhere, target_is_directory=True)
+    res = invoke("fix", tree, "-o", out, "--recursive", "--json")
+    data = json.loads(res.stdout)
+    by = {f["relative"]: f for f in data["files"]}
+    assert by["sub/c.pdf"]["error"].startswith("not written")
+    assert list(elsewhere.iterdir()) == []
+    assert (out / "b.pdf").exists() and res.exit_code == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks")
+def test_a_symlink_at_the_report_path_is_replaced_not_followed(tree: Path, tmp_path: Path) -> None:
+    out, target = tmp_path / "out", tmp_path / "target.txt"
+    out.mkdir()
+    target.write_text("keep")
+    (out / "pdfremedy-report.html").symlink_to(target)
+    res = invoke("fix", tree, "-o", out, "--force")
+    assert res.exit_code in (0, 1)
+    assert target.read_text() == "keep"
+    assert not (out / "pdfremedy-report.html").is_symlink()
+
+
+def test_no_empty_folder_is_left_for_a_failed_file(tree: Path, tmp_path: Path) -> None:
+    (tree / "sub" / "c.pdf").write_bytes(b"garbage")
+    out = tmp_path / "out"
+    res = invoke("fix", tree, "-o", out, "--recursive")
+    assert res.exit_code == 2 and not (out / "sub").exists()
+
+
+def test_an_unwritable_report_path_exits_2_without_a_traceback(
+    tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pdfremedy.cli as cli
+
+    def boom(page: Path, text: str) -> None:
+        raise PermissionError(13, "Permission denied", str(page))
+
+    monkeypatch.setattr(cli, "_write_report", boom)
+    res = invoke("fix", tree, "-o", tmp_path / "out")
+    assert res.exit_code == 2 and "cannot write the report" in res.stderr
+    assert "Traceback" not in res.output
+
+
+def test_report_does_not_claim_a_check_when_no_file_was_checked(
+    tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe = tmp_path / "verapdf"
+    exe.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo v; exit 0; fi\nexit 3\n')
+    exe.chmod(0o755)
+    monkeypatch.setenv(verapdf.ENV_VAR, str(exe))
+    out = tmp_path / "out"
+    invoke("fix", tree, "-o", out)
+    page = (out / "pdfremedy-report.html").read_text()
+    assert "checked with veraPDF" not in page and "could not check any file" in page
