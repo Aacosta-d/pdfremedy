@@ -38,9 +38,9 @@ def test_7_1_3_stops_failing(tmp_path: Path) -> None:
 def test_headings_and_a_list_pass_7_4_2_1_and_7_1_3(tmp_path: Path) -> None:
     from test_fix_tag_basic_structure import BODY, BULLET, para, put
 
-    page = put(72, 740, "Annual report", 16) + para(72, 710, BODY)
-    page += put(72, 640, "Background", 13) + para(72, 610, BODY)
-    y = 540.0
+    page = put(72, 670, "Annual report", 16) + para(72, 640, BODY)
+    page += put(72, 560, "Background", 13) + para(72, 530, BODY)
+    y = 440.0
     for text in ("one", "two", "three"):
         page += put(72, y, BULLET) + put(90, y, f"Item {text}")
         y -= 14

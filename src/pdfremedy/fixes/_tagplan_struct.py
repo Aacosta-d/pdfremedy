@@ -34,6 +34,7 @@ from pdfremedy.fixes._tagplan_blocks import (
     Piece,
     Unit,
 )
+from pdfremedy.fixes._tagplan_running import MARGIN, in_margin
 from pdfremedy.fixes._tagplan_units import make_unit
 
 HEADING_RATIO = 1.15  # of the body size: a block this much larger can be a heading
@@ -42,6 +43,13 @@ MAX_HEADING_CHARS = 120
 MAX_HEADING_LEVELS = 3
 MAX_CHAIN = 3  # heading-like blocks in a row that may be followed by one body block
 SENTENCE_END = (".", ":", ";", ",")
+LINE_HEIGHT = 1.2  # of the font size: the usual distance between baselines
+MIN_WEAK_ITEMS = 3  # items a list marked only with "-" or "*" needs
+WEAK_BULLETS = (("bullet", "-"), ("bullet", "*"))
+ROW_OVERLAP = 0.25  # of a heading's height: another block this far into its row shares the row
+CENTRE_TOL = 4.0  # points: how far from the middle of its column a centred heading may be
+BOLD_SPACE = 0.5  # of the body size: the space a bold heading needs above it
+BODY_TOL = 0.5  # points: a size this close to the body size is body text
 LABEL_TOL = 2.0  # points: how far the left edges of labels may differ
 LABEL_GAP = 0.15  # of the font size: the room a label needs before its text
 BULLETS = frozenset(  # bullets, dashes, check marks, arrows, and the Symbol and Wingdings bullets
@@ -129,6 +137,8 @@ class _Rec:
     pieces: list[Piece]
     x0: float
     label: _Label | None
+    low: bool = False
+    """The line sits in the bottom margin band of the page."""
 
 
 def _pieces_by_line(b: Block) -> dict[int, list[Piece]]:
@@ -152,14 +162,15 @@ def _label_of(b: Block, pieces: list[Piece]) -> _Label | None:
     return None
 
 
-def _records(blocks: list[Block]) -> list[_Rec]:
+def _records(blocks: list[Block], height: float) -> list[_Rec]:
     recs: list[_Rec] = []
     for b in blocks:
         by_line = _pieces_by_line(b)
         for li, line in enumerate(b.line_data):
             pieces = by_line.get(li, [])
             label = _label_of(b, pieces) if pieces else None
-            recs.append(_Rec(b, li, pieces, line.bbox[0], label))
+            low = (line.bbox[1] + line.bbox[3]) / 2 <= height * MARGIN
+            recs.append(_Rec(b, li, pieces, line.bbox[0], label, low))
     return recs
 
 
@@ -175,6 +186,12 @@ def _advance(states: list[Cand] | None, cands: list[Cand]) -> tuple[list[Cand] |
         return same, "ok"
     kept = [c for c in same if any(c[0] == s[0] and c[1] == (s[1] or 0) + 1 for s in states)]
     return (kept, "ok") if kept else (None, "bad")
+
+
+def _block_gap(a: _Rec, b: _Rec) -> bool:
+    """The line ``b`` is set apart from the line ``a`` above it by a gap that starts a block."""
+    step = a.block.line_data[a.li].bbox[3] - b.block.line_data[b.li].bbox[3]
+    return step >= BLOCK_GAP * LINE_HEIGHT * a.block.size
 
 
 def _threshold(lab: _Label) -> float:
@@ -211,10 +228,18 @@ def _runs(recs: list[_Rec]) -> list[list[list[_Rec]]]:
                 break
             k = j + 1
             limit = _threshold(lab)
-            while k < n and recs[k].block is recs[j].block and recs[k].x0 >= limit:
+            while (
+                k < n
+                and recs[k].block is recs[j].block
+                and recs[k].x0 >= limit
+                and not _block_gap(recs[k - 1], recs[k])
+            ):
                 k += 1
             run.append(recs[j:k])
             j = k
+        weak = first.cands[0][0] in WEAK_BULLETS
+        if weak and (len(run) < MIN_WEAK_ITEMS or any(r.low for item in run for r in item)):
+            bad = True
         if len(run) >= 2 and not bad:
             runs.append(run)
         i = max(j, i + 1)
@@ -274,7 +299,7 @@ def find_lists(plan: Any) -> int:
     break the units."""
     blocks = reading_blocks(plan)
     plan.lists = []
-    runs = [r for r in _runs(_records(blocks)) if _feasible(r)]
+    runs = [r for r in _runs(_records(blocks, plan.size[1])) if _feasible(r)]
     if not runs:
         return 0
     lists = [ListPlan() for _ in runs]
@@ -386,15 +411,61 @@ def heading_size(b: Block, body: float, body_bold: bool) -> float | None:
     return None
 
 
+def _gap_above(p: Any, b: Block) -> float | None:
+    """The space between ``b`` and the block right above it that overlaps it sideways, or None
+    when nothing is above it on the page."""
+    gaps = [
+        o.bbox[1] - b.bbox[3]
+        for o in reading_blocks(p)
+        if o is not b
+        and o.bbox[1] >= b.bbox[3] - 1
+        and min(o.bbox[2], b.bbox[2]) > max(o.bbox[0], b.bbox[0])
+    ]
+    return min(gaps) if gaps else None
+
+
+def _clear(p: Any, b: Block, size: float, body: float) -> bool:
+    """A heading candidate stands alone: no other block shares its row, and a bold line at
+    body size starts its column or is centred in it, with space above."""
+    height = max(b.bbox[3] - b.bbox[1], 1e-6)
+    others = [o for o in reading_blocks(p) if o is not b]
+    for o in others:
+        if min(b.bbox[3], o.bbox[3]) - max(b.bbox[1], o.bbox[1]) > ROW_OVERLAP * height:
+            return False
+    if size >= body * HEADING_RATIO:
+        return True
+    column = [o for o in others if min(b.bbox[2], o.bbox[2]) > max(b.bbox[0], o.bbox[0])]
+    left = min([b.bbox[0], *(o.bbox[0] for o in column)])
+    right = max([b.bbox[2], *(o.bbox[2] for o in column)])
+    at_left = abs(b.bbox[0] - left) <= LABEL_TOL
+    centred = abs((b.bbox[0] + b.bbox[2]) - (left + right)) / 2 <= CENTRE_TOL
+    if not (at_left or centred):
+        return False
+    gap = _gap_above(p, b)
+    return gap is None or gap >= BOLD_SPACE * body
+
+
 def find_headings(pages: list[Any]) -> int:
     """Set the ``role`` of the heading blocks of the document. Returns how many levels were
-    lowered to avoid a skipped one."""
-    order: list[Block] = [b for p in pages if p.refused is None for b in reading_blocks(p)]
+    lowered to avoid a skipped one. Text in the top and bottom margins is never a heading and
+    does not count towards the body size."""
+    entries = [
+        (p, b)
+        for p in pages
+        if p.refused is None
+        for b in reading_blocks(p)
+        if not b.placed and not in_margin(b, p.size[1])
+    ]
+    order = [b for _, b in entries]
     got = body_size(order)
     if got is None:
         return 0
     body, body_bold = got
     cand = [heading_size(b, body, body_bold) for b in order]
+    for i, (p, b) in enumerate(entries):
+        size = cand[i]
+        if size is not None and not _clear(p, b, size, body):
+            cand[i] = None
     found: list[tuple[int, float]] = []
     for i, size in enumerate(cand):
         if size is None:
@@ -405,7 +476,7 @@ def find_headings(pages: list[Any]) -> int:
         if j >= len(order) or cand[j] is not None:
             continue
         nxt = _block_stats(order[j])[0]
-        if nxt and max(nxt) > size:
+        if not nxt or max(nxt) > size or not any(abs(s - body) <= BODY_TOL for s in nxt):
             continue
         found.append((i, size))
     classes = sorted({s for _, s in found}, reverse=True)[:MAX_HEADING_LEVELS]
@@ -423,19 +494,40 @@ def find_headings(pages: list[Any]) -> int:
     return clamps
 
 
+def plain(plan: Any) -> None:
+    """Take every heading and list off the page: paragraphs only."""
+    for b in plan.blocks:
+        b.role = "P"
+        b.parts = ()
+        b.absorbed = False
+        if b.original is not None:
+            b.units, b.lines, b.text, b.bbox, b.ops = b.original
+            b.original = None
+    plan.lists = []
+
+
 def _merge_headings(pages: list[Any], order: list[Block]) -> None:
     """Consecutive heading blocks of one page with the same role, size and boldness, close
-    together, become one heading: the first block holds the units of both."""
+    together and aligned, become one heading: the first block holds the units of both. A
+    merged heading still has to be a short heading, so nothing is merged past the limits."""
     page_of = {id(b): n for n, p in enumerate(pages) if p.refused is None for b in p.blocks}
     last: Block | None = None
     for b in order:
         if b.role == "P" or b.parts:
             last = None
             continue
-        if last is not None and _joins(last, b, page_of):
+        if (
+            last is not None
+            and _joins(last, b, page_of)
+            and last.lines + b.lines <= MAX_HEADING_LINES
+            and len(f"{last.text} {b.text}") <= MAX_HEADING_CHARS
+        ):
+            if last.original is None:
+                last.original = (last.units, last.lines, last.text, last.bbox, last.ops)
             last.units += b.units
             last.lines += b.lines
             last.text = f"{last.text} {b.text}"
+            last.ops = tuple(sorted(set(last.ops) | set(b.ops)))
             last.bbox = (
                 min(last.bbox[0], b.bbox[0]),
                 min(last.bbox[1], b.bbox[1]),

@@ -19,6 +19,7 @@ from pikepdf import Array, Dictionary, Name
 from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes import _tagwrite as tw
 from pdfremedy.fixes._tagplan import DocumentPlan, PagePlan, plan_document
+from pdfremedy.fixes._tagplan_struct import plain
 from pdfremedy.fixes._util import get, is_dict, struct_root
 from pdfremedy.fixes.lang import existing_lang
 
@@ -48,11 +49,9 @@ def _stage(pdf: pikepdf.Pdf, plan: PagePlan) -> _Staged | str:
     if len(instructions) != plan.op_count:
         return "the page content changed since it was planned"
     got = tw.sequences(plan, instructions)
-    if isinstance(got, str) and plan.lists:
-        # the cut of a list may not nest with q/Q on this page: try again with paragraphs
-        for b in plan.blocks:
-            b.parts = ()
-        plan.lists = []
+    if isinstance(got, str):
+        # a list or a joined heading may not nest with q/Q on this page: paragraphs only
+        plain(plan)
         got = tw.sequences(plan, instructions)
     if isinstance(got, str):
         return got
@@ -161,13 +160,19 @@ def _refused(plan: DocumentPlan) -> PassResult:
     return _pending(Note(summary), *notes)
 
 
-def _node(pdf: pikepdf.Pdf, el: tw.Element, parent: Any, page: Any, by_mcid: dict[int, Any]) -> Any:
-    """The structure element for ``el`` and, below it, its kids."""
+def _node(
+    pdf: pikepdf.Pdf, el: tw.Element, parent: Any, page: Any, by_mcid: dict[int, Any]
+) -> Any | None:
+    """The structure element for ``el`` and, below it, its kids; None for one that holds
+    nothing."""
+    if not el.kids and not el.mcids:
+        return None
     node = pdf.make_indirect(
         Dictionary(Type=Name.StructElem, S=Name("/" + el.tag), P=parent, Pg=page.obj)
     )
     if el.kids:
-        node.K = Array([_node(pdf, k, node, page, by_mcid) for k in el.kids])
+        made = [_node(pdf, k, node, page, by_mcid) for k in el.kids]
+        node.K = Array([m for m in made if m is not None])
     else:
         node.K = el.mcids[0] if len(el.mcids) == 1 else Array(el.mcids)
         for m in el.mcids:
@@ -190,7 +195,9 @@ def _commit(pdf: pikepdf.Pdf, staged: list[_Staged], clamps: int = 0) -> PassRes
         stream["/Filter"] = Name.FlateDecode
         by_mcid: dict[int, Any] = {}
         for el in got.elements:
-            kids.append(_node(pdf, el, doc, page, by_mcid))
+            made = _node(pdf, el, doc, page, by_mcid)
+            if made is not None:
+                kids.append(made)
         assign.append((page.obj, stream, key if by_mcid else None))
         if by_mcid:
             nums += [key, Array([by_mcid[m] for m in sorted(by_mcid)])]

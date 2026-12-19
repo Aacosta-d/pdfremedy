@@ -16,6 +16,7 @@ import itertools
 import statistics
 from collections import Counter
 from dataclasses import dataclass, field
+from typing import Any
 
 from pdfremedy.fixes._linktext import Rect
 from pdfremedy.fixes._tagplan_read import Ch
@@ -27,6 +28,7 @@ SIZE_CHANGE = 0.15  # relative: a bigger change of font size starts a new block
 MIN_STEP = 0.3  # of the font size: a smaller step down is the same row, not the next line
 MAX_STEP = 3.0  # of the font size: the line spacing measured on the page stays under this
 MAX_BLOCKS_PER_PAGE = 5_000
+BOLD_GAP = 1.3  # of the line spacing: the space above a bold line that starts a block
 
 
 def size_class(size: float) -> float:
@@ -121,6 +123,8 @@ class Block:
     """A single rotated line in a side margin, placed at the end of the page's order."""
     units: tuple[Unit, ...] = ()
     """The marked-content units of the block in reading order (line, then x)."""
+    original: tuple[Any, ...] | None = None
+    """What the block was before it took the units of the heading after it."""
     absorbed: bool = False
     """Its units were given to the heading block before it, which now holds both."""
     role: str = "P"
@@ -288,6 +292,17 @@ def _spacing(lines: list[_Line]) -> float:
     return statistics.median(steps) if steps else 1.2 * body
 
 
+def _bold_edge(block: list[_Line], ln: _Line, step: float, spacing: float) -> bool:
+    """A change between bold and regular lines that starts a new block: a bold line with extra
+    space above it, or regular text after a block that is bold from its first line. A whole
+    bold line inside a paragraph with normal spacing does not split it."""
+    if ln.bold == block[-1].bold:
+        return False
+    if ln.bold:
+        return step >= BOLD_GAP * spacing
+    return all(b.bold for b in block)
+
+
 def _joins(block: list[_Line], ln: _Line, spacing: float) -> bool:
     prev = block[-1]
     step = prev.base - ln.base
@@ -298,7 +313,7 @@ def _joins(block: list[_Line], ln: _Line, spacing: float) -> bool:
         step > MIN_STEP * size
         and step <= BLOCK_GAP * spacing
         and abs(ln.size - prev.size) <= SIZE_CHANGE * max(ln.size, prev.size)
-        and ln.bold == prev.bold
+        and not _bold_edge(block, ln, step, spacing)
         and ln.x0 <= bx1
         and ln.x1 >= bx0
     )

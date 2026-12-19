@@ -75,10 +75,10 @@ def tags(path: Path) -> list[str]:
 
 def test_sizes_give_the_levels(tmp_path: Path) -> None:
     page = (
-        put(72, 740, "Annual report", 16)
-        + para(72, 700, BODY)
-        + put(72, 640, "Background", 13)
-        + para(72, 610, BODY)
+        put(72, 670, "Annual report", 16)
+        + para(72, 640, BODY)
+        + put(72, 560, "Background", 13)
+        + para(72, 530, BODY)
     )
     src, out, _ = tagged(tmp_path, [page])
     assert tags(out) == ["/H1", "/P", "/H2", "/P"]
@@ -90,45 +90,45 @@ def test_sizes_give_the_levels(tmp_path: Path) -> None:
 
 def test_a_bold_line_at_body_size_is_the_lowest_level(tmp_path: Path) -> None:
     page = (
-        put(72, 740, "Annual report", 16)
-        + para(72, 710, BODY)
-        + put(72, 640, "Overview", 11, "F2")
-        + para(72, 626, BODY)
+        put(72, 670, "Annual report", 16)
+        + para(72, 640, BODY)
+        + put(72, 540, "Overview", 11, "F2")
+        + para(72, 526, BODY)
     )
     _, out, _ = tagged(tmp_path, [page])
     assert tags(out) == ["/H1", "/P", "/H2", "/P"]
 
 
 def test_a_bold_line_alone_is_h1(tmp_path: Path) -> None:
-    page = put(72, 740, "Overview", 11, "F2") + para(72, 726, BODY)
+    page = put(72, 670, "Overview", 11, "F2") + para(72, 656, BODY)
     _, out, _ = tagged(tmp_path, [page])
     assert tags(out) == ["/H1", "/P"]
 
 
 def test_large_lines_with_no_body_after_them_stay_paragraphs(tmp_path: Path) -> None:
-    page = para(72, 740, BODY) + put(72, 600, "First large line", 16) + put(72, 520, "Second", 16)
+    page = para(72, 670, BODY) + put(72, 560, "First large line", 16) + put(72, 480, "Second", 16)
     _, out, _ = tagged(tmp_path, [page])
     assert tags(out) == ["/P", "/P", "/P"]
 
 
 def test_a_line_ending_with_a_colon_is_a_paragraph(tmp_path: Path) -> None:
-    page = put(72, 740, "Contents:", 16) + para(72, 710, BODY)
+    page = put(72, 670, "Contents:", 16) + para(72, 640, BODY)
     _, out, _ = tagged(tmp_path, [page])
     assert tags(out) == ["/P", "/P"]
 
 
 def test_a_heading_followed_by_a_page_break_uses_the_next_page(tmp_path: Path) -> None:
-    pages = [para(72, 740, BODY) + put(72, 100, "Next steps", 16), para(72, 740, BODY)]
+    pages = [para(72, 670, BODY) + put(72, 200, "Next steps", 16), para(72, 670, BODY)]
     _, out, _ = tagged(tmp_path, pages)
     assert tags(out) == ["/P", "/H1", "/P"]
 
 
 def test_the_first_heading_is_h1_even_if_a_larger_size_comes_later(tmp_path: Path) -> None:
     page = (
-        put(72, 740, "Details", 13)
-        + para(72, 710, BODY)
-        + put(72, 640, "Annual report", 16)
-        + para(72, 610, BODY)
+        put(72, 670, "Details", 13)
+        + para(72, 640, BODY)
+        + put(72, 560, "Annual report", 16)
+        + para(72, 530, BODY)
     )
     _, out, res = tagged(tmp_path, [page])
     assert tags(out) == ["/H1", "/P", "/H1", "/P"]
@@ -138,7 +138,7 @@ def test_the_first_heading_is_h1_even_if_a_larger_size_comes_later(tmp_path: Pat
 
 def test_only_the_three_largest_sizes_become_headings(tmp_path: Path) -> None:
     page = ""
-    top = 760.0
+    top = 680.0
     for size in (20, 17, 14, 12):
         page += put(72, top, f"Heading at {size}", size) + para(72, top - 28, BODY[:2])
         top -= 100
@@ -148,24 +148,22 @@ def test_only_the_three_largest_sizes_become_headings(tmp_path: Path) -> None:
 
 def test_a_level_never_jumps_by_two(tmp_path: Path) -> None:
     page = (
-        put(72, 740, "Title", 20)
-        + para(72, 700, BODY)
-        + put(72, 640, "Smallest", 14)
-        + para(72, 610, BODY)
-        + put(72, 550, "Middle", 17)
-        + para(72, 520, BODY)
+        put(72, 670, "Title", 20)
+        + para(72, 640, BODY)
+        + put(72, 560, "Smallest", 14)
+        + para(72, 530, BODY)
+        + put(72, 450, "Middle", 17)
+        + para(72, 420, BODY)
     )
     _, out, _ = tagged(tmp_path, [page])
-    # 20 -> H1, 17 -> H2, 14 -> H3: the order H1, H2 (14 lowered), H2
-    got = tags(out)
-    levels = [int(t[2]) for t in got if t.startswith("/H")]
+    levels = [int(t[2]) for t in tags(out) if t.startswith("/H")]
     assert levels[0] == 1
     assert all(b <= a + 1 for a, b in itertools.pairwise(levels))
 
 
 def test_a_bulleted_list_with_wrapped_lines(tmp_path: Path) -> None:
-    page = para(72, 740, BODY)
-    top = 640.0
+    page = para(72, 670, BODY)
+    top = 560.0
     for lines in (
         ["First item that wraps onto", "a second line of text"],
         ["Second item"],
@@ -179,7 +177,6 @@ def test_a_bulleted_list_with_wrapped_lines(tmp_path: Path) -> None:
     items = got[1][1]
     assert len(items) == 3
     assert all(t == "/LI" and [k for k, _ in kids] == ["/Lbl", "/LBody"] for t, kids in items)
-    # the wrapped line is inside the body of its item: one or two sequences, no extra element
     assert render(out) == render(src)
     assert extract_text(str(out)) == extract_text(str(src))
     _, counts = inspect_pdf(out)
@@ -188,7 +185,7 @@ def test_a_bulleted_list_with_wrapped_lines(tmp_path: Path) -> None:
 
 def test_items_in_one_block_are_cut_at_the_labels(tmp_path: Path) -> None:
     page = ""
-    y = 700.0
+    y = 640.0
     for text in ("one", "two", "three"):
         page += put(72, y, BULLET) + put(90, y, f"Item {text}")
         y -= 14
@@ -200,10 +197,10 @@ def test_items_in_one_block_are_cut_at_the_labels(tmp_path: Path) -> None:
 
 
 def test_text_before_and_after_the_list_in_the_same_block(tmp_path: Path) -> None:
-    page = put(72, 700, "Bring the following") + put(72, 686, "with you now")
-    page += put(72, 672, BULLET) + put(90, 672, "A pen")
-    page += put(72, 658, BULLET) + put(90, 658, "A ruler")
-    page += put(72, 644, "Thank you")
+    page = put(72, 640, "Bring the following") + put(72, 626, "with you now")
+    page += put(72, 612, BULLET) + put(90, 612, "A pen")
+    page += put(72, 598, BULLET) + put(90, 598, "A ruler")
+    page += put(72, 584, "Thank you")
     src, out, _ = tagged(tmp_path, [page])
     assert tags(out) == ["/P", "/L", "/P"]
     assert render(out) == render(src)
@@ -211,7 +208,7 @@ def test_text_before_and_after_the_list_in_the_same_block(tmp_path: Path) -> Non
 
 def test_numbers_that_skip_are_not_a_list(tmp_path: Path) -> None:
     page = ""
-    y = 700.0
+    y = 640.0
     for n in (1, 2, 4):
         page += put(72, y, f"{n}.") + put(90, y, f"Item number {n}")
         y -= 14
@@ -221,7 +218,7 @@ def test_numbers_that_skip_are_not_a_list(tmp_path: Path) -> None:
 
 def test_numbered_list(tmp_path: Path) -> None:
     page = ""
-    y = 700.0
+    y = 640.0
     for n in (1, 2, 3):
         page += put(72, y, f"{n}.") + put(90, y, f"Item number {n}")
         y -= 14
@@ -230,14 +227,14 @@ def test_numbered_list(tmp_path: Path) -> None:
 
 
 def test_a_single_item_is_not_a_list(tmp_path: Path) -> None:
-    page = para(72, 740, BODY) + put(72, 600, BULLET) + put(90, 600, "Only one")
+    page = para(72, 670, BODY) + put(72, 500, BULLET) + put(90, 500, "Only one")
     _, out, _ = tagged(tmp_path, [page])
     assert "/L" not in tags(out)
 
 
 def test_label_and_text_in_one_operator_leave_the_label_out(tmp_path: Path) -> None:
     page = ""
-    y = 700.0
+    y = 640.0
     for text in ("alpha", "beta"):
         page += put(72, y, f"{BULLET} Item {text}")
         y -= 14
@@ -252,19 +249,19 @@ def test_label_and_text_in_one_operator_leave_the_label_out(tmp_path: Path) -> N
 def test_a_nested_list_stays_inside_its_parent_item(tmp_path: Path) -> None:
     page = ""
     rows = [(72, "Parent one"), (108, "child a"), (108, "child b"), (72, "Parent two")]
-    y = 700.0
+    y = 640.0
     for x, text in rows:
         page += put(x, y, BULLET) + put(x + 18, y, text)
         y -= 14
     _, out, _ = tagged(tmp_path, [page])
     got = outline(out)
     assert [t for t, _ in got] == ["/L"]
-    assert len(got[0][1]) == 2  # two parents, the children are text inside the first
+    assert len(got[0][1]) == 2
 
 
 def test_a_heading_is_not_taken_from_a_list(tmp_path: Path) -> None:
-    page = para(72, 740, BODY)
-    y = 640.0
+    page = para(72, 670, BODY)
+    y = 540.0
     for text in ("one", "two"):
         page += put(72, y, BULLET, 16) + put(100, y, f"Item {text}", 16)
         y -= 40
@@ -273,8 +270,8 @@ def test_a_heading_is_not_taken_from_a_list(tmp_path: Path) -> None:
 
 
 def test_parent_tree_points_at_the_innermost_element(tmp_path: Path) -> None:
-    page = put(72, 740, "Annual report", 16) + para(72, 710, BODY)
-    y = 640.0
+    page = put(72, 670, "Annual report", 16) + para(72, 640, BODY)
+    y = 540.0
     for text in ("one", "two"):
         page += put(72, y, BULLET) + put(90, y, f"Item {text}")
         y -= 14
@@ -288,9 +285,9 @@ def test_parent_tree_points_at_the_innermost_element(tmp_path: Path) -> None:
 
 def test_a_title_wrapped_over_two_blocks_is_one_heading(tmp_path: Path) -> None:
     page = (
-        put(72, 740, "A long title that wraps onto", 16)
-        + put(72, 712, "a second line", 16)
-        + para(72, 680, BODY)
+        put(72, 670, "A long title that wraps onto", 16)
+        + put(72, 642, "a second line", 16)
+        + para(72, 600, BODY)
     )
     src, out, _ = tagged(tmp_path, [page])
     assert tags(out) == ["/H1", "/P"]
@@ -299,9 +296,128 @@ def test_a_title_wrapped_over_two_blocks_is_one_heading(tmp_path: Path) -> None:
 
 def test_two_headings_with_different_alignment_stay_apart(tmp_path: Path) -> None:
     page = (
-        put(250, 740, "CENTRED TITLE", 16)
-        + put(72, 712, "Left aligned heading", 16)
-        + para(72, 680, BODY)
+        put(250, 670, "CENTRED TITLE", 16)
+        + put(72, 642, "Left aligned heading", 16)
+        + para(72, 600, BODY)
     )
     _, out, _ = tagged(tmp_path, [page])
     assert tags(out) == ["/H1", "/H1", "/P"]
+
+
+def mixed(x: float, y: float, regular: str, bold: str) -> str:
+    return f"BT /F1 11 Tf {x} {y} Td ({esc(regular)}) Tj /F2 11 Tf ({esc(bold)}) Tj ET\n"
+
+
+def test_a_bold_line_inside_a_paragraph_does_not_split_it(tmp_path: Path) -> None:
+    page = put(72, 640, BODY[0]) + put(72, 626, BODY[1])
+    page += put(72, 612, "A whole line in bold inside the paragraph", 11, "F2")
+    page += put(72, 598, BODY[2]) + put(72, 584, BODY[0])
+    _, out, _ = tagged(tmp_path, [page])
+    assert tags(out) == ["/P"]
+
+
+def test_a_bold_line_with_space_above_starts_a_block(tmp_path: Path) -> None:
+    page = put(72, 640, BODY[0]) + put(72, 626, BODY[1]) + put(72, 606.5, "Overview", 11, "F2")
+    page += put(72, 592.5, BODY[2]) + put(72, 578.5, BODY[0]) + put(72, 564.5, BODY[1])
+    _, out, _ = tagged(tmp_path, [page])
+    assert tags(out) == ["/P", "/H1", "/P"]
+
+
+def test_partly_bold_text_stays_one_block(tmp_path: Path) -> None:
+    page = mixed(72, 640, "Some text with a ", "bold ending")
+    page += put(72, 626, BODY[0]) + put(72, 612, BODY[1]) + put(72, 598, BODY[2])
+    _, out, _ = tagged(tmp_path, [page])
+    assert tags(out) == ["/P"]
+
+
+def test_a_bold_table_header_is_not_a_heading(tmp_path: Path) -> None:
+    page = para(72, 670, BODY)
+    page += put(72, 500, "Name", 11, "F2") + put(250, 500, "Amount", 11, "F2")
+    page += put(72, 470, "Ada Lovelace") + put(250, 470, "One hundred")
+    page += put(72, 440, "Grace Hopper") + put(250, 440, "Two hundred")
+    _, out, _ = tagged(tmp_path, [page])
+    assert not any(t.startswith("/H") for t in tags(out))
+
+
+def test_a_heading_followed_by_footnote_size_text_is_a_paragraph(tmp_path: Path) -> None:
+    page = para(72, 670, BODY) + put(72, 520, "Notes", 16) + para(72, 495, BODY, 8, lead=10)
+    _, out, _ = tagged(tmp_path, [page])
+    assert not any(t.startswith("/H") for t in tags(out))
+
+
+def test_text_in_the_margin_bands_is_never_a_heading(tmp_path: Path) -> None:
+    page = put(72, 750, "Report", 16) + para(72, 640, BODY)
+    page += put(72, 60, "Appendix", 16) + put(72, 40, BODY[0])
+    _, out, _ = tagged(tmp_path, [page])
+    assert not any(t.startswith("/H") for t in tags(out))
+
+
+def test_three_heading_lines_join_at_most_two(tmp_path: Path) -> None:
+    page = put(72, 670, "First line of the title", 16) + put(72, 642, "Second line", 16)
+    page += put(72, 614, "Third line", 16) + para(72, 570, BODY)
+    _, out, _ = tagged(tmp_path, [page])
+    assert tags(out) == ["/H1", "/H1", "/P"]
+
+
+def test_headings_that_would_be_too_long_together_stay_apart(tmp_path: Path) -> None:
+    one = "Alpha " * 10 + "beta"
+    page = put(72, 670, one, 16) + put(72, 642, one, 16) + para(72, 600, BODY)
+    _, out, _ = tagged(tmp_path, [page])
+    assert tags(out) == ["/H1", "/H1", "/P"]
+
+
+def test_a_page_that_fails_with_structure_is_retried_with_paragraphs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdfremedy.fixes import _tagwrite as tw
+    from pdfremedy.fixes import tag_basic
+
+    real = tw.sequences
+
+    def refuse_structure(plan: Any, instructions: Any) -> Any:
+        if plan.lists or any(b.role != "P" or b.absorbed for b in plan.blocks):
+            return "forced"
+        return real(plan, instructions)
+
+    monkeypatch.setattr(tag_basic.tw, "sequences", refuse_structure)
+    page = put(72, 670, "Annual report", 16) + para(72, 640, BODY)
+    for n, y in enumerate((540, 526)):
+        page += put(72, y, BULLET) + put(90, y, f"Item {n}")
+    src, out, _ = tagged(tmp_path, [page])
+    assert set(tags(out)) == {"/P"}
+    assert render(out) == render(src)
+
+
+def test_an_element_with_no_content_is_left_out() -> None:
+    from pdfremedy.fixes import _tagwrite as tw
+    from pdfremedy.fixes.tag_basic import _node  # pyright: ignore[reportPrivateUsage]
+
+    pdf = pikepdf.new()
+    pdf.add_blank_page()
+    seen: dict[int, Any] = {}
+    assert _node(pdf, tw.Element("P"), None, pdf.pages[0], seen) is None
+    outer = tw.Element("L", kids=[tw.Element("LI", kids=[tw.Element("LBody")])])
+    node = _node(pdf, outer, None, pdf.pages[0], seen)
+    assert node is not None and len(node.K[0].K) == 0
+    assert seen == {}
+
+
+def dashes(count: int, y: float) -> str:
+    out = ""
+    for n in range(count):
+        out += put(72, y, "-") + put(90, y, f"Item {n}")
+        y -= 14
+    return out
+
+
+def test_dash_lists_need_three_items(tmp_path: Path) -> None:
+    _, out, _ = tagged(tmp_path, [dashes(2, 640)])
+    assert "/L" not in tags(out)
+    (tmp_path / "again").mkdir()
+    _, out, _ = tagged(tmp_path / "again", [dashes(3, 640)])
+    assert tags(out) == ["/L"]
+
+
+def test_dash_lists_never_sit_in_the_bottom_band(tmp_path: Path) -> None:
+    _, out, _ = tagged(tmp_path, [para(72, 670, BODY) + dashes(3, 80)])
+    assert "/L" not in tags(out)
