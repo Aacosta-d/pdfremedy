@@ -127,3 +127,16 @@ Without rule 7.2-34, failed checks drop 32.5% (517,881 to 349,727); it was 31.9%
 Most untagged files are refused, and that is by design. The largest group (14 files by first reason, 1,045 pages) already has marked content around painted content, which a new tree cannot nest with safely. The two 450-page files are among them. The target is met on the total of checks, but on per-file counts tagging moves little, and that should be said whenever the 32.5% is quoted.
 
 Marked content already present in untagged files (measured on the 54): `/Span` in 7 files (2,642 sequences, almost all around body text), `/Artifact` in 9 files (1,891 sequences; only 10 hold text, all in the top or bottom band), `/P`, `/H1`, `/Figure` and others in a few files, and no optional content (`/OC`) anywhere. Keeping the producer's `/Artifact` sequences as they are and tagging around them would be safe, but every file with them is refused anyway, by `/Span` around body text or by the reading-order gates (the two 450-page files keep 35 refused pages each). So the rule that refuses a page with marked content around painted content stays as it is.
+
+## Headings and lists (step 3, 2026-12-18)
+
+`tag-basic` now writes `H1` to `H3` and `L` > `LI` > `Lbl` + `LBody`. The rules as built, after two independent reviews and a look at every tagged page:
+
+- A heading is at most 2 lines and 120 characters, does not end like a sentence, has one size, is the only block on its row (so a bold table header is not a heading), and is followed in reading order by a paragraph or list at the body size. It is at least 1.15 times the body size, or bold at the body size with a body that is not bold. A bold body-size heading needs space above it and must start at the column edge or be centred.
+- In the top and bottom margin bands, text placed by position is never a heading, and body-size text is a heading only when it is centred in its column (a title). Repeated running headers are artifacts before this rule is reached.
+- A block is split at a bold line only when that line starts the block or has extra space above it, so a bold sentence inside a paragraph does not become a heading.
+- Levels come from the three largest heading sizes in the document; smaller ones stay `P`. Levels are clamped so none is skipped (rule 7.4.2-1). A title wrapped over two blocks of the same class and alignment is one heading, still within 2 lines and 120 characters.
+- A list needs 2 or more items with the same bullet, or ordinals going up by one (`*` and `-` need 3 items and never in the bottom band), aligned labels, and continuation lines indented to the item text. A list never crosses a page. A label that shares an operator with its text gives an item with `LBody` only. Nested lists stay inside the outer item's body.
+- If a page cannot be written with this structure, it is written with paragraphs only; if that fails too, the document is left alone.
+
+On the tagged files: 11631f88 gets `H1`, six `H2`, one `H3` and a numbered list; 7b963da5 three `H1` and 8 lists with 31 items; 66332bb1 and b06f9a22 one `H1` and a list each. Two real titles stay `P` because a subtitle, not body text, follows them (682de3c8, the Appendix A title in 7b963da5). That is the cautious side. Checkbox lists (☐) are not recognised and stay `P`.
