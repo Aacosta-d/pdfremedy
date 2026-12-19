@@ -127,7 +127,26 @@ Rule 5-1 (the PDF/UA identifier) stays failing in almost every file, on purpose.
 identifier declares conformance, and pdfremedy does not declare it for a file that still fails.
 For now it never writes it.
 
-Only single files are supported for now.
+## Fix a folder
+
+```sh
+pdfremedy fix reports/ -o fixed/ --recursive
+```
+
+This fixes every PDF in `reports/` (and its subfolders with `--recursive`) and writes the copies
+to `fixed/` under the same relative names. The originals are never touched. The output folder
+cannot be the input folder or inside it, and existing files need `--force`. Symbolic links are
+skipped. One bad file does not stop the run: it is listed as not processed, and the exit code is
+the highest of the per-file codes. `--title` and `--dry-run` do not work with a folder.
+
+The command also writes `fixed/pdfremedy-report.html` (or the path given with `--report`), a
+single page for people who are not technical. It has a summary (files processed, how many pass
+the veraPDF PDF/UA-1 check, how many improved, how many still need a person, how many could not
+be processed) and a section per file with what was fixed and what is left, with page numbers.
+veraPDF rule numbers appear in small print. If veraPDF is missing or `--no-verify` is used, the
+report says it did not check and does not count passes. It never says a file is accessible: a
+person still has to check reading order and alternative text. With `--json`, stdout holds one
+JSON document with an entry per file.
 
 ## Scope
 

@@ -277,7 +277,7 @@ def test_directory_and_missing_file_exit_2(tmp_path: Path) -> None:
     r = invoke("check", tmp_path)
     assert r.exit_code == 2 and "directory" in r.stderr
     r = invoke("fix", tmp_path, "--dry-run")
-    assert r.exit_code == 2 and "directory" in r.stderr
+    assert r.exit_code == 2 and "folder" in r.stderr
     assert invoke("check", tmp_path / "nope.pdf").exit_code == 2
 
 

@@ -11,13 +11,14 @@ import contextlib
 import json
 import math
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import NoReturn
 
 import pikepdf
 import typer
 
-from pdfremedy import __version__, fixes, report, verapdf
+from pdfremedy import __version__, fixes, folder, html_report, report, verapdf
 from pdfremedy.core.guards import Limits
 from pdfremedy.core.model import Options, Pass, Rejected
 from pdfremedy.core.pipeline import PipelineResult, run_pipeline
@@ -59,7 +60,7 @@ def _fail(message: str, code: int = EXIT_ERROR) -> NoReturn:
 
 def _check_input(file: Path) -> None:
     if file.is_dir():
-        _fail(f"{file} is a directory. Pass one PDF file; directories are not supported yet.")
+        _fail(f"{file} is a directory. Pass one PDF file; only fix takes a folder.")
     if not file.exists():
         _fail(f"{file} does not exist.")
     if not file.is_file():
@@ -110,21 +111,30 @@ def _passes(skip: list[str]) -> list[Pass]:
     return [make() for name, make in registry.items() if name not in skip]
 
 
+def _classify(e: Exception, file: Path) -> tuple[str, int]:
+    """A message and an exit code for an error raised while processing ``file``."""
+    if isinstance(e, Rejected):
+        return f"file rejected, nothing written: {e}", EXIT_REJECTED
+    if isinstance(e, pikepdf.PdfError):
+        return (
+            f"cannot read {file} as a PDF: {str(e).splitlines()[0] if str(e) else 'invalid'}",
+            EXIT_ERROR,
+        )
+    if isinstance(e, OSError):
+        return f"{e.strerror or 'I/O error'}: {e.filename or ''}".strip(), EXIT_ERROR
+    if isinstance(e, ValueError):
+        return str(e), EXIT_ERROR
+    return f"unexpected {type(e).__name__} while processing {file}.", EXIT_ERROR
+
+
 def _run(
     passes: list[Pass], file: Path, out: Path | None, options: Options, limits: Limits
 ) -> PipelineResult:
     try:
         return run_pipeline(passes, file, out, options=options, limits=limits)
-    except Rejected as e:
-        _fail(f"file rejected, nothing written: {e}", EXIT_REJECTED)
-    except pikepdf.PdfError as e:
-        _fail(f"cannot read {file} as a PDF: {str(e).splitlines()[0] if str(e) else 'invalid'}")
-    except OSError as e:
-        _fail(f"{e.strerror or 'I/O error'}: {e.filename or ''}".strip())
-    except ValueError as e:
-        _fail(str(e))
     except Exception as e:
-        _fail(f"unexpected {type(e).__name__} while processing {file}.")
+        message, code = _classify(e, file)
+        _fail(message, code)
 
 
 def _vera(path: Path) -> tuple[str | None, str | None, verapdf.VeraResult | None, str | None]:
@@ -139,12 +149,34 @@ def _vera(path: Path) -> tuple[str | None, str | None, verapdf.VeraResult | None
         return exe, ver, None, str(e)
 
 
+def _verify(file: Path, target: Path, changed: bool) -> report.Verification:
+    """Run veraPDF on the input and, if it changed, on the output."""
+    exe, ver, before, err = _vera(file)
+    if exe is None:
+        return report.Verification(False)
+    if before is None:
+        return report.Verification(True, ver, error=err)
+    after: verapdf.VeraResult | None = before
+    if changed:
+        _, _, after, err = _vera(target)
+    return report.Verification(True, ver, before, after, err)
+
+
 def _emit(data: dict[str, object]) -> None:
     typer.echo(json.dumps(data, indent=2))  # ensure_ascii: non-ASCII text is escaped
 
 
 def _pending(result: PipelineResult) -> bool:
     return any(r.pending for r in result.results.values())
+
+
+def _remains(result: PipelineResult, v: report.Verification) -> bool:
+    return (
+        _pending(result)
+        or bool(v.worse)
+        or v.error is not None
+        or (v.after is not None and bool(v.after.rules))
+    )
 
 
 @app.command()
@@ -195,20 +227,47 @@ def check(
 
 @app.command()
 def fix(
-    file: Path = typer.Argument(..., help="PDF file to fix. It is never modified."),
-    output: Path | None = typer.Option(None, "-o", "--output", help="Where to write the result."),
+    file: Path = typer.Argument(
+        ..., help="PDF file or folder of PDFs to fix. Nothing in it is modified."
+    ),
+    output: Path | None = typer.Option(
+        None, "-o", "--output", help="Where to write the result: a file, or a folder for a folder."
+    ),
     lang: str | None = typer.Option(None, "--lang", help="Document language, e.g. en or es-MX."),
     title: str | None = typer.Option(None, "--title", help="Document title (max 200 characters)."),
     skip: list[str] = typer.Option([], "--skip", help="Pass to skip. Can be repeated."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show the changes; write nothing."),
     force: bool = typer.Option(False, "--force", help="Overwrite an existing output file."),
     no_verify: bool = typer.Option(False, "--no-verify", help="Do not run veraPDF on the result."),
+    recursive: bool = typer.Option(False, "--recursive", help="Folder: include subfolders."),
+    report_path: Path | None = typer.Option(
+        None, "--report", help="Folder: where to write the HTML report."
+    ),
     json_out: bool = _JSON,
     max_pages: int = _MAX_PAGES,
     max_mb: float = _MAX_MB,
 ) -> None:
-    """Fix what needs no human judgment and write a new file."""
+    """Fix what needs no human judgment and write a new file, or a folder of them."""
     passes = _passes(skip)
+    if file.is_dir():
+        if title is not None:
+            _fail("--title cannot be used with a folder.")
+        if dry_run:
+            _fail("--dry-run cannot be used with a folder.")
+        _fix_folder(
+            file,
+            output,
+            passes=passes,
+            lang=lang,
+            force=force,
+            no_verify=no_verify,
+            recursive=recursive,
+            report_path=report_path,
+            json_out=json_out,
+            limits=_limits(max_pages, max_mb),
+        )
+    if recursive or report_path is not None:
+        _fail("--recursive and --report only work when the input is a folder.")
     _check_input(file)
     limits = _limits(max_pages, max_mb)
     if lang is not None and not is_valid_lang(lang):
@@ -229,14 +288,7 @@ def fix(
 
     v = report.Verification(False)
     if target is not None and not no_verify:
-        exe, ver, before, err = _vera(file)
-        if exe is not None and before is None:
-            v = report.Verification(True, ver, error=err)
-        elif exe is not None:
-            after: verapdf.VeraResult | None = before
-            if result.changed:
-                _, _, after, err = _vera(target)
-            v = report.Verification(True, ver, before, after, err)
+        v = _verify(file, target, result.changed)
 
     if json_out:
         _emit(
@@ -271,10 +323,134 @@ def fix(
                 "pdfremedy: WARNING: the fix made some rules worse. Check the output before use.",
                 err=True,
             )
-    remains = (
-        _pending(result)
-        or bool(v.worse)
-        or v.error is not None
-        or (v.after is not None and bool(v.after.rules))
-    )
-    raise typer.Exit(EXIT_REMAINS if remains else EXIT_OK)
+    raise typer.Exit(EXIT_REMAINS if _remains(result, v) else EXIT_OK)
+
+
+def _fix_one(
+    src: Path,
+    dst: Path,
+    rel: str,
+    passes: list[Pass],
+    options: Options,
+    limits: Limits,
+    verify: bool,
+) -> folder.FileOutcome:
+    """Fix one file of a folder. An error is recorded, not raised."""
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        result = run_pipeline(passes, src, dst, options=options, limits=limits)
+    except Exception as e:
+        message, code = _classify(e, Path(rel))
+        return folder.FileOutcome(rel, code, error=message)
+    v = _verify(src, dst, result.changed) if verify else report.Verification(False)
+    code = EXIT_REMAINS if _remains(result, v) else EXIT_OK
+    return folder.FileOutcome(rel, code, result, v)
+
+
+def _check_folders(src: Path, output: Path | None) -> Path:
+    if output is None:
+        _fail("-o OUTPUT_FOLDER is required when the input is a folder.")
+    a, b = src.resolve(), output.resolve()
+    if a == b or b.is_relative_to(a):
+        _fail("the output folder cannot be the input folder or inside it.")
+    if a.is_relative_to(b):
+        _fail("the input folder cannot be inside the output folder.")
+    if output.exists() and not output.is_dir():
+        _fail(f"{output} exists and is not a folder.")
+    if not output.exists() and not output.parent.is_dir():
+        _fail(f"the folder {output.parent} does not exist.")
+    return output
+
+
+def _fix_folder(
+    src: Path,
+    output: Path | None,
+    *,
+    passes: list[Pass],
+    lang: str | None,
+    force: bool,
+    no_verify: bool,
+    recursive: bool,
+    report_path: Path | None,
+    json_out: bool,
+    limits: Limits,
+) -> NoReturn:
+    if lang is not None and not is_valid_lang(lang):
+        _fail(f"--lang {lang!r} is not a valid BCP 47 language tag.")
+    out_dir = _check_folders(src, output)
+    names, skipped = folder.find_pdfs(src, recursive)
+    if not names:
+        where = "or its subfolders" if recursive else "(use --recursive to include subfolders)"
+        _fail(f"no PDF files found in {src} {where}.")
+    taken = [n for n in names if (out_dir / n).exists() or (out_dir / n).is_symlink()]
+    if taken and not force:
+        _fail(
+            f"{len(taken)} output file(s) already exist, for example {out_dir / taken[0]}. "
+            "Use --force to overwrite them."
+        )
+    if any((out_dir / n).is_dir() for n in taken):
+        _fail("an output path is a folder where a PDF should go.")
+    default_report = out_dir / "pdfremedy-report.html"
+    page = report_path or default_report
+    if page.is_dir():
+        _fail(f"{page} is a folder.")
+    if report_path is not None:
+        if not page.parent.is_dir():
+            _fail(f"the folder {page.parent} does not exist.")
+        if page.exists() and not force:
+            _fail(f"{page} exists. Use --force to overwrite it.")
+    if skipped:
+        typer.echo(f"pdfremedy: skipped {skipped} symbolic link(s).", err=True)
+
+    out_dir.mkdir(exist_ok=True)
+    options = Options(lang=lang)
+    outcomes: list[folder.FileOutcome] = []
+    for i, name in enumerate(names, 1):
+        o = _fix_one(src / name, out_dir / name, name, passes, options, limits, not no_verify)
+        outcomes.append(o)
+        status = html_report.status_of(o).label
+        why = f": {report.clean(o.error, 200)}" if o.error else ""
+        typer.echo(f"[{i}/{len(names)}] {report.clean(name)}: {status}{why}", err=True)
+
+    mode: html_report.VeraMode = "off" if no_verify else "missing"
+    version = None
+    if not no_verify:
+        version = next((o.verification.version for o in outcomes if o.verification.available), None)
+        if any(o.verification.available for o in outcomes) or verapdf.find() is not None:
+            mode = "ran"
+    info = html_report.RunInfo(str(src), str(out_dir), mode, version, datetime.now())
+    page.write_text(html_report.render(outcomes, info), encoding="utf-8")
+    code = max(o.exit_code for o in outcomes)
+    if json_out:
+        files = []
+        for o in outcomes:
+            if o.result is None:
+                entry: dict[str, object] = {"input": str(src / o.relative), "output": None}
+            else:
+                entry = report.to_json(
+                    command="fix",
+                    input_path=str(src / o.relative),
+                    output_path=str(out_dir / o.relative),
+                    changed=o.result.changed,
+                    results=o.result.results,
+                    verification=o.verification,
+                )
+            files.append(
+                {**entry, "relative": o.relative, "exit_code": o.exit_code, "error": o.error}
+            )
+        _emit(
+            {
+                "schema_version": report.SCHEMA_VERSION,
+                "version": __version__,
+                "command": "fix",
+                "input_dir": str(src),
+                "output_dir": str(out_dir),
+                "html_report": str(page),
+                "exit_code": code,
+                "files": files,
+            }
+        )
+    else:
+        typer.echo(f"Fixed {len(outcomes)} file(s) into {report.clean(out_dir)}.")
+        typer.echo(f"Report: {report.clean(page)}")
+    raise typer.Exit(code)
