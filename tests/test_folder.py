@@ -18,8 +18,9 @@ from pdfremedy import folder, html_report, report, verapdf
 from pdfremedy.core.model import Note, PassResult
 from pdfremedy.core.pipeline import PipelineResult
 
-# a real name cannot hold a slash, and Windows also refuses < > in file names
-HOSTILE_NAME = "<script>alert(1)<!script>.pdf" if sys.platform != "win32" else "&amp;'x'.pdf"
+HOSTILE_NAME = "<script>alert(1)<!script>.pdf"  # a real name cannot hold a slash
+# Windows also refuses < and > in file names on disk
+HOSTILE_FILE = HOSTILE_NAME if sys.platform != "win32" else "&amp;'x'.pdf"
 HOSTILE_TITLE = '"><img src=x onerror=alert(2)>'
 
 
@@ -201,12 +202,12 @@ def test_hostile_pdf_end_to_end(tmp_path: Path) -> None:
     add_page(pdf, text_ops(paragraph(EN, 2400)[:40]))
     pdf.docinfo["/Title"] = pikepdf.String(HOSTILE_TITLE)
     src.mkdir()
-    pdf.save(src / HOSTILE_NAME)
+    pdf.save(src / HOSTILE_FILE)
     res = invoke("fix", src, "-o", tmp_path / "out")
     assert res.exit_code in (0, 1)
     page = (tmp_path / "out" / "pdfremedy-report.html").read_text()
     assert "<script" not in page and "<img" not in page
-    assert html.escape(HOSTILE_NAME, quote=True) in page
+    assert html.escape(HOSTILE_FILE, quote=True) in page
 
 
 def test_report_without_vera_says_so_and_claims_nothing() -> None:
