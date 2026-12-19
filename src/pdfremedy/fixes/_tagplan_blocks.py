@@ -121,6 +121,8 @@ class Block:
     """A single rotated line in a side margin, placed at the end of the page's order."""
     units: tuple[Unit, ...] = ()
     """The marked-content units of the block in reading order (line, then x)."""
+    absorbed: bool = False
+    """Its units were given to the heading block before it, which now holds both."""
     role: str = "P"
     """``P``, or ``H1`` to ``H3`` when the whole block is a heading."""
     parts: tuple[Part, ...] = ()

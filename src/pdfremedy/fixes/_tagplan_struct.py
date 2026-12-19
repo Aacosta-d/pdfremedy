@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pdfremedy.fixes._tagplan_blocks import (
+    BLOCK_GAP,
     Block,
     Item,
     ListPlan,
@@ -66,7 +67,7 @@ def reading_parts(plan: Any) -> tuple[list[Block], list[Block], list[Block], lis
     bottom: list[Block] = []
     turned: list[Block] = []
     for b in plan.blocks:
-        if b.artifact or b.attached_to is not None:
+        if b.artifact or b.attached_to is not None or b.absorbed:
             continue
         if b.rotated:
             turned.append(b)
@@ -418,7 +419,44 @@ def find_headings(pages: list[Any]) -> int:
         clamps += level < level_of[size]
         order[i].role = f"H{level}"
         prev = level
+    _merge_headings(pages, order)
     return clamps
+
+
+def _merge_headings(pages: list[Any], order: list[Block]) -> None:
+    """Consecutive heading blocks of one page with the same role, size and boldness, close
+    together, become one heading: the first block holds the units of both."""
+    page_of = {id(b): n for n, p in enumerate(pages) if p.refused is None for b in p.blocks}
+    last: Block | None = None
+    for b in order:
+        if b.role == "P" or b.parts:
+            last = None
+            continue
+        if last is not None and _joins(last, b, page_of):
+            last.units += b.units
+            last.lines += b.lines
+            last.text = f"{last.text} {b.text}"
+            last.bbox = (
+                min(last.bbox[0], b.bbox[0]),
+                min(last.bbox[1], b.bbox[1]),
+                max(last.bbox[2], b.bbox[2]),
+                max(last.bbox[3], b.bbox[3]),
+            )
+            b.absorbed = True
+            continue
+        last = b
+
+
+def _joins(a: Block, b: Block, page_of: dict[int, int]) -> bool:
+    if a.role != b.role or page_of.get(id(a)) != page_of.get(id(b)):
+        return False
+    sa, ba = _block_stats(a)
+    sb, bb = _block_stats(b)
+    if set(sa) != set(sb) or (ba == sum(sa.values())) != (bb == sum(sb.values())):
+        return False
+    size = next(iter(sa))
+    gap = a.bbox[1] - b.bbox[3]
+    return 0 <= gap < BLOCK_GAP * 1.2 * size
 
 
 __all__ = ["find_headings", "find_lists", "reading_blocks", "reading_parts"]

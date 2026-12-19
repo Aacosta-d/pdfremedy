@@ -284,3 +284,14 @@ def test_parent_tree_points_at_the_innermost_element(tmp_path: Path) -> None:
         names = [str(e.S) for e in entries]
         assert "/H1" in names and "/Lbl" in names and "/LBody" in names
         assert "/L" not in names and "/LI" not in names
+
+
+def test_a_title_wrapped_over_two_blocks_is_one_heading(tmp_path: Path) -> None:
+    page = (
+        put(72, 740, "A long title that wraps onto", 16)
+        + put(72, 712, "a second line", 16)
+        + para(72, 680, BODY)
+    )
+    src, out, _ = tagged(tmp_path, [page])
+    assert tags(out) == ["/H1", "/P"]
+    assert render(out) == render(src)
