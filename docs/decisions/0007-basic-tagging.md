@@ -144,3 +144,5 @@ On the tagged files: 11631f88 gets `H1`, six `H2`, one `H3` and a numbered list;
 ## Forms and links in newly tagged files (step 4, measured 2026-12-18)
 
 `link-struct` needs a `/ParentTree`, which `tag-basic` now writes, so it already puts the links of newly tagged files into the tree: in the step 2 bench it changed 14 files instead of 11. Of the 5 tagged files, only one still fails an annotation rule (7.18.5-1, one link that `link-struct` reports as pending), and none has form fields. A new pass for forms and links in tagged files has nothing to work on in this corpus, so step 4 ends here; the one link stays in the report for a person.
+
+Bench with headings and lists (`bench/results/2026-12-19-4a420e2-*.json`): 0 regressions, 0 errors, and the same failed-check totals as step 2 (32.5% fewer without 7.2-34; 15.6% without the five largest files). Headings and lists improve what a screen reader gets from the 5 tagged files, but veraPDF does not count them. PDFs that fail 7.4.2-1 stay at 36, so no heading level is skipped in the new trees.
