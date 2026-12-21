@@ -56,8 +56,11 @@ def _filters(stream: Any) -> list[str] | None:
     value = get(stream, "/Filter")
     if value is None:
         return []
-    names = [value] if isinstance(value, pikepdf.Name) else value
-    if not isinstance(names, pikepdf.Array | list):
+    if isinstance(value, pikepdf.Name):
+        names: list[Any] = [value]
+    elif isinstance(value, pikepdf.Array):
+        names = list(value)
+    else:
         return None
     parms = get(stream, "/DecodeParms")
     out: list[str] = []
