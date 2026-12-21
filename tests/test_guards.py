@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import zlib
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pikepdf
 import pytest
@@ -211,80 +212,111 @@ class _Noop:
         raise AssertionError("must not run")
 
 
-def _with_streams(pdf: pikepdf.Pdf, **kinds: int) -> pikepdf.Pdf:
-    """Add streams of the given decoded sizes: font file, ToUnicode, metadata, image, form,
-    page content, attachment."""
-    page = pdf.pages[0].obj
-    blob = {k: pdf.make_stream(b" " * n) for k, n in kinds.items()}
-    if "fontfile" in blob or "tounicode" in blob:
-        font = Dictionary(Type=Name.Font, Subtype=Name.TrueType, BaseFont=Name.X)
-        if "fontfile" in blob:
-            font.FontDescriptor = Dictionary(Type=Name.FontDescriptor, FontFile2=blob["fontfile"])
-        if "tounicode" in blob:
-            font.ToUnicode = blob["tounicode"]
-        page.Resources = Dictionary(Font=Dictionary(F1=pdf.make_indirect(font)))
-    if "metadata" in blob:
-        blob["metadata"].Type = Name.Metadata
-        blob["metadata"].Subtype = Name.XML
-        pdf.Root.Metadata = blob["metadata"]
-    if "image" in blob:
-        img = blob["image"]
-        img.Type, img.Subtype, img.Width, img.Height = Name.XObject, Name.Image, 1, kinds["image"]
-        img.ColorSpace, img.BitsPerComponent = Name.DeviceGray, 8
-        page.Resources = Dictionary(XObject=Dictionary(Im=img))
-    if "form" in blob:
-        blob["form"].Type, blob["form"].Subtype = Name.XObject, Name.Form
-        blob["form"].BBox = Array([0, 0, 1, 1])
-        page.Resources = Dictionary(XObject=Dictionary(Fm=blob["form"]))
-    if "content" in blob:
-        page.Contents = blob["content"]
-    if "attachment" in blob:
-        blob["attachment"].Type = Name.EmbeddedFile
-        pdf.Root.Names = Dictionary(
-            EmbeddedFiles=Dictionary(
-                Names=Array(
-                    [
-                        String("a"),
-                        Dictionary(Type=Name.Filespec, EF=Dictionary(F=blob["attachment"])),
-                    ]
-                )
-            )
-        )
-    return pdf
+def _stream(pdf: pikepdf.Pdf, size: int, flate: bool = True, **keys: Any) -> pikepdf.Stream:
+    """A stream that inflates to ``size`` bytes. Flate-compressed by default, like a real bomb."""
+    data = b" " * size
+    if flate:
+        s = pdf.make_stream(zlib.compress(data, 9), Filter=Name.FlateDecode)
+    else:
+        s = pdf.make_stream(data)
+    for k, v in keys.items():
+        s[f"/{k}"] = v
+    return s
 
 
-@pytest.mark.parametrize("kind", ["fontfile", "tounicode", "metadata"])
-def test_stream_that_inflates_too_much_is_rejected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
+def _font(pdf: pikepdf.Pdf, **keys: Any) -> None:
+    """A font on page 1 with the given keys; FontFile* keys go in its descriptor."""
+    font = Dictionary(Type=Name.Font, Subtype=Name.TrueType, BaseFont=Name.X)
+    desc = Dictionary(Type=Name.FontDescriptor, FontName=Name.X)
+    for k, v in keys.items():
+        (desc if k.startswith("FontFile") else font)[f"/{k}"] = v
+    font.FontDescriptor = pdf.make_indirect(desc)
+    pdf.pages[0].obj.Resources = Dictionary(Font=Dictionary(F1=pdf.make_indirect(font)))
+
+
+@pytest.fixture
+def small_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     from pdfremedy.core import guards
 
-    monkeypatch.setattr(guards, "MAX_STREAM_BYTES", 1000)
+    monkeypatch.setattr(guards, "MAX_STREAM_BYTES", 10_000)
+    monkeypatch.setattr(guards, "MAX_STREAMS_BYTES", 15_000)
+
+
+@pytest.mark.usefixtures("small_limits")
+@pytest.mark.parametrize("key", ["FontFile2", "ToUnicode", "Encoding"])
+def test_font_stream_that_inflates_too_much_is_rejected(tmp_path: Path, key: str) -> None:
+    pdf = _base(tmp_path)
+    _font(pdf, **{key: _stream(pdf, 50_000)})
     with pytest.raises(Rejected, match="inflates"):
-        _check(_with_streams(_base(tmp_path), **{kind: 5000}), tmp_path)
-    _check(_with_streams(_base(tmp_path), **{kind: 900}), tmp_path)
+        _check(pdf, tmp_path)
+    pdf = _base(tmp_path)
+    _font(pdf, **{key: _stream(pdf, 9_000)})
+    _check(pdf, tmp_path)
 
 
-def test_streams_together_over_the_document_limit_are_rejected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("small_limits")
+@pytest.mark.parametrize(
+    "disguise",
+    [{}, {"Subtype": Name.Form}, {"Subtype": Name.Image}, {"Type": Name.EmbeddedFile}],
+)
+def test_metadata_bomb_is_rejected_whatever_it_says_it_is(
+    tmp_path: Path, disguise: dict[str, Any]
 ) -> None:
-    from pdfremedy.core import guards
+    pdf = _base(tmp_path)
+    pdf.Root.Metadata = _stream(pdf, 50_000, Type=Name.Metadata, Subtype=Name.XML)
+    for k, v in disguise.items():
+        pdf.Root.Metadata[f"/{k}"] = v
+    with pytest.raises(Rejected, match="inflates"):
+        _check(pdf, tmp_path)
 
-    monkeypatch.setattr(guards, "MAX_STREAM_BYTES", 1000)
-    monkeypatch.setattr(guards, "MAX_STREAMS_BYTES", 1500)
+
+@pytest.mark.usefixtures("small_limits")
+def test_metadata_bomb_that_is_also_page_content_is_rejected(tmp_path: Path) -> None:
+    pdf = _base(tmp_path)
+    bomb = _stream(pdf, 50_000)
+    pdf.pages[0].obj.Contents = bomb
+    pdf.pages[0].obj.Metadata = bomb
+    with pytest.raises(Rejected, match="inflates"):
+        _check(pdf, tmp_path)
+
+
+@pytest.mark.usefixtures("small_limits")
+def test_font_streams_together_over_the_document_limit_are_rejected(tmp_path: Path) -> None:
+    pdf = _base(tmp_path)
+    _font(pdf, FontFile2=_stream(pdf, 9_000), ToUnicode=_stream(pdf, 9_000))
     with pytest.raises(Rejected, match="inflate"):
-        _check(_with_streams(_base(tmp_path), fontfile=900, tounicode=900), tmp_path)
-    _check(_with_streams(_base(tmp_path), fontfile=700, tounicode=700), tmp_path)
+        _check(pdf, tmp_path)
 
 
-@pytest.mark.parametrize("kind", ["image", "form", "content", "attachment"])
-def test_large_images_pages_and_attachments_are_not_rejected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
-    """Page content and forms have their own per-page limits (pages are skipped, not the file),
-    images are never decoded and attachments are never read."""
-    from pdfremedy.core import guards
+@pytest.mark.usefixtures("small_limits")
+def test_streams_nothing_reads_whole_are_not_counted(tmp_path: Path) -> None:
+    """Page content and forms have per-page limits that skip the page; images, ICC profiles
+    and attachments are never read whole."""
+    pdf = _base(tmp_path)
+    page = pdf.pages[0].obj
+    page.Contents = _stream(pdf, 50_000)
+    icc = _stream(pdf, 50_000, N=3)
+    img = _stream(pdf, 50_000, Type=Name.XObject, Subtype=Name.Image, Width=1, Height=50_000)
+    img.ColorSpace, img.BitsPerComponent = Array([Name.ICCBased, icc]), 8
+    form = _stream(pdf, 50_000, Type=Name.XObject, Subtype=Name.Form, BBox=Array([0, 0, 1, 1]))
+    page.Resources = Dictionary(XObject=Dictionary(Im=img, Fm=form))
+    _check(pdf, tmp_path)
 
-    monkeypatch.setattr(guards, "MAX_STREAM_BYTES", 1000)
-    monkeypatch.setattr(guards, "MAX_STREAMS_BYTES", 1000)
-    _check(_with_streams(_base(tmp_path), **{kind: 5000}), tmp_path)
+
+@pytest.mark.usefixtures("small_limits")
+def test_metadata_with_an_identity_crypt_filter_is_measured_not_refused(tmp_path: Path) -> None:
+    """Encrypted files that leave XMP in clear mark it with /Crypt /Identity."""
+    pdf = _base(tmp_path)
+    xmp = _stream(pdf, 2_000, Type=Name.Metadata, Subtype=Name.XML)
+    xmp.Filter = Array([Name.Crypt, Name.FlateDecode])
+    xmp.DecodeParms = Array([Dictionary(Name=Name.Identity), Dictionary()])
+    pdf.Root.Metadata = xmp
+    _check(pdf, tmp_path)
+
+
+@pytest.mark.usefixtures("small_limits")
+def test_unreadable_filter_on_a_font_stream_is_refused(tmp_path: Path) -> None:
+    pdf = _base(tmp_path)
+    _font(pdf, FontFile2=pdf.make_stream(b"x" * 100, Filter=Name.DCTDecode))
+    with pytest.raises(Rejected, match="inflates"):
+        _check(pdf, tmp_path)

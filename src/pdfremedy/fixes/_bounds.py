@@ -51,19 +51,27 @@ _NAME_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
 
 
 def _filters(stream: Any) -> list[str] | None:
+    """The stream's filters, without identity /Crypt filters (pikepdf already hands out the
+    raw data decrypted). None if they cannot be read."""
     value = get(stream, "/Filter")
     if value is None:
         return []
-    if isinstance(value, pikepdf.Name):
-        return [str(value)]
-    if isinstance(value, pikepdf.Array):
-        out: list[str] = []
-        for item in value:
-            if not isinstance(item, pikepdf.Name):
+    names = [value] if isinstance(value, pikepdf.Name) else value
+    if not isinstance(names, pikepdf.Array | list):
+        return None
+    parms = get(stream, "/DecodeParms")
+    out: list[str] = []
+    for i, item in enumerate(names):
+        if not isinstance(item, pikepdf.Name):
+            return None
+        if str(item) == "/Crypt":
+            p = parms[i] if isinstance(parms, pikepdf.Array) and i < len(parms) else parms
+            name = get(p, "/Name") if is_dict(p) else None
+            if name is not None and name != pikepdf.Name.Identity:
                 return None
-            out.append(str(item))
-        return out
-    return None
+            continue
+        out.append(str(item))
+    return out
 
 
 def _inflate_size(data: bytes, cap: int) -> int:

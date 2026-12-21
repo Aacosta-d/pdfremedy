@@ -22,19 +22,22 @@ MAX_FIELDS = 1_000_000
 # stream past these limits is a decompression bomb. See ADR 0008.
 MAX_STREAM_BYTES = 128 * 1024 * 1024
 MAX_STREAMS_BYTES = 512 * 1024 * 1024
-# Streams that are never read whole (images, attachments) or that have their own per-page limit
-# in fixes._bounds, which skips the page instead of the file (page content and forms).
-_UNREAD_TYPES = ("/EmbeddedFile", "/ObjStm", "/XRef")
-_UNREAD_SUBTYPES = ("/Image", "/Form")
-_FONT_KEYS = (
-    "/ToUnicode",
-    "/Encoding",
-    "/FontFile",
-    "/FontFile2",
-    "/FontFile3",
-    "/CIDSet",
-    "/CIDToGIDMap",
-    "/UseCMap",
+# Keys whose stream value is read whole: by pdfminer (fonts, CMaps), and by lxml and pikepdf
+# (XMP). Any object can hold them, and a stream's own /Type and /Subtype are not trusted.
+# Page content and forms are bounded per page in fixes._bounds, which skips the page; images,
+# colour profiles and attachments are never read whole.
+_READ_WHOLE = frozenset(
+    {
+        "/Metadata",
+        "/ToUnicode",
+        "/Encoding",
+        "/FontFile",
+        "/FontFile2",
+        "/FontFile3",
+        "/CIDSet",
+        "/CIDToGIDMap",
+        "/UseCMap",
+    }
 )
 
 
@@ -174,45 +177,31 @@ def _has_certification(pdf: pikepdf.Pdf) -> bool:
     return _key(perms, "/DocMDP") is not None or _key(perms, "/UR3") is not None
 
 
-def _font_streams(pdf: pikepdf.Pdf) -> set[tuple[int, int]]:
-    """Streams that a font, font descriptor or CMap points to. They are always checked, even if
-    a page also uses them as its content."""
-    found: set[tuple[int, int]] = set()
+def _read_whole_streams(pdf: pikepdf.Pdf) -> list[pikepdf.Stream]:
+    """Streams that some object points to under a key in ``_READ_WHOLE``, each once.
+    One ``keys()`` call per object: about 6 s for a million objects."""
+    found: dict[tuple[int, int], pikepdf.Stream] = {}
     for obj in pdf.objects:
-        if not _is_dict(obj):
+        if not isinstance(obj, pikepdf.Dictionary | pikepdf.Stream):
             continue
-        for key in _FONT_KEYS:
+        try:
+            hits = _READ_WHOLE.intersection(obj.keys())
+        except Exception:  # noqa: S112  (an object whose keys cannot be read is read by nobody)
+            continue
+        for key in hits:
             value = _key(obj, key)
             if isinstance(value, pikepdf.Stream):
-                found.add(value.objgen)
-    return found
-
-
-def _content_streams(pdf: pikepdf.Pdf) -> set[tuple[int, int]]:
-    found: set[tuple[int, int]] = set()
-    for page in pdf.pages:
-        contents = _key(page.obj, "/Contents")
-        for s in contents if isinstance(contents, pikepdf.Array) else [contents]:
-            if isinstance(s, pikepdf.Stream):
-                found.add(s.objgen)
-    return found
+                found.setdefault(value.objgen, value)
+    return list(found.values())
 
 
 def _inflating_stream(pdf: pikepdf.Pdf) -> str | None:
     """Why the file's font, CMap or metadata streams are too big once inflated, or None."""
     from pdfremedy.fixes._bounds import decoded_size  # here to avoid an import cycle
 
-    fonts = _font_streams(pdf)
-    skipped = _content_streams(pdf) - fonts
     total = 0
-    for obj in pdf.objects:
-        if not isinstance(obj, pikepdf.Stream) or obj.objgen in skipped:
-            continue
-        if obj.objgen not in fonts and (
-            _key(obj, "/Type") in _UNREAD_TYPES or _key(obj, "/Subtype") in _UNREAD_SUBTYPES
-        ):
-            continue
-        size = decoded_size(obj, min(MAX_STREAM_BYTES, MAX_STREAMS_BYTES - total))
+    for stream in _read_whole_streams(pdf):
+        size = decoded_size(stream, min(MAX_STREAM_BYTES, MAX_STREAMS_BYTES - total))
         if size > MAX_STREAM_BYTES:
             return (
                 f"a font, CMap or metadata stream inflates to more than {MAX_STREAM_BYTES >> 20} MB"

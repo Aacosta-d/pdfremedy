@@ -181,13 +181,15 @@ def test_entities_in_xmp_are_not_expanded() -> None:
     assert "root:" not in "".join(_title.alt_titles(xml).values())
 
 
-def test_xmp_with_a_dtd_is_left_alone(tmp_path: Path) -> None:
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-16-be"])
+def test_xmp_with_a_dtd_is_left_alone(tmp_path: Path, encoding: str) -> None:
     """XMP forbids DTDs. An unexpanded entity must not end up in /Info/Title as "&e;"."""
     pdf = _doc(lang="en")
     _alt_xmp(pdf, {"x-default": "Annual &e; report"})
     xml = pdf.Root.Metadata.read_bytes().replace(
         b"<x:xmpmeta", b'<!DOCTYPE r [<!ENTITY e SYSTEM "file:///etc/passwd">]><x:xmpmeta', 1
     )
+    xml = xml.decode("utf-8").encode(encoding)
     pdf.Root.Metadata = pdf.make_stream(xml, Type=Name.Metadata, Subtype=Name.XML)
     res = _run(pdf, tmp_path)
     assert not res.changed
