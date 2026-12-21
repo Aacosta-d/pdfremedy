@@ -1,4 +1,5 @@
-"""Refuse files that must not be rewritten: signed, locked, encrypted against changes, too big.
+"""Refuse files that must not be rewritten: signed, locked, encrypted against changes, too big,
+or with font, CMap or metadata streams that inflate far past any real file (decompression bombs).
 
 PDFs are untrusted. Every walk here has a visited set and a depth cap, and every value is
 type-checked, since any key can hold any type.
@@ -16,6 +17,25 @@ from pdfremedy.core.model import Rejected
 
 MAX_FIELD_DEPTH = 64
 MAX_FIELDS = 1_000_000
+# Font files, CMaps, ToUnicode maps and metadata are read whole into memory by pdfminer, lxml and
+# pikepdf. In 334 university PDFs the largest is 1.6 MB and the most in one file is 77 MB, so a
+# stream past these limits is a decompression bomb. See ADR 0008.
+MAX_STREAM_BYTES = 128 * 1024 * 1024
+MAX_STREAMS_BYTES = 512 * 1024 * 1024
+# Streams that are never read whole (images, attachments) or that have their own per-page limit
+# in fixes._bounds, which skips the page instead of the file (page content and forms).
+_UNREAD_TYPES = ("/EmbeddedFile", "/ObjStm", "/XRef")
+_UNREAD_SUBTYPES = ("/Image", "/Form")
+_FONT_KEYS = (
+    "/ToUnicode",
+    "/Encoding",
+    "/FontFile",
+    "/FontFile2",
+    "/FontFile3",
+    "/CIDSet",
+    "/CIDToGIDMap",
+    "/UseCMap",
+)
 
 
 @dataclass(frozen=True)
@@ -154,6 +174,57 @@ def _has_certification(pdf: pikepdf.Pdf) -> bool:
     return _key(perms, "/DocMDP") is not None or _key(perms, "/UR3") is not None
 
 
+def _font_streams(pdf: pikepdf.Pdf) -> set[tuple[int, int]]:
+    """Streams that a font, font descriptor or CMap points to. They are always checked, even if
+    a page also uses them as its content."""
+    found: set[tuple[int, int]] = set()
+    for obj in pdf.objects:
+        if not _is_dict(obj):
+            continue
+        for key in _FONT_KEYS:
+            value = _key(obj, key)
+            if isinstance(value, pikepdf.Stream):
+                found.add(value.objgen)
+    return found
+
+
+def _content_streams(pdf: pikepdf.Pdf) -> set[tuple[int, int]]:
+    found: set[tuple[int, int]] = set()
+    for page in pdf.pages:
+        contents = _key(page.obj, "/Contents")
+        for s in contents if isinstance(contents, pikepdf.Array) else [contents]:
+            if isinstance(s, pikepdf.Stream):
+                found.add(s.objgen)
+    return found
+
+
+def _inflating_stream(pdf: pikepdf.Pdf) -> str | None:
+    """Why the file's font, CMap or metadata streams are too big once inflated, or None."""
+    from pdfremedy.fixes._bounds import decoded_size  # here to avoid an import cycle
+
+    fonts = _font_streams(pdf)
+    skipped = _content_streams(pdf) - fonts
+    total = 0
+    for obj in pdf.objects:
+        if not isinstance(obj, pikepdf.Stream) or obj.objgen in skipped:
+            continue
+        if obj.objgen not in fonts and (
+            _key(obj, "/Type") in _UNREAD_TYPES or _key(obj, "/Subtype") in _UNREAD_SUBTYPES
+        ):
+            continue
+        size = decoded_size(obj, min(MAX_STREAM_BYTES, MAX_STREAMS_BYTES - total))
+        if size > MAX_STREAM_BYTES:
+            return (
+                f"a font, CMap or metadata stream inflates to more than {MAX_STREAM_BYTES >> 20} MB"
+            )
+        total += size
+        if total > MAX_STREAMS_BYTES:
+            return (
+                f"font, CMap and metadata streams inflate to more than {MAX_STREAMS_BYTES >> 20} MB"
+            )
+    return None
+
+
 def check_allowed(path: Path, pdf: pikepdf.Pdf, limits: Limits) -> None:
     """Raise :class:`Rejected` with the reason if ``pdf`` must not be processed.
 
@@ -174,6 +245,9 @@ def check_allowed(path: Path, pdf: pikepdf.Pdf, limits: Limits) -> None:
         raise Rejected("the file has a certification or usage-rights signature (/Perms)")
     if limits.max_pages is not None and len(pdf.pages) > limits.max_pages:
         raise Rejected(f"the file has {len(pdf.pages)} pages, over the limit of {limits.max_pages}")
+    why = _inflating_stream(pdf)
+    if why is not None:
+        raise Rejected(f"{why} (a decompression bomb)")
 
 
 def open_checked(path: Path, limits: Limits) -> pikepdf.Pdf:
