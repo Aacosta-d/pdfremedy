@@ -399,7 +399,7 @@ def _fix_one(
     dst: Path,
     out_dir: Path,
     rel: str,
-    passes: list[Pass],
+    worker: isolated.Worker,
     options: Options,
     limits: Limits,
     timeout: float | None,
@@ -416,14 +416,7 @@ def _fix_one(
             made.append(missing)
             missing = missing.parent
         dst.parent.mkdir(parents=True, exist_ok=True)
-        result = isolated.run_isolated(
-            passes,
-            src,
-            dst,
-            options=options,
-            limits=limits,
-            timeout=timeout,
-        )
+        result = worker.run(src, dst, options=options, limits=limits, timeout=timeout)
     except Exception as e:
         for d in made:  # deepest first; leave no empty folders behind
             with contextlib.suppress(OSError):
@@ -521,22 +514,23 @@ def _fix_folder(
     out_dir.mkdir(exist_ok=True)
     options = Options(lang=lang)
     outcomes: list[folder.FileOutcome] = []
-    for i, name in enumerate(names, 1):
-        o = _fix_one(
-            src / name,
-            out_dir / name,
-            out_dir,
-            name,
-            passes,
-            options,
-            limits,
-            timeout,
-            not no_verify,
-        )
-        outcomes.append(o)
-        status = html_report.status_of(o).label
-        why = f": {report.clean(o.error, 200)}" if o.error else ""
-        typer.echo(f"[{i}/{len(names)}] {report.clean(name)}: {status}{why}", err=True)
+    with isolated.Worker(passes) as worker:
+        for i, name in enumerate(names, 1):
+            o = _fix_one(
+                src / name,
+                out_dir / name,
+                out_dir,
+                name,
+                worker,
+                options,
+                limits,
+                timeout,
+                not no_verify,
+            )
+            outcomes.append(o)
+            status = html_report.status_of(o).label
+            why = f": {report.clean(o.error, 200)}" if o.error else ""
+            typer.echo(f"[{i}/{len(names)}] {report.clean(name)}: {status}{why}", err=True)
 
     mode: html_report.VeraMode = "off" if no_verify else "missing"
     version = None

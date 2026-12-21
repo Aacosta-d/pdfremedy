@@ -224,3 +224,110 @@ def test_killing_the_parent_stops_the_child_and_cleans_up(tmp_path: Path) -> Non
     assert list(out.iterdir()) == []
     hung = subprocess.run(["pgrep", "-f", str(src)], capture_output=True, text=True).stdout
     assert hung.strip() == ""
+
+
+# One child for a whole folder.
+class PidPass(SlowPass):
+    """Records the pid of the process that ran it, and misbehaves on request by file name."""
+
+    name: ClassVar[str] = "pid"
+
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
+        with Path(os.environ["PDFREMEDY_TEST_PIDS"]).open("a", encoding="utf-8") as f:
+            f.write(f"{ctx.source.name} {os.getpid()}\n")
+        if "slow" in ctx.source.name:
+            time.sleep(120)
+        if "die" in ctx.source.name:
+            os._exit(9)
+        return PassResult()
+
+
+def pids(path: Path) -> dict[str, int]:
+    return {
+        line.split()[0]: int(line.split()[1])
+        for line in path.read_text(encoding="utf-8").splitlines()
+    }
+
+
+@pytest.fixture
+def pid_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    log = tmp_path / "pids.txt"
+    monkeypatch.setenv("PDFREMEDY_TEST_PIDS", str(log))
+    monkeypatch.setattr("pdfremedy.fixes.REGISTRY", {"pid": PidPass})
+    return log
+
+
+def folder_in(tmp_path: Path, *names: str) -> Path:
+    src = tmp_path / "in"
+    src.mkdir()
+    for n in names:
+        pdf_with(src, n)
+    return src
+
+
+def test_a_folder_shares_one_child(tmp_path: Path, pid_log: Path) -> None:
+    src = folder_in(tmp_path, "a.pdf", "b.pdf", "c.pdf")
+    out = tmp_path / "out"
+    r = invoke("fix", src, "-o", out, "--no-verify")
+    assert r.exit_code in (0, 1), r.stderr
+    assert len(set(pids(pid_log).values())) == 1
+    assert os.getpid() not in pids(pid_log).values()
+    assert leftovers(out) == []
+
+
+def test_a_timeout_in_the_middle_gives_the_next_file_a_new_child(
+    tmp_path: Path, pid_log: Path
+) -> None:
+    src = folder_in(tmp_path, "a.pdf", "b_slow.pdf", "c.pdf", "d.pdf")
+    out = tmp_path / "out"
+    r = invoke("fix", src, "-o", out, "--timeout", "4", "--no-verify")
+    assert r.exit_code == 3
+    assert "processing took longer than 4 s" in r.stderr
+    p = pids(pid_log)
+    assert p["a.pdf"] != p["c.pdf"] and p["c.pdf"] == p["d.pdf"]
+    assert (out / "a.pdf").exists() and (out / "c.pdf").exists() and (out / "d.pdf").exists()
+    assert not (out / "b_slow.pdf").exists()
+    assert leftovers(out) == []
+
+
+def test_a_dead_child_in_the_middle_gives_the_next_file_a_new_child(
+    tmp_path: Path, pid_log: Path
+) -> None:
+    src = folder_in(tmp_path, "a.pdf", "b_die.pdf", "c.pdf", "d.pdf")
+    out = tmp_path / "out"
+    r = invoke("fix", src, "-o", out, "--no-verify")
+    assert r.exit_code == 2
+    assert "the worker process stopped (exit 9)" in r.stderr
+    p = pids(pid_log)
+    assert p["a.pdf"] != p["c.pdf"] and p["c.pdf"] == p["d.pdf"]
+    assert (out / "c.pdf").exists() and (out / "d.pdf").exists()
+    assert not (out / "b_die.pdf").exists()
+    assert leftovers(out) == []
+
+
+def test_the_child_is_replaced_every_n_files(
+    tmp_path: Path, pid_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(isolated, "RECYCLE_EVERY", 2)
+    src = folder_in(tmp_path, "a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf")
+    r = invoke("fix", src, "-o", tmp_path / "out", "--no-verify")
+    assert r.exit_code in (0, 1), r.stderr
+    p = pids(pid_log)
+    assert p["a.pdf"] == p["b.pdf"] != p["c.pdf"] == p["d.pdf"] != p["e.pdf"]
+
+
+def test_worker_counts_its_starts(tmp_path: Path, pid_log: Path) -> None:
+    from pdfremedy.core.guards import Limits
+    from pdfremedy.core.model import Options
+
+    src = pdf_with(tmp_path, "a.pdf")
+    with isolated.Worker([PidPass()]) as w:
+        assert w.starts == 0 and w.pid is None
+        for _ in range(3):
+            w.run(src, None, options=Options(), limits=Limits(), timeout=None)
+        assert w.starts == 1 and w.pid is not None
+        pid = w.pid
+    assert w.pid is None
+    if os.name == "posix":
+        with pytest.raises(OSError):
+            os.kill(pid, 0)  # the child is gone

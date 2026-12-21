@@ -4,6 +4,10 @@ A hostile file can keep a pass busy for minutes or hours. The child writes only 
 temp folder next to the output. The parent moves the result into place when the child finished
 well, and removes the folder in every case, so a timeout or a crash leaves nothing behind.
 The "spawn" start method behaves the same on Linux, macOS and Windows.
+
+One child can serve many files (:class:`Worker`), so the start-up cost is paid once and not for
+every file. A child that times out or dies is replaced; a healthy one is replaced every
+``RECYCLE_EVERY`` files so that leaks in native libraries cannot add up.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ from pdfremedy.core.pipeline import PipelineResult, run_pipeline
 BASE_SECONDS = 120.0
 SECONDS_PER_PAGE = 5.0
 _GRACE = 5.0  # seconds to wait after terminate() before kill()
+RECYCLE_EVERY = 200  # files one child serves before a new one takes over
 AUTO = math.nan  # timeout value meaning "120 s plus 5 s per page"
 
 
@@ -66,37 +71,38 @@ def auto_timeout(file: Path) -> float:
     return BASE_SECONDS + SECONDS_PER_PAGE * (pages or 0)
 
 
-def _child(
-    conn: Connection,
-    passes: Sequence[Pass],
-    src: Path,
-    out: Path | None,
-    options: Options,
-    limits: Limits,
-    count_pages: bool,
-) -> None:
+def _child(tasks: Connection, conn: Connection, passes: Sequence[Pass]) -> None:
+    """The child's loop: take a task, send the page count if asked, send the answer, repeat."""
     _exit_with_parent()
-    if count_pages:
-        with contextlib.suppress(Exception):
-            conn.send(("pages", _page_count(src, limits)))
-    try:
-        reply: tuple[str, object] = (
-            "ok",
-            run_pipeline(passes, src, out, options=options, limits=limits),
-        )
-    except BaseException as e:
+    while True:
         try:
-            pickle.dumps(e)
-            reply = ("error", e)
+            task = tasks.recv()
+        except (EOFError, OSError):
+            return
+        if task is None:
+            return
+        src, out, options, limits, count_pages = task
+        if count_pages:
+            with contextlib.suppress(Exception):
+                conn.send(("pages", _page_count(src, limits)))
+        try:
+            reply: tuple[str, object] = (
+                "ok",
+                run_pipeline(passes, src, out, options=options, limits=limits),
+            )
+        except BaseException as e:
+            try:
+                pickle.dumps(e)
+                reply = ("error", e)
+            except Exception:
+                reply = ("unsendable", type(e).__name__)
+        try:
+            conn.send(reply)
         except Exception:
-            reply = ("unsendable", type(e).__name__)
-    try:
-        conn.send(reply)
-    except Exception:
-        with contextlib.suppress(Exception):
-            conn.send(("unsendable", "unsendable result"))
-    finally:
-        conn.close()
+            try:
+                conn.send(("unsendable", "unsendable result"))
+            except Exception:
+                return
 
 
 def _exit_with_parent() -> None:
@@ -161,6 +167,145 @@ def _mode_for(dst: Path) -> int:
         return 0o666 & ~umask
 
 
+class Worker:
+    """A child process that runs the pipeline for one file after another.
+
+    Use it as a context manager. The child starts with the first file. After a timeout or a
+    death it is stopped and the next file gets a new one. :attr:`starts` counts the children
+    started and :attr:`pid` is the pid of the current one."""
+
+    def __init__(self, passes: Sequence[Pass]) -> None:
+        self._passes = passes
+        self._proc: BaseProcess | None = None
+        self._conn: Connection | None = None  # replies from the child
+        self._tasks_out: Connection | None = None  # tasks to the child
+        self._tasks = 0
+        self._stack = contextlib.ExitStack()
+        self.starts = 0
+
+    @property
+    def pid(self) -> int | None:
+        return self._proc.pid if self._proc is not None else None
+
+    def __enter__(self) -> Worker:
+        self._stack.enter_context(_signals_exit())
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        try:
+            self._discard()
+        finally:
+            self._stack.close()
+
+    def _ensure(self) -> tuple[Connection, Connection]:
+        if self._proc is not None and self._tasks >= RECYCLE_EVERY:
+            self._discard()
+        if self._proc is None or self._conn is None or self._tasks_out is None:
+            ctx = multiprocessing.get_context("spawn")
+            # Two one-way pipes (a duplex one is a socket on Linux and macOS).
+            task_recv, task_send = ctx.Pipe(duplex=False)
+            reply_recv, reply_send = ctx.Pipe(duplex=False)
+            proc = ctx.Process(target=_child, args=(task_recv, reply_send, self._passes))
+            try:
+                proc.start()
+            except BaseException:
+                for c in (task_recv, task_send, reply_recv, reply_send):
+                    c.close()
+                raise
+            task_recv.close()
+            reply_send.close()  # so that recv() sees the end of the pipe if the child dies
+            self._proc, self._conn, self._tasks_out, self._tasks = (
+                proc,
+                reply_recv,
+                task_send,
+                0,
+            )
+            self.starts += 1
+        return self._tasks_out, self._conn
+
+    def _discard(self) -> int | None:
+        """Stop the child, if any. Returns its exit code."""
+        proc = self._proc
+        conns = (self._conn, self._tasks_out)
+        self._proc = self._conn = self._tasks_out = None
+        for c in conns:
+            if c is not None:
+                with contextlib.suppress(Exception):
+                    c.close()
+        if proc is None:
+            return None
+        _stop(proc)
+        return proc.exitcode
+
+    def run(
+        self,
+        src: Path,
+        dst: Path | None,
+        *,
+        options: Options,
+        limits: Limits,
+        timeout: float | None,
+    ) -> PipelineResult:
+        """Like :func:`run_isolated`, in this worker's child."""
+        if dst is not None and dst.resolve() == src.resolve():
+            raise ValueError("output path must differ from input path")
+        auto = timeout is not None and math.isnan(timeout)
+        limit = BASE_SECONDS if auto else timeout
+        workdir = Path(tempfile.mkdtemp(dir=dst.parent, prefix=".pdfremedy-")) if dst else None
+        out = workdir / "out.pdf" if workdir else None
+        try:
+            answer: tuple[str, object] | None = None
+            timed_out = False
+            clean = False
+            code: int | None = None
+            try:
+                tx, conn = self._ensure()
+                start = time.monotonic()
+                try:
+                    tx.send((src, out, options, limits, auto))
+                    while answer is None:
+                        left = None if limit is None else max(0.0, start + limit - time.monotonic())
+                        if not conn.poll(left):
+                            timed_out = True
+                            break
+                        message = conn.recv()
+                        if message[0] == "pages":
+                            pages = message[1]
+                            limit = BASE_SECONDS + SECONDS_PER_PAGE * (
+                                pages if isinstance(pages, int) else 0
+                            )
+                        else:
+                            answer = message
+                except (EOFError, OSError):
+                    answer = None
+                clean = answer is not None
+            finally:
+                if not clean:  # timeout, death, or an exit while the child is busy
+                    code = self._discard()
+            if timed_out:
+                raise Rejected(f"processing took longer than {_seconds(limit or 0)} s (--timeout)")
+            if answer is None:
+                raise WorkerStopped(f"the worker process stopped (exit {code})")
+            self._tasks += 1
+            payload = answer[1]
+            if isinstance(payload, BaseException):
+                raise payload
+            if not isinstance(payload, PipelineResult):
+                if answer[0] == "unsendable":
+                    self._discard()  # unknown state: do not reuse it
+                raise WorkerError(str(payload))
+            if dst is not None and out is not None:
+                if os.name == "posix":
+                    with contextlib.suppress(OSError):
+                        out.chmod(_mode_for(dst))
+                out.replace(dst)  # atomic (os.replace)
+                return replace(payload, output_path=dst)
+            return payload
+        finally:
+            if workdir is not None:
+                shutil.rmtree(workdir, ignore_errors=True)
+
+
 def run_isolated(
     passes: Sequence[Pass],
     src: Path,
@@ -175,68 +320,5 @@ def run_isolated(
     A timeout raises :class:`Rejected`; nothing is written."""
     if dst is not None and dst.resolve() == src.resolve():
         raise ValueError("output path must differ from input path")
-    with _signals_exit():
-        return _run(passes, src, dst, options=options, limits=limits, timeout=timeout)
-
-
-def _run(
-    passes: Sequence[Pass],
-    src: Path,
-    dst: Path | None,
-    *,
-    options: Options,
-    limits: Limits,
-    timeout: float | None,
-) -> PipelineResult:
-    auto = timeout is not None and math.isnan(timeout)
-    limit = BASE_SECONDS if auto else timeout
-    workdir = Path(tempfile.mkdtemp(dir=dst.parent, prefix=".pdfremedy-")) if dst else None
-    out = workdir / "out.pdf" if workdir else None
-    try:
-        ctx = multiprocessing.get_context("spawn")
-        recv, send = ctx.Pipe(duplex=False)
-        proc = ctx.Process(target=_child, args=(send, passes, src, out, options, limits, auto))
-        try:
-            proc.start()
-            send.close()  # so that recv() sees the end of the pipe if the child dies
-            start = time.monotonic()
-            answer: tuple[str, object] | None = None
-            timed_out = False
-            try:
-                while answer is None:
-                    left = None if limit is None else max(0.0, start + limit - time.monotonic())
-                    if not recv.poll(left):
-                        timed_out = True
-                        break
-                    message = recv.recv()
-                    if message[0] == "pages":
-                        pages = message[1]
-                        limit = BASE_SECONDS + SECONDS_PER_PAGE * (
-                            pages if isinstance(pages, int) else 0
-                        )
-                    else:
-                        answer = message
-            except (EOFError, OSError):
-                answer = None
-            if timed_out:
-                raise Rejected(f"processing took longer than {_seconds(limit or 0)} s (--timeout)")
-        finally:
-            recv.close()
-            _stop(proc)
-        if answer is None:
-            raise WorkerStopped(f"the worker process stopped (exit {proc.exitcode})")
-        payload = answer[1]
-        if isinstance(payload, BaseException):
-            raise payload
-        if not isinstance(payload, PipelineResult):
-            raise WorkerError(str(payload))
-        if dst is not None and out is not None:
-            if os.name == "posix":
-                with contextlib.suppress(OSError):
-                    out.chmod(_mode_for(dst))
-            out.replace(dst)  # atomic (os.replace)
-            return replace(payload, output_path=dst)
-        return payload
-    finally:
-        if workdir is not None:
-            shutil.rmtree(workdir, ignore_errors=True)
+    with Worker(passes) as worker:
+        return worker.run(src, dst, options=options, limits=limits, timeout=timeout)
