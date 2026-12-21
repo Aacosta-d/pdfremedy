@@ -21,6 +21,7 @@ MAX_BYTES = 100 * 1024 * 1024
 USER_AGENT = "pdfremedy-bench/0.1"
 ATTEMPTS = 3
 RETRY_PAUSE_S = 30.0
+CHANGED = "sha256 mismatch (content changed)"
 
 
 @dataclass
@@ -79,7 +80,7 @@ def download_one(
             with tmp.open("rb") as f:
                 if b"%PDF-" not in f.read(1024):
                     return "the server sent something that is not a PDF", False
-            return "sha256 mismatch (content changed)", False
+            return CHANGED, False
         tmp.replace(dest)
         return "", False
     except Exception as exc:
@@ -111,7 +112,7 @@ def download(entries: list[Entry], pdf_dir: Path, timeout: float = 60.0) -> Acqu
             rep.missing.pop(e.id, None)
             if not reason:
                 rep.ok.append(e.id)
-            elif "mismatch" in reason:
+            elif reason == CHANGED:
                 rep.mismatch[e.id] = reason
             else:
                 rep.missing[e.id] = reason

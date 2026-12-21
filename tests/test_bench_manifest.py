@@ -138,7 +138,7 @@ def test_download_stops_retrying_and_reports_the_reason(
 
 @pytest.mark.parametrize(
     "failure",
-    [_http_error(404), urllib.error.URLError(ssl.SSLCertVerificationError("no issuer"))],
+    [_http_error(404), urllib.error.URLError(ssl.SSLCertVerificationError("Hostname mismatch"))],
 )
 def test_download_does_not_retry_a_lasting_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
@@ -147,6 +147,7 @@ def test_download_does_not_retry_a_lasting_failure(
     pauses = _serve(monkeypatch, [failure])
     rep = corpus.download([e], tmp_path)
     assert e.id in rep.missing
+    assert not rep.mismatch
     assert pauses == []
 
 
