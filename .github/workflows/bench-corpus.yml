@@ -48,11 +48,12 @@ jobs:
         with:
           path: bench/corpus/pdfs
           key: v3-corpus-${{ hashFiles('bench/corpus/manifest.csv') }}-${{ github.run_id }}
-      # Fails on any regression or error, or if more than 15% of the manifest is
+      # Runs every pass, so a pass that breaks rendering, text or structure on a real file
+      # fails the job. Fails on any regression or error, or if more than 15% of the manifest is
       # unavailable (ADR 0002, "Corpus files that change").
       - name: Run the bench
         run: >
-          uv run python -m bench run --passes none --jobs 4
+          uv run python -m bench run --passes all --jobs 4
           --max-unavailable 0.15 --out bench/results-ci
       - name: Upload results
         if: always()
