@@ -94,3 +94,20 @@ On text: pdfminer.six orders text by layout analysis (`LAParams`). poppler's `pd
 ## Comparing qpdf warnings after a rewrite
 
 Saving a PDF renumbers its objects, so object numbers are removed from `qpdf --check` warnings before they are compared. The number of warnings of each kind still counts. The first run with real passes rewrote most of the corpus and reported no qpdf regression.
+
+## Corpus files that change (2026-12-21)
+
+The first scheduled CI run (2026-12-21) failed: 39 of 334 files were unavailable, over the 5% limit. Downloading those 39 again from another network showed three causes.
+
+- 19 files had really changed since the manifest was made. Most are catalog pages that the site generates again on a schedule. 15 of the 19 kept their exact size. We compared four of those 15: the text was identical and about 90 bytes differed. In the one inspected in detail, those were the dates and the document ID.
+- 15 files failed to download: 502 errors, timeouts, an unreachable network and certificate errors. Ten of them downloaded correctly from the other network.
+- 5 files were reported as changed but were not. The runner received different content from the server than the other network did.
+
+The workflow saved its cache only after a complete download, and a complete download is no longer possible, so the cache would never have been saved.
+
+Decisions:
+
+- **The hash rule stays.** A changed file is never accepted, even if only its dates changed, because results are compared per file between runs.
+- **The cache keeps every verified file**, and each run asks only for the ones it lacks. A file that was cached survives a later change at its URL. The job runs twice a week because GitHub deletes caches unused for 7 days.
+- **Temporary failures get three attempts**, and a response that is not a PDF is reported as such.
+- **The CI limit for unavailable files goes from 5% to 15%.** The 19 changed files are 5.7% on their own, so 5% could not be met again. This limit only guards the sample size. Regressions and errors still fail the job at one file. Local runs keep the limit at zero, and the published numbers come from local runs with the full corpus.

@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
+import ssl
+import urllib.error
+from email.message import Message
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -82,6 +87,78 @@ def test_download_rejects_non_http_scheme(tmp_path: Path) -> None:
     rep = corpus.download([e], tmp_path)
     assert e.id in rep.missing
     assert not (tmp_path / e.path).exists()
+
+
+def _serve(monkeypatch: pytest.MonkeyPatch, replies: list[Any]) -> list[float]:
+    """Answer each request with the next reply; return the list that records the pauses."""
+    pauses: list[float] = []
+
+    def fake(req: Any, timeout: float) -> Any:
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return io.BytesIO(reply)
+
+    monkeypatch.setattr(corpus.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(corpus.time, "sleep", pauses.append)
+    return pauses
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://example.org/a", code, "reason", Message(), None)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [_http_error(502), _http_error(429), urllib.error.URLError(TimeoutError()), TimeoutError()],
+)
+def test_download_retries_a_temporary_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    data = b"%PDF-1.7 a"
+    e = _entry("a.pdf", data)
+    pauses = _serve(monkeypatch, [failure, data])
+    rep = corpus.download([e], tmp_path)
+    assert rep.ok == [e.id]
+    assert not rep.missing
+    assert (tmp_path / e.path).read_bytes() == data
+    assert len(pauses) == 1
+
+
+def test_download_stops_retrying_and_reports_the_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = _entry("a.pdf", b"%PDF-1.7 a")
+    replies: list[Any] = [_http_error(502) for _ in range(corpus.ATTEMPTS)]
+    _serve(monkeypatch, replies)
+    rep = corpus.download([e], tmp_path)
+    assert replies == []
+    assert "502" in rep.missing[e.id]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [_http_error(404), urllib.error.URLError(ssl.SSLCertVerificationError("no issuer"))],
+)
+def test_download_does_not_retry_a_lasting_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    e = _entry("a.pdf", b"%PDF-1.7 a")
+    pauses = _serve(monkeypatch, [failure])
+    rep = corpus.download([e], tmp_path)
+    assert e.id in rep.missing
+    assert pauses == []
+
+
+def test_download_tells_a_changed_pdf_from_a_page_that_is_not_a_pdf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changed, blocked = _entry("a.pdf", b"%PDF-1.7 a"), _entry("b.pdf", b"%PDF-1.7 b")
+    _serve(monkeypatch, [b"%PDF-1.7 new", b"<html>Access denied</html>"])
+    rep = corpus.download([changed, blocked], tmp_path)
+    assert list(rep.mismatch) == [changed.id]
+    assert "not a PDF" in rep.missing[blocked.id]
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
 
 
 def test_quarantine(tmp_path: Path) -> None:

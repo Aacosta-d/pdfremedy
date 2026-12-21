@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import shutil
+import ssl
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +19,8 @@ from bench.manifest import Entry, sha256_file
 
 MAX_BYTES = 100 * 1024 * 1024
 USER_AGENT = "pdfremedy-bench/0.1"
+ATTEMPTS = 3
+RETRY_PAUSE_S = 30.0
 
 
 @dataclass
@@ -39,10 +45,22 @@ def _place(tmp: Path, dest: Path, expected_sha: str) -> bool:
     return True
 
 
-def download_one(entry: Entry, dest: Path, timeout: float, max_bytes: int = MAX_BYTES) -> str:
-    """Download one entry. Returns "" on success or a short reason."""
+def _is_temporary(exc: Exception) -> bool:
+    """Whether the same request may work a little later."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (408, 429) or exc.code >= 500
+    if isinstance(exc, urllib.error.URLError):
+        return not isinstance(exc.reason, ssl.SSLCertVerificationError)
+    return isinstance(exc, (OSError, http.client.HTTPException))
+
+
+def download_one(
+    entry: Entry, dest: Path, timeout: float, max_bytes: int = MAX_BYTES
+) -> tuple[str, bool]:
+    """Download one entry. Returns ("", False) on success, or a short reason and whether
+    it is worth trying again."""
     if urlparse(entry.url).scheme not in ("http", "https"):
-        return "unsupported URL scheme"
+        return "unsupported URL scheme", False
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=dest.parent, prefix=".dl-", suffix=".tmp")
     tmp = Path(name)
@@ -54,34 +72,52 @@ def download_one(entry: Entry, dest: Path, timeout: float, max_bytes: int = MAX_
             while block := resp.read(1 << 16):
                 size += len(block)
                 if size > max_bytes:
-                    return f"larger than {max_bytes} bytes"
+                    return f"larger than {max_bytes} bytes", False
                 h.update(block)
                 out.write(block)
         if h.hexdigest() != entry.sha256:
-            return "sha256 mismatch (content changed)"
+            with tmp.open("rb") as f:
+                if b"%PDF-" not in f.read(1024):
+                    return "the server sent something that is not a PDF", False
+            return "sha256 mismatch (content changed)", False
         tmp.replace(dest)
-        return ""
+        return "", False
     except Exception as exc:
-        return f"{type(exc).__name__}: {exc}"
+        return f"{type(exc).__name__}: {exc}", _is_temporary(exc)
     finally:
         if tmp.exists():
             tmp.unlink()
 
 
 def download(entries: list[Entry], pdf_dir: Path, timeout: float = 60.0) -> AcquireReport:
+    """Fetch what is not in ``pdf_dir`` yet. Temporary failures are tried again at the end,
+    after a pause, so a slow or restarting server gets some time."""
     rep = AcquireReport()
+    todo: list[Entry] = []
     for e in entries:
         dest = pdf_dir / e.path
         if dest.is_file() and sha256_file(dest) == e.sha256:
             rep.already.append(e.id)
-            continue
-        reason = download_one(e, dest, timeout)
-        if not reason:
-            rep.ok.append(e.id)
-        elif "mismatch" in reason:
-            rep.mismatch[e.id] = reason
         else:
-            rep.missing[e.id] = reason
+            todo.append(e)
+    for attempt in range(ATTEMPTS):
+        if not todo:
+            break
+        if attempt:
+            time.sleep(RETRY_PAUSE_S)
+        again: list[Entry] = []
+        for e in todo:
+            reason, temporary = download_one(e, pdf_dir / e.path, timeout)
+            rep.missing.pop(e.id, None)
+            if not reason:
+                rep.ok.append(e.id)
+            elif "mismatch" in reason:
+                rep.mismatch[e.id] = reason
+            else:
+                rep.missing[e.id] = reason
+                if temporary:
+                    again.append(e)
+        todo = again
     return rep
 
 

@@ -3,7 +3,9 @@ name: Bench (full corpus)
 on:
   workflow_dispatch:
   schedule:
-    - cron: "17 5 * * 1"
+    # Twice a week: GitHub deletes caches that go unused for 7 days, and a weekly
+    # schedule that starts a few hours late would lose the corpus.
+    - cron: "17 5 * * 1,4"
 
 permissions:
   contents: read
@@ -27,32 +29,31 @@ jobs:
       - uses: ./.github/actions/setup-verapdf
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --locked
+      # The cache keeps every file that was ever verified, even if its URL later changes.
+      # Each run saves a new cache, because an existing one cannot be updated.
       - name: Restore corpus cache
-        id: corpus
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bench/corpus/pdfs
-          key: v2-corpus-${{ hashFiles('bench/corpus/manifest.csv') }}
-      # Only on a cache miss. Every file is checked against its sha256; a changed file is
-      # never accepted. The step fails if any file is missing or changed.
-      - name: Download corpus
-        id: download
-        if: steps.corpus.outputs.cache-hit != 'true'
+          key: v3-corpus-${{ hashFiles('bench/corpus/manifest.csv') }}-${{ github.run_id }}
+          restore-keys: v3-corpus-${{ hashFiles('bench/corpus/manifest.csv') }}-
+      # Only asks for files the cache lacks. Every file is checked against its sha256; a
+      # changed file is never accepted. Exits 1 if any file is missing or changed; the
+      # bench step decides whether too many are.
+      - name: Download missing corpus files
         continue-on-error: true
         run: uv run python -m bench corpus download
-      # Save the cache even if the bench run below fails, but only after a complete,
-      # fully verified download.
       - name: Save corpus cache
-        if: steps.corpus.outputs.cache-hit != 'true' && steps.download.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bench/corpus/pdfs
-          key: v2-corpus-${{ hashFiles('bench/corpus/manifest.csv') }}
-      # Fails if more than 5% of the manifest is unavailable (URLs rot).
+          key: v3-corpus-${{ hashFiles('bench/corpus/manifest.csv') }}-${{ github.run_id }}
+      # Fails on any regression or error, or if more than 15% of the manifest is
+      # unavailable (ADR 0002, "Corpus files that change").
       - name: Run the bench
         run: >
           uv run python -m bench run --passes none --jobs 4
-          --max-unavailable 0.05 --out bench/results-ci
+          --max-unavailable 0.15 --out bench/results-ci
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

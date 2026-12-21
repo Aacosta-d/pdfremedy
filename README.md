@@ -186,7 +186,7 @@ uv run python -m bench diff A.json B.json         # markdown diff of two runs
 
 The corpus PDFs are not committed. Needs `pdftoppm`, `pdftotext`, `pdfinfo`, `qpdf` and veraPDF on `PATH`.
 `bench run` exits nonzero on any regression or error. CI runs it over generated fixtures
-(`python -m bench.fixtures.make <dir>`); a separate weekly workflow runs the full corpus.
+(`python -m bench.fixtures.make <dir>`); a separate workflow runs the full corpus twice a week.
 
 ## License
 
