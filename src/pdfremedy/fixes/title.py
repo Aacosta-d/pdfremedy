@@ -71,6 +71,14 @@ class TitlePass:
         metadata = get(pdf.Root, "/Metadata")
         if metadata is not None and not isinstance(metadata, pikepdf.Stream):
             return _stop("/Metadata is not a stream; left alone.")
+        if metadata is not None:
+            try:
+                head = metadata.read_bytes()
+            except Exception:
+                head = b""
+            if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+                # XMP does not allow a DTD, and an entity left unexpanded would become "&e;".
+                return _stop("The XMP metadata has a DTD, which XMP does not allow; left alone.")
         info = pdf.trailer.get("/Info")
         if info is not None and not is_dict(info):
             return _stop("/Info is not a dictionary; left alone.")

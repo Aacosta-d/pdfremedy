@@ -181,6 +181,21 @@ def test_entities_in_xmp_are_not_expanded() -> None:
     assert "root:" not in "".join(_title.alt_titles(xml).values())
 
 
+def test_xmp_with_a_dtd_is_left_alone(tmp_path: Path) -> None:
+    """XMP forbids DTDs. An unexpanded entity must not end up in /Info/Title as "&e;"."""
+    pdf = _doc(lang="en")
+    _alt_xmp(pdf, {"x-default": "Annual &e; report"})
+    xml = pdf.Root.Metadata.read_bytes().replace(
+        b"<x:xmpmeta", b'<!DOCTYPE r [<!ENTITY e SYSTEM "file:///etc/passwd">]><x:xmpmeta', 1
+    )
+    pdf.Root.Metadata = pdf.make_stream(xml, Type=Name.Metadata, Subtype=Name.XML)
+    res = _run(pdf, tmp_path)
+    assert not res.changed
+    assert any("DTD" in n.message for n in res.results["title"].pending)
+    with pikepdf.open(tmp_path / "out.pdf") as out:
+        assert "/Title" not in out.docinfo
+
+
 def test_does_not_stamp_producer_or_dates(tmp_path: Path) -> None:
     _run(_doc(), tmp_path, title=TITLE)
     st_ = _state(tmp_path / "out.pdf")
