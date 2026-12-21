@@ -13,7 +13,8 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "pdfminer-six>=20240706",
+    "lxml>=6.1",  # pikepdf allows >=4.8; 6.1 fixes CVE-2026-41066
+    "pdfminer-six>=20251230",  # 20251107 and 20251230 fix CVE-2025-64512 and CVE-2025-70559
     "pikepdf>=9",
     "py3langid>=0.4.0",
     "typer>=0.12",
@@ -28,7 +29,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 bench = [
-    "pdfminer.six>=20240706",
+    "pdfminer.six>=20251230",
     "pillow>=10",
 ]
 dev = [

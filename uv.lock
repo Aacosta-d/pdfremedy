@@ -931,6 +931,7 @@ name = "pdfremedy"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "lxml" },
     { name = "pdfminer-six" },
     { name = "pikepdf" },
     { name = "py3langid" },
@@ -954,7 +955,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "pdfminer-six", specifier = ">=20240706" },
+    { name = "lxml", specifier = ">=6.1" },
+    { name = "pdfminer-six", specifier = ">=20251230" },
     { name = "pikepdf", specifier = ">=9" },
     { name = "py3langid", specifier = ">=0.4.0" },
     { name = "typer", specifier = ">=0.12" },
@@ -962,12 +964,12 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 bench = [
-    { name = "pdfminer-six", specifier = ">=20240706" },
+    { name = "pdfminer-six", specifier = ">=20251230" },
     { name = "pillow", specifier = ">=10" },
 ]
 dev = [
     { name = "hypothesis", specifier = ">=6" },
-    { name = "pdfminer-six", specifier = ">=20240706" },
+    { name = "pdfminer-six", specifier = ">=20251230" },
     { name = "pillow", specifier = ">=10" },
     { name = "pyright", specifier = ">=1.1.380" },
     { name = "pytest", specifier = ">=8" },
