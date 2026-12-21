@@ -3,7 +3,7 @@
 A deterministic (no AI) Python tool that fixes PDF/UA-1 accessibility failures that need no
 human judgment.
 
-**Status: pre-alpha.** `check` and `fix` work, with eight passes. Not on PyPI yet.
+**Status: pre-alpha.** `check` and `fix` work, with nine passes. Not on PyPI yet.
 Expect rough edges and changes.
 
 ## Install
@@ -70,7 +70,7 @@ Options for `fix`: `--lang TAG`, `--title TEXT` (up to 200 characters; `check` t
 `--skip NAME` (repeatable), `--dry-run`, `--force` (overwrite an existing output), `--no-verify` (skip veraPDF), `--json`, `--max-pages N`, `--max-mb N`
 (0 means no limit; it must be a finite number). The output can never be the input file, also through a link. A new output file gets the permissions a new file normally gets. With `--force` the file keeps its old permissions.
 
-Files with a signature that has a value are rejected, wherever it sits: in the form fields or in a widget on a page. An empty signature field is fine. If the form is too deep to search, the file is rejected too. Pages with an unusually large amount of content (many nested form draws, or content that inflates to hundreds of megabytes) are not read, and the report says so.
+Files with a signature that has a value are rejected, wherever it sits: in the form fields or in a widget on a page. An empty signature field is fine. If the form is too deep to search, the file is rejected too. Pages with an unusually large amount of content (many nested form draws, or content that inflates to hundreds of megabytes) are not read, and the report says so. A file whose fonts, CMaps or metadata inflate past 128 MB (512 MB together) is rejected as a decompression bomb; no real file comes close.
 
 Output on a document made with LibreOffice (descriptions are cut here; the tool prints more):
 
