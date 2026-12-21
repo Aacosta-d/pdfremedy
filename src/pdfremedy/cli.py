@@ -21,10 +21,10 @@ from typing import NoReturn
 import pikepdf
 import typer
 
-from pdfremedy import __version__, fixes, folder, html_report, report, verapdf
+from pdfremedy import __version__, fixes, folder, html_report, isolated, report, verapdf
 from pdfremedy.core.guards import Limits
 from pdfremedy.core.model import Options, Pass, Rejected
-from pdfremedy.core.pipeline import PipelineResult, run_pipeline
+from pdfremedy.core.pipeline import PipelineResult
 from pdfremedy.fixes._title import validate_title
 from pdfremedy.fixes.lang import is_valid_lang
 
@@ -35,6 +35,11 @@ EXIT_OK, EXIT_REMAINS, EXIT_ERROR, EXIT_REJECTED = 0, 1, 2, 3
 _JSON = typer.Option(False, "--json", help="Print a JSON report to stdout, nothing else.")
 _MAX_PAGES = typer.Option(5000, "--max-pages", help="Reject files with more pages. 0 = no limit.")
 _MAX_MB = typer.Option(100.0, "--max-mb", help="Reject files larger than this. 0 = no limit.")
+_TIMEOUT = typer.Option(
+    "auto",
+    "--timeout",
+    help="Seconds allowed per file. auto = 120 + 5 per page. 0 = no limit.",
+)
 
 
 def _version_callback(value: bool) -> None:
@@ -86,6 +91,23 @@ def _limits(max_pages: int, max_mb: float) -> Limits:
     )
 
 
+def _timeout(value: str) -> float | None:
+    """The --timeout value: seconds, None for no limit, or math.nan for ``auto``."""
+    if value.strip().lower() == "auto":
+        return math.nan
+    try:
+        seconds = float(value)
+    except ValueError:
+        _fail(f"--timeout must be auto or a number of seconds, not {value!r}.")
+    if not math.isfinite(seconds) or seconds < 0:
+        _fail("--timeout must be auto, 0, or a positive, finite number of seconds.")
+    return seconds or None
+
+
+def _seconds_for(file: Path, timeout: float | None) -> float | None:
+    return isolated.auto_timeout(file) if timeout is not None and math.isnan(timeout) else timeout
+
+
 def _title_option(title: str | None) -> str | None:
     if title is None:
         return None
@@ -127,14 +149,30 @@ def _classify(e: Exception, file: Path) -> tuple[str, int]:
         return f"{e.strerror or 'I/O error'}: {e.filename or ''}".strip(), EXIT_ERROR
     if isinstance(e, ValueError):
         return str(e), EXIT_ERROR
+    if isinstance(e, isolated.WorkerStopped):
+        return f"unexpected: {e}", EXIT_ERROR
+    if isinstance(e, isolated.WorkerError):
+        return f"unexpected {e.type_name} while processing {file}.", EXIT_ERROR
     return f"unexpected {type(e).__name__} while processing {file}.", EXIT_ERROR
 
 
 def _run(
-    passes: list[Pass], file: Path, out: Path | None, options: Options, limits: Limits
+    passes: list[Pass],
+    file: Path,
+    out: Path | None,
+    options: Options,
+    limits: Limits,
+    timeout: float | None,
 ) -> PipelineResult:
     try:
-        return run_pipeline(passes, file, out, options=options, limits=limits)
+        return isolated.run_isolated(
+            passes,
+            file,
+            out,
+            options=options,
+            limits=limits,
+            timeout=_seconds_for(file, timeout),
+        )
     except Exception as e:
         message, code = _classify(e, file)
         _fail(message, code)
@@ -190,13 +228,17 @@ def check(
     json_out: bool = _JSON,
     max_pages: int = _MAX_PAGES,
     max_mb: float = _MAX_MB,
+    timeout: str = _TIMEOUT,
 ) -> None:
     """Show what fix would change, and which PDF/UA-1 rules fail (needs veraPDF)."""
     _check_input(file)
     limits = _limits(max_pages, max_mb)
+    limit = _timeout(timeout)
     if lang is not None and not is_valid_lang(lang):
         _fail(f"--lang {lang!r} is not a valid BCP 47 language tag.")
-    result = _run(_passes([]), file, None, Options(lang=lang, title=_title_option(title)), limits)
+    result = _run(
+        _passes([]), file, None, Options(lang=lang, title=_title_option(title)), limits, limit
+    )
     exe, ver, before, err = _vera(file)
     v = report.Verification(exe is not None, ver, before, None, err)
     fixable = {r for make in fixes.REGISTRY.values() for r in make().rules}
@@ -249,6 +291,7 @@ def fix(
     json_out: bool = _JSON,
     max_pages: int = _MAX_PAGES,
     max_mb: float = _MAX_MB,
+    timeout: str = _TIMEOUT,
 ) -> None:
     """Fix what needs no human judgment and write a new file, or a folder of them."""
     passes = _passes(skip)
@@ -268,11 +311,13 @@ def fix(
             report_path=report_path,
             json_out=json_out,
             limits=_limits(max_pages, max_mb),
+            timeout=_timeout(timeout),
         )
     if recursive or report_path is not None:
         _fail("--recursive and --report only work when the input is a folder.")
     _check_input(file)
     limits = _limits(max_pages, max_mb)
+    limit = _timeout(timeout)
     if lang is not None and not is_valid_lang(lang):
         _fail(f"--lang {lang!r} is not a valid BCP 47 language tag.")
     if output is None and not dry_run:
@@ -287,7 +332,9 @@ def fix(
         if output.exists() and not force and not dry_run:
             _fail(f"{output} exists. Use --force to overwrite it.")
     target = None if dry_run else output
-    result = _run(passes, file, target, Options(lang=lang, title=_title_option(title)), limits)
+    result = _run(
+        passes, file, target, Options(lang=lang, title=_title_option(title)), limits, limit
+    )
 
     v = report.Verification(False)
     if target is not None and not no_verify:
@@ -359,6 +406,7 @@ def _fix_one(
     passes: list[Pass],
     options: Options,
     limits: Limits,
+    timeout: float | None,
     verify: bool,
 ) -> folder.FileOutcome:
     """Fix one file of a folder. An error is recorded, not raised."""
@@ -372,7 +420,14 @@ def _fix_one(
             made.append(missing)
             missing = missing.parent
         dst.parent.mkdir(parents=True, exist_ok=True)
-        result = run_pipeline(passes, src, dst, options=options, limits=limits)
+        result = isolated.run_isolated(
+            passes,
+            src,
+            dst,
+            options=options,
+            limits=limits,
+            timeout=_seconds_for(src, timeout),
+        )
     except Exception as e:
         for d in made:  # deepest first; leave no empty folders behind
             with contextlib.suppress(OSError):
@@ -430,6 +485,7 @@ def _fix_folder(
     report_path: Path | None,
     json_out: bool,
     limits: Limits,
+    timeout: float | None,
 ) -> NoReturn:
     if lang is not None and not is_valid_lang(lang):
         _fail(f"--lang {lang!r} is not a valid BCP 47 language tag.")
@@ -471,7 +527,15 @@ def _fix_folder(
     outcomes: list[folder.FileOutcome] = []
     for i, name in enumerate(names, 1):
         o = _fix_one(
-            src / name, out_dir / name, out_dir, name, passes, options, limits, not no_verify
+            src / name,
+            out_dir / name,
+            out_dir,
+            name,
+            passes,
+            options,
+            limits,
+            timeout,
+            not no_verify,
         )
         outcomes.append(o)
         status = html_report.status_of(o).label

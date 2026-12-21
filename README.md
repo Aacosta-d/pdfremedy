@@ -67,8 +67,8 @@ pdfremedy fix report.pdf --dry-run       # show the changes only
 ```
 
 Options for `fix`: `--lang TAG`, `--title TEXT` (up to 200 characters; `check` takes both too),
-`--skip NAME` (repeatable), `--dry-run`, `--force` (overwrite an existing output), `--no-verify` (skip veraPDF), `--json`, `--max-pages N`, `--max-mb N`
-(0 means no limit; it must be a finite number). The output can never be the input file, also through a link. A new output file gets the permissions a new file normally gets. With `--force` the file keeps its old permissions.
+`--skip NAME` (repeatable), `--dry-run`, `--force` (overwrite an existing output), `--no-verify` (skip veraPDF), `--json`, `--max-pages N`, `--max-mb N`, `--timeout SECONDS`
+(0 means no limit; it must be a finite number). `--timeout` (also on `check`, and per file for a folder) stops a file that takes too long and rejects it, with nothing written. The default, `auto`, allows 120 seconds plus 5 seconds per page. The output can never be the input file, also through a link. A new output file gets the permissions a new file normally gets. With `--force` the file keeps its old permissions.
 
 Files with a signature that has a value are rejected, wherever it sits: in the form fields or in a widget on a page. An empty signature field is fine. If the form is too deep to search, the file is rejected too. Pages with an unusually large amount of content (many nested form draws, or content that inflates to hundreds of megabytes) are not read, and the report says so. A file whose fonts, CMaps or metadata inflate past 128 MB (512 MB together) is rejected as a decompression bomb; no real file comes close.
 

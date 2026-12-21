@@ -150,6 +150,15 @@ class DonePass:
         return PassResult()
 
 
+# Passes run in a child process, so a test pass must be importable: no classes inside tests.
+class Touch(DonePass):
+    name: ClassVar[str] = "touch"
+
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
+        pdf.docinfo["/Author"] = String("x")
+        return PassResult(changes=(Note("touched"),))
+
+
 @pytest.fixture
 def only_done(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("pdfremedy.fixes.REGISTRY", {"done": DonePass})
@@ -354,13 +363,6 @@ def test_verification_compares_before_and_after(
 def test_a_rule_that_gets_worse_warns_and_exits_1(
     tmp_path: Path, only_done: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class Touch(DonePass):
-        name: ClassVar[str] = "touch"
-
-        def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
-            pdf.docinfo["/Author"] = String("x")
-            return PassResult(changes=(Note("touched"),))
-
     monkeypatch.setattr("pdfremedy.fixes.REGISTRY", {"touch": Touch})
     monkeypatch.setenv(verapdf.ENV_VAR, fake_vera(tmp_path, {"7.1-3": 1}, {"7.1-3": 2, "5-1": 1}))
     r = invoke("fix", english_pdf(tmp_path), "-o", tmp_path / "o.pdf")
@@ -401,6 +403,13 @@ def test_fix_json_stdout_is_only_json(tmp_path: Path) -> None:
 HOSTILE = "evil\x1b]0;pwned\x07\x1b[31m red ‮txt⁦ \x00end\r\nnext"
 
 
+class Hostile(DonePass):
+    name: ClassVar[str] = "hostile"
+
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
+        return PassResult(changes=(Note(HOSTILE, 1),), pending=(Note(HOSTILE),))
+
+
 def test_clean_strips_escapes_and_bidi() -> None:
     out = clean(HOSTILE)
     assert "\x1b" not in out and "\x07" not in out and "‮" not in out and "\x00" not in out
@@ -412,12 +421,6 @@ def test_clean_strips_escapes_and_bidi() -> None:
 def test_hostile_text_never_reaches_the_terminal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class Hostile(DonePass):
-        name: ClassVar[str] = "hostile"
-
-        def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
-            return PassResult(changes=(Note(HOSTILE, 1),), pending=(Note(HOSTILE),))
-
     monkeypatch.setattr("pdfremedy.fixes.REGISTRY", {"hostile": Hostile})
     # Windows does not allow control characters in file names.
     src = english_pdf(tmp_path, name="ab.pdf" if sys.platform == "win32" else "a\x1b[2Jb.pdf")

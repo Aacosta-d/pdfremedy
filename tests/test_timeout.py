@@ -1,0 +1,141 @@
+"""--timeout: a file that takes too long is rejected, and nothing is left behind."""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pikepdf
+import pytest
+from builders import EN, add_page, new_pdf, paragraph, save, text_ops
+from typer.testing import CliRunner
+
+from pdfremedy import isolated, verapdf
+from pdfremedy.cli import app
+from pdfremedy.core.model import Context, PassResult
+
+runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def no_vera(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(verapdf.ENV_VAR, "/nonexistent/verapdf")
+
+
+def invoke(*args: str | Path) -> Any:
+    return runner.invoke(app, [str(a) for a in args])
+
+
+def pdf_with(tmp_path: Path, name: str, pages: int = 1) -> Path:
+    pdf = new_pdf()
+    for _ in range(pages):
+        add_page(pdf, text_ops(paragraph(EN, 2400)[:40]))
+    return save(pdf, tmp_path / name)
+
+
+# Passes are pickled into the child, so they live at module level.
+class SlowPass:
+    name: ClassVar[str] = "slow"
+    rules: ClassVar[tuple[str, ...]] = ()
+
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
+        if "slow" in ctx.source.name:
+            time.sleep(120)
+        return PassResult()
+
+
+class CrashPass(SlowPass):
+    name: ClassVar[str] = "crash"
+
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
+        os._exit(7)
+
+
+@pytest.fixture
+def slow(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pdfremedy.fixes.REGISTRY", {"slow": SlowPass})
+
+
+def leftovers(folder: Path) -> list[str]:
+    return sorted(p.name for p in folder.rglob("*") if p.name.startswith(".pdfremedy"))
+
+
+def test_auto_is_120_plus_5_per_page(tmp_path: Path) -> None:
+    assert isolated.auto_timeout(pdf_with(tmp_path, "a.pdf", pages=3)) == 135
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(b"not a pdf")
+    assert isolated.auto_timeout(bad) == 120
+    assert isolated.auto_timeout(tmp_path / "missing.pdf") == 120
+
+
+@pytest.mark.parametrize("value", ["-1", "inf", "-inf", "nan", "abc", ""])
+def test_bad_timeout_values_exit_2(tmp_path: Path, value: str) -> None:
+    src = pdf_with(tmp_path, "a.pdf")
+    for args in (["check", src], ["fix", src, "-o", tmp_path / "o.pdf"]):
+        r = invoke(*args, "--timeout", value)
+        assert r.exit_code == 2 and "--timeout" in r.stderr
+    assert not (tmp_path / "o.pdf").exists()
+
+
+def test_timeout_rejects_and_writes_nothing(tmp_path: Path, slow: None) -> None:
+    src = pdf_with(tmp_path, "slow.pdf")
+    out = tmp_path / "out"
+    out.mkdir()
+    r = invoke("fix", src, "-o", out / "o.pdf", "--timeout", "4")
+    assert r.exit_code == 3
+    assert "file rejected, nothing written: processing took longer than 4 s (--timeout)" in (
+        r.stderr
+    )
+    assert list(out.iterdir()) == []
+
+
+def test_check_and_dry_run_time_out_too(tmp_path: Path, slow: None) -> None:
+    src = pdf_with(tmp_path, "slow.pdf")
+    assert invoke("check", src, "--timeout", "4").exit_code == 3
+    assert invoke("fix", src, "--dry-run", "--timeout", "4").exit_code == 3
+    assert leftovers(tmp_path) == []
+
+
+def test_a_folder_goes_on_after_a_timeout(tmp_path: Path, slow: None) -> None:
+    src = tmp_path / "in"
+    src.mkdir()
+    pdf_with(src, "a.pdf")
+    pdf_with(src, "slow.pdf")
+    pdf_with(src, "z.pdf")
+    out = tmp_path / "out"
+    r = invoke("fix", src, "-o", out, "--timeout", "4", "--no-verify")
+    assert r.exit_code == 3
+    assert "processing took longer than 4 s" in r.stderr
+    assert (out / "a.pdf").exists() and (out / "z.pdf").exists()
+    assert not (out / "slow.pdf").exists()
+    assert leftovers(out) == []
+
+
+def test_zero_means_no_limit_and_a_normal_file_is_written(tmp_path: Path) -> None:
+    src = pdf_with(tmp_path, "a.pdf")
+    r = invoke("fix", src, "-o", tmp_path / "o.pdf", "--timeout", "0")
+    assert r.exit_code in (0, 1) and (tmp_path / "o.pdf").exists()
+    assert leftovers(tmp_path) == []
+
+
+def test_a_dead_worker_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pdfremedy.fixes.REGISTRY", {"crash": CrashPass})
+    src = pdf_with(tmp_path, "a.pdf")
+    r = invoke("fix", src, "-o", tmp_path / "o.pdf")
+    assert r.exit_code == 2
+    assert "unexpected: the worker process stopped (exit 7)" in r.stderr
+    assert not (tmp_path / "o.pdf").exists() and leftovers(tmp_path) == []
+
+
+def test_force_keeps_the_mode_of_the_replaced_file(tmp_path: Path) -> None:
+    if os.name != "posix":
+        pytest.skip("POSIX permissions")
+    src = pdf_with(tmp_path, "a.pdf")
+    out = tmp_path / "o.pdf"
+    out.write_bytes(b"old")
+    out.chmod(0o640)
+    assert invoke("fix", src, "-o", out, "--force").exit_code in (0, 1)
+    assert out.stat().st_mode & 0o777 == 0o640
+    assert pikepdf.open(out).pages
