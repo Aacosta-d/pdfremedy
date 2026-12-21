@@ -31,4 +31,12 @@ Two more problems were not in the code:
 
 ## Results
 
-With decisions 1 to 3, the four inflating-stream files are rejected in about 1 s and use 76 MB of memory. No corpus file is newly rejected: of the 334, only the one locked against changes is refused, as before. The guard adds about 0.06 s per corpus file. A bomb in an object stream does no harm because qpdf reads it only when it is needed. Decision 4 is recorded here when it is merged.
+With decisions 1 to 3, the four inflating-stream files are rejected in about 1 s and use 76 MB of memory. No corpus file is newly rejected: of the 334, only the one locked against changes is refused, as before. The guard adds about 0.06 s per corpus file. A bomb in an object stream does no harm because qpdf reads it only when it is needed.
+
+With decision 4, the 5-page file with 1.5 million rectangles is stopped at 145 s and nothing is written. Starting the child process adds about 0.4 s per file (median 1.13 s against 0.64 s for a one-page file without veraPDF), so a folder of 5,000 files takes about 35 minutes longer. The independent review found three more problems, fixed before the merge:
+
+- If the parent was killed, the child kept running. The child now ends when its parent is gone, and the parent turns SIGTERM and SIGHUP into a normal exit that removes its temp folder. After `kill -9` the temp folder `.pdfremedy-*` can stay in the output folder.
+- Counting pages for `auto` opened files over `--max-mb`. The size is now checked first.
+- Without the pipeline's own check, a library caller could pass the input as the output. That check is back.
+
+Not done yet: one worker process for a whole folder, which would remove most of the 0.4 s per file.

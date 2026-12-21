@@ -51,6 +51,18 @@ jobs:
       # Windows: no simple route; tests that need these tools skip cleanly.
       - run: uv sync --locked
       - run: uv run pytest
+      # Each file runs in a "spawn" child process. Start it from the installed command, as
+      # users do, on every OS (the child must be able to import the entry point's module).
+      - name: Run the installed command
+        shell: bash
+        run: |
+          uv run python -c "import pikepdf; p = pikepdf.new(); p.add_blank_page(); p.save('smoke.pdf')"
+          set +e
+          uv run pdfremedy fix smoke.pdf -o smoke-out.pdf --no-verify
+          code=$?
+          set -e
+          test "$code" -le 1
+          test -f smoke-out.pdf
 
   verapdf:
     runs-on: ubuntu-latest

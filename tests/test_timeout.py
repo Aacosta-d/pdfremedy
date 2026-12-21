@@ -167,3 +167,60 @@ def test_auto_limit_grows_with_the_pages_the_child_counts(
         [SlowOpenPass()], src, None, options=Options(), limits=Limits(), timeout=isolated.AUTO
     )
     assert not res.changed
+
+
+def test_same_input_and_output_is_refused(tmp_path: Path) -> None:
+    from pdfremedy.core.guards import Limits
+    from pdfremedy.core.model import Options
+
+    src = pdf_with(tmp_path, "a.pdf")
+    with pytest.raises(ValueError, match="differ"):
+        isolated.run_isolated([], src, src, options=Options(), limits=Limits(), timeout=None)
+
+
+def test_page_count_does_not_open_a_file_over_the_size_limit(tmp_path: Path) -> None:
+    from pdfremedy.core.guards import Limits
+
+    src = pdf_with(tmp_path, "a.pdf", pages=2)
+    assert isolated._page_count(src, Limits()) == 2  # pyright: ignore[reportPrivateUsage]
+    assert isolated._page_count(src, Limits(max_bytes=10)) is None  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="SIGTERM to the parent is a POSIX test")
+def test_killing_the_parent_stops_the_child_and_cleans_up(tmp_path: Path) -> None:
+    """The parent turns SIGTERM into a normal exit and removes its temp folder; a child whose
+    parent is gone ends too."""
+    import signal
+    import subprocess
+    import sys
+    import textwrap
+
+    src = pdf_with(tmp_path, "slow.pdf")
+    out = tmp_path / "out"
+    out.mkdir()
+    script = tmp_path / "run.py"
+    script.write_text(
+        textwrap.dedent(f"""
+        import sys
+        sys.path.insert(0, {str(Path(__file__).parent)!r})
+        from pathlib import Path
+        from test_timeout import SlowPass
+        from pdfremedy import isolated
+        from pdfremedy.core.guards import Limits
+        from pdfremedy.core.model import Options
+        if __name__ == "__main__":
+            isolated.run_isolated([SlowPass()], Path({str(src)!r}), Path({str(out / "o.pdf")!r}),
+                                  options=Options(), limits=Limits(), timeout=None)
+        """),
+        encoding="utf-8",
+    )
+    proc = subprocess.Popen([sys.executable, str(script)])
+    deadline = time.monotonic() + 60
+    while not any(out.iterdir()) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    time.sleep(3)  # let the child start
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(30) == 128 + signal.SIGTERM
+    assert list(out.iterdir()) == []
+    hung = subprocess.run(["pgrep", "-f", str(src)], capture_output=True, text=True).stdout
+    assert hung.strip() == ""

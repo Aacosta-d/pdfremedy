@@ -14,18 +14,21 @@ import multiprocessing
 import os
 import pickle
 import shutil
+import signal
 import stat
 import tempfile
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
 from pathlib import Path
+from typing import Any
 
 import pikepdf
 
-from pdfremedy.core.guards import Limits
+from pdfremedy.core.guards import Limits, check_size
 from pdfremedy.core.model import Options, Pass, Rejected
 from pdfremedy.core.pipeline import PipelineResult, run_pipeline
 
@@ -47,8 +50,9 @@ class WorkerError(Exception):
         self.type_name = type_name
 
 
-def _page_count(file: Path) -> int | None:
+def _page_count(file: Path, limits: Limits | None = None) -> int | None:
     try:
+        check_size(file, limits or Limits())  # a file over --max-mb is not opened twice
         with pikepdf.open(file) as pdf:
             return len(pdf.pages)
     except Exception:
@@ -71,9 +75,10 @@ def _child(
     limits: Limits,
     count_pages: bool,
 ) -> None:
+    _exit_with_parent()
     if count_pages:
         with contextlib.suppress(Exception):
-            conn.send(("pages", _page_count(src)))
+            conn.send(("pages", _page_count(src, limits)))
     try:
         reply: tuple[str, object] = (
             "ok",
@@ -92,6 +97,46 @@ def _child(
             conn.send(("unsendable", "unsendable result"))
     finally:
         conn.close()
+
+
+def _exit_with_parent() -> None:
+    """End the child as soon as its parent is gone (killed, or the terminal closed), so no
+    worker keeps using CPU and memory for nobody."""
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return
+
+    def watch() -> None:
+        parent.join()
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+@contextlib.contextmanager
+def _signals_exit() -> Iterator[None]:
+    """In the main thread, turn SIGTERM and SIGHUP into SystemExit while a child runs, so the
+    parent stops the child and removes its temp folder on the way out."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    names = ("SIGTERM", "SIGHUP")
+    old: dict[int, Any] = {}
+
+    def leave(signum: int, frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    for name in names:
+        num = getattr(signal, name, None)
+        if num is not None:
+            with contextlib.suppress(ValueError, OSError):
+                old[num] = signal.signal(num, leave)
+    try:
+        yield
+    finally:
+        for num, handler in old.items():
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(num, handler)
 
 
 def _stop(proc: BaseProcess) -> None:
@@ -128,6 +173,21 @@ def run_isolated(
     """Like :func:`run_pipeline`, in a child process that is stopped after ``timeout`` seconds
     (None = no limit, :data:`AUTO` = 120 s plus 5 s per page, the pages counted by the child).
     A timeout raises :class:`Rejected`; nothing is written."""
+    if dst is not None and dst.resolve() == src.resolve():
+        raise ValueError("output path must differ from input path")
+    with _signals_exit():
+        return _run(passes, src, dst, options=options, limits=limits, timeout=timeout)
+
+
+def _run(
+    passes: Sequence[Pass],
+    src: Path,
+    dst: Path | None,
+    *,
+    options: Options,
+    limits: Limits,
+    timeout: float | None,
+) -> PipelineResult:
     auto = timeout is not None and math.isnan(timeout)
     limit = BASE_SECONDS if auto else timeout
     workdir = Path(tempfile.mkdtemp(dir=dst.parent, prefix=".pdfremedy-")) if dst else None
