@@ -92,9 +92,9 @@ def _limits(max_pages: int, max_mb: float) -> Limits:
 
 
 def _timeout(value: str) -> float | None:
-    """The --timeout value: seconds, None for no limit, or math.nan for ``auto``."""
+    """The --timeout value: seconds, None for no limit, or ``isolated.AUTO``."""
     if value.strip().lower() == "auto":
-        return math.nan
+        return isolated.AUTO
     try:
         seconds = float(value)
     except ValueError:
@@ -102,10 +102,6 @@ def _timeout(value: str) -> float | None:
     if not math.isfinite(seconds) or seconds < 0:
         _fail("--timeout must be auto, 0, or a positive, finite number of seconds.")
     return seconds or None
-
-
-def _seconds_for(file: Path, timeout: float | None) -> float | None:
-    return isolated.auto_timeout(file) if timeout is not None and math.isnan(timeout) else timeout
 
 
 def _title_option(title: str | None) -> str | None:
@@ -171,7 +167,7 @@ def _run(
             out,
             options=options,
             limits=limits,
-            timeout=_seconds_for(file, timeout),
+            timeout=timeout,
         )
     except Exception as e:
         message, code = _classify(e, file)
@@ -426,7 +422,7 @@ def _fix_one(
             dst,
             options=options,
             limits=limits,
-            timeout=_seconds_for(src, timeout),
+            timeout=timeout,
         )
     except Exception as e:
         for d in made:  # deepest first; leave no empty folders behind

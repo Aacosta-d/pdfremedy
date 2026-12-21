@@ -139,3 +139,31 @@ def test_force_keeps_the_mode_of_the_replaced_file(tmp_path: Path) -> None:
     assert invoke("fix", src, "-o", out, "--force").exit_code in (0, 1)
     assert out.stat().st_mode & 0o777 == 0o640
     assert pikepdf.open(out).pages
+
+
+class SlowOpenPass(SlowPass):
+    name: ClassVar[str] = "slowopen"
+
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
+        time.sleep(3)
+        return PassResult()
+
+
+def test_auto_limit_grows_with_the_pages_the_child_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a 1 s base and 1 s per page, a 4-page file gets 5 s and a 3 s pass finishes."""
+    from pdfremedy.core.guards import Limits
+    from pdfremedy.core.model import Options
+
+    monkeypatch.setattr(isolated, "BASE_SECONDS", 1.0)
+    monkeypatch.setattr(isolated, "SECONDS_PER_PAGE", 1.0)
+    src = pdf_with(tmp_path, "a.pdf", pages=4)
+    with pytest.raises(Exception, match="longer than"):
+        isolated.run_isolated(
+            [SlowOpenPass()], src, None, options=Options(), limits=Limits(), timeout=1.0
+        )
+    res = isolated.run_isolated(
+        [SlowOpenPass()], src, None, options=Options(), limits=Limits(), timeout=isolated.AUTO
+    )
+    assert not res.changed

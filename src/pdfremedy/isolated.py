@@ -9,12 +9,14 @@ The "spawn" start method behaves the same on Linux, macOS and Windows.
 from __future__ import annotations
 
 import contextlib
+import math
 import multiprocessing
 import os
 import pickle
 import shutil
 import stat
 import tempfile
+import time
 from collections.abc import Sequence
 from dataclasses import replace
 from multiprocessing.connection import Connection
@@ -30,6 +32,7 @@ from pdfremedy.core.pipeline import PipelineResult, run_pipeline
 BASE_SECONDS = 120.0
 SECONDS_PER_PAGE = 5.0
 _GRACE = 5.0  # seconds to wait after terminate() before kill()
+AUTO = math.nan  # timeout value meaning "120 s plus 5 s per page"
 
 
 class WorkerStopped(RuntimeError):
@@ -44,14 +47,19 @@ class WorkerError(Exception):
         self.type_name = type_name
 
 
-def auto_timeout(file: Path) -> float:
-    """120 s plus 5 s per page. If the page count cannot be read, 120 s."""
+def _page_count(file: Path) -> int | None:
     try:
         with pikepdf.open(file) as pdf:
-            pages = len(pdf.pages)
+            return len(pdf.pages)
     except Exception:
-        return BASE_SECONDS
-    return BASE_SECONDS + SECONDS_PER_PAGE * pages
+        return None
+
+
+def auto_timeout(file: Path) -> float:
+    """120 s plus 5 s per page. If the page count cannot be read, 120 s. The child counts the
+    pages, so opening a hostile file is inside the limit too."""
+    pages = _page_count(file)
+    return BASE_SECONDS + SECONDS_PER_PAGE * (pages or 0)
 
 
 def _child(
@@ -61,7 +69,11 @@ def _child(
     out: Path | None,
     options: Options,
     limits: Limits,
+    count_pages: bool,
 ) -> None:
+    if count_pages:
+        with contextlib.suppress(Exception):
+            conn.send(("pages", _page_count(src)))
     try:
         reply: tuple[str, object] = (
             "ok",
@@ -114,27 +126,40 @@ def run_isolated(
     timeout: float | None,
 ) -> PipelineResult:
     """Like :func:`run_pipeline`, in a child process that is stopped after ``timeout`` seconds
-    (None = no limit). A timeout raises :class:`Rejected`; nothing is written."""
+    (None = no limit, :data:`AUTO` = 120 s plus 5 s per page, the pages counted by the child).
+    A timeout raises :class:`Rejected`; nothing is written."""
+    auto = timeout is not None and math.isnan(timeout)
+    limit = BASE_SECONDS if auto else timeout
     workdir = Path(tempfile.mkdtemp(dir=dst.parent, prefix=".pdfremedy-")) if dst else None
     out = workdir / "out.pdf" if workdir else None
     try:
         ctx = multiprocessing.get_context("spawn")
         recv, send = ctx.Pipe(duplex=False)
-        proc = ctx.Process(target=_child, args=(send, passes, src, out, options, limits))
+        proc = ctx.Process(target=_child, args=(send, passes, src, out, options, limits, auto))
         try:
             proc.start()
             send.close()  # so that recv() sees the end of the pipe if the child dies
+            start = time.monotonic()
             answer: tuple[str, object] | None = None
+            timed_out = False
             try:
-                if recv.poll(timeout):
-                    answer = recv.recv()
+                while answer is None:
+                    left = None if limit is None else max(0.0, start + limit - time.monotonic())
+                    if not recv.poll(left):
+                        timed_out = True
+                        break
+                    message = recv.recv()
+                    if message[0] == "pages":
+                        pages = message[1]
+                        limit = BASE_SECONDS + SECONDS_PER_PAGE * (
+                            pages if isinstance(pages, int) else 0
+                        )
+                    else:
+                        answer = message
             except (EOFError, OSError):
                 answer = None
-            else:
-                if answer is None:
-                    raise Rejected(
-                        f"processing took longer than {_seconds(timeout or 0)} s (--timeout)"
-                    )
+            if timed_out:
+                raise Rejected(f"processing took longer than {_seconds(limit or 0)} s (--timeout)")
         finally:
             recv.close()
             _stop(proc)
