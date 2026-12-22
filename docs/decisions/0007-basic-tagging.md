@@ -111,7 +111,7 @@ The pass `tag-basic` runs after `lang` and `title`. When every page of an untagg
 Decisions made while writing and reviewing the output:
 
 - **Facing-page footers.** A footer that sits in one place on the odd pages and in another on the even pages (225 and 224 of 449 pages in one file) was half artifact, half `P`. A footer now counts as running furniture when it appears at one fixed place on at least 90% of the odd pages, or of the even pages, with at least 3 pages.
-- **Existing marked content that does not nest.** One file (`a2961704`, 26 pages) already has marked content that interleaves with its text, so new sequences could not nest. It is refused.
+- **Existing marked content that does not nest.** One file (`a2961704`, 26 pages) already has marked content that interleaves with its text, so new sequences could not nest. It was refused until 2026-12-22; see "Existing marked content" below.
 - **Tiny drawing pieces.** The four calendar copies would each have had 77 empty `Figure` elements: border pieces of 0.5 by 2.6 pt, 14 pt away from the border the join rule accepts. A page is now refused when a `Figure` would be a single path smaller than 6 pt in both directions. Marking them as artifacts would break the rule that only recognised shapes become artifacts; leaving them would make a screen reader announce 77 empty graphics. A QR code drawn as small squares also refuses its page.
 - **Figures by position.** A logo at the top of a page was drawn last and came 38th in the reading order. A `Figure` now goes right before the first block whose top is below its own top.
 - **Rules that grow when content is tagged.** Tagging makes veraPDF test `Figure` elements for alternative text (7.3-1, never evaluable before) and test a broken font at every use in tagged text (7.21.7-1 and 7.21.8-1, 1 to 15 checks in one file, with byte-identical glyph data). The bench counts these as unmasked, not as regressions: 7.3-1 only when 7.1-3 went from failing to passing, and the two font rules only when they already failed before. Their checks still count in the totals.
@@ -126,7 +126,7 @@ Without rule 7.2-34, failed checks drop 32.5% (517,881 to 349,727); it was 31.9%
 
 Most untagged files are refused, and that is by design. The largest group (14 files by first reason, 1,045 pages) already has marked content around painted content, which a new tree cannot nest with safely. The two 450-page files are among them. The target is met on the total of checks, but on per-file counts tagging moves little, and that should be said whenever the 32.5% is quoted.
 
-Marked content already present in untagged files (measured on the 54): `/Span` in 7 files (2,642 sequences, almost all around body text), `/Artifact` in 9 files (1,891 sequences; only 10 hold text, all in the top or bottom band), `/P`, `/H1`, `/Figure` and others in a few files, and no optional content (`/OC`) anywhere. Keeping the producer's `/Artifact` sequences as they are and tagging around them would be safe, but every file with them is refused anyway, by `/Span` around body text or by the reading-order gates (the two 450-page files keep 35 refused pages each). So the rule that refuses a page with marked content around painted content stays as it is.
+Marked content already present in untagged files (measured on the 54): `/Span` in 7 files (2,642 sequences, almost all around body text), `/Artifact` in 9 files (1,891 sequences; only 10 hold text, all in the top or bottom band), `/P`, `/H1`, `/Figure` and others in a few files, and no optional content (`/OC`) anywhere. Keeping the producer's `/Artifact` sequences as they are and tagging around them would be safe, but every file with them is refused anyway, by `/Span` around body text or by the reading-order gates (the two 450-page files keep 35 refused pages each). So the rule that refuses a page with marked content around painted content stays as it is. (Replaced on 2026-12-22, see "Existing marked content" below.)
 
 ## Headings and lists (step 3, 2026-12-18)
 
@@ -146,3 +146,19 @@ On the tagged files: 11631f88 gets `H1`, six `H2`, one `H3` and a numbered list;
 `link-struct` needs a `/ParentTree`, which `tag-basic` now writes, so it already puts the links of newly tagged files into the tree: in the step 2 bench it changed 14 files instead of 11. Of the 5 tagged files, only one still fails an annotation rule (7.18.5-1, one link that `link-struct` reports as pending), and none has form fields. A new pass for forms and links in tagged files has nothing to work on in this corpus, so step 4 ends here; the one link stays in the report for a person.
 
 Bench with headings and lists (`bench/results/2026-12-19-4a420e2-*.json`): 0 regressions, 0 errors, and the same failed-check totals as step 2 (32.5% fewer without 7.2-34; 15.6% without the five largest files). Headings and lists improve what a screen reader gets from the 5 tagged files, but veraPDF does not count them. PDFs that fail 7.4.2-1 stay at 36, so no heading level is skipped in the new trees.
+
+## Existing marked content (2026-12-22)
+
+Until now a page with marked content around anything painted was refused. That was the first reason for 14 of the 50 untagged files with text (1,045 pages). The rule is now narrower:
+
+- Still refused: content with an MCID, optional content (`/OC`), sequences that are not balanced, and properties that cannot be read.
+- `/Artifact` sequences stay as the producer wrote them. What they paint is left out of the plan, and no new sequence with an MCID may hold or cross one.
+- A sequence that carries meaning (a structure type such as `/Span` or `/P`, or any sequence with `/ActualText`, `/Alt`, `/E` or `/Lang`) must end up whole inside one new sequence, or hold the text of a single element. If it holds a drawing or image the plan would mark, or text of several elements, the page is refused.
+- Other sequences (`/Layer`, `/PlacedPDF` and similar) are containers, and new sequences may sit inside them.
+- Some producers open a sequence outside `BT` or `q` and close it inside. That is left as it was. Each new sequence must still nest with everything around it.
+
+No existing operator is removed, moved or changed, and no other gate was relaxed.
+
+Result: with a language given, the plan accepts 7 of the 50 files instead of 6. The new one is `a2961704` (26 pages): failed checks go from 56,420 to 95 with `--lang en`, its text is identical, and its 88 ligatures with `/ActualText` sit inside their paragraphs. The reading order was checked by eye on all 26 pages. Of the other 13 files, 4 have MCIDs and 9 now stop at a later check: overlapping text, reading order, rotated text, tiny drawing pieces, or a sequence that joins text of different sizes. The two 450-page files are among them, with 34 refused pages each. So this reason hid other reasons, and the gain is one file.
+
+Known limits seen in `a2961704`: strikethrough lines of tracked changes become `Figure` elements (6 in 26 pages), because lines through text are never taken for decoration, and on page 14 the white page background joins one of them. A bulleted list on page 1 stays inside one `P`.

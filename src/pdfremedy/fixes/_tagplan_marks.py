@@ -1,8 +1,9 @@
 """Marked content that is already in the page, read before anything is planned.
 
 See docs/decisions/0007-basic-tagging.md. A page that holds a marked-content sequence with an MCID
-or optional content (``/OC``), or one that is not balanced, is refused. Whether new sequences nest with
-the existing ones, q/Q and BT/ET is checked when they are written (``_tagwrite``). The sequences left are of two kinds:
+or optional content (``/OC``), or one that is not balanced, is refused. Whether new sequences
+nest with the existing ones, q/Q and BT/ET is checked when they are written (``_tagwrite``).
+The sequences left are of two kinds:
 
 - ``/Artifact``: kept as they are. What they paint is left out of the plan, and no new sequence
   with an MCID may hold or cross one.

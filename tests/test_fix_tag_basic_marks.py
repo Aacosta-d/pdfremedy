@@ -170,11 +170,21 @@ def test_an_unbalanced_sequence_is_refused(tmp_path: Path) -> None:
     assert "not balanced" in refused_for(tmp_path, column(700) + "EMC\n")
 
 
-def test_a_sequence_that_crosses_a_text_object_is_refused(tmp_path: Path) -> None:
-    page = "/Span BMC\nBT /F1 10 Tf 72 700 Td (Opened before) Tj\nEMC ET\n"
-    assert "nest" in refused_for(tmp_path, page)
-    page = "q /Span BMC\n" + text_ops(["Text under it"], top=700) + "\nQ EMC\n"
-    assert "nest" in refused_for(tmp_path, page)
+@pytest.mark.parametrize(
+    "page",
+    [
+        "/Span BMC\nBT /F1 10 Tf 72 700 Td (Opened before) Tj\nEMC ET\n",
+        "q /Span BMC\n" + text_ops(["Text under it"], top=700) + "\nQ EMC\n",
+    ],
+)
+def test_a_sequence_that_crosses_bt_or_q_is_left_as_it_was(tmp_path: Path, page: str) -> None:
+    # the source does not nest its own marks with BT/ET or q/Q; the new sequence sits whole
+    # inside it and nests with everything
+    src, out = tag_ok(tmp_path, page)
+    assert [t for t, _ in outline(out)] == ["/P"]
+    marks = [(n, a[0] if a else "") for n, a in operators(out) if n in ADDED]
+    assert marks == [("BMC", "/Span"), ("BDC", "/P"), ("EMC", ""), ("EMC", "")]
+    assert render(out) == render(src)
 
 
 def test_a_span_around_a_drawing_is_refused(tmp_path: Path) -> None:
