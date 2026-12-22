@@ -41,6 +41,12 @@ def _edge(b: Block, height: float) -> str | None:
     return None
 
 
+def mid_in_margin(y0: float, y1: float, height: float) -> bool:
+    """True if the middle of a box lies in the top or bottom strip of the page."""
+    mid = (y0 + y1) / 2
+    return mid >= height * (1 - MARGIN) or mid <= height * MARGIN
+
+
 def in_margin(b: Block, height: float) -> bool:
     """True if the block sits in the top or bottom strip of the page."""
     return _edge(b, height) is not None

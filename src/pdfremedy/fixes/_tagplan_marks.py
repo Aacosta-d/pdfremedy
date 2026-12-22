@@ -71,6 +71,15 @@ _STRUCTURE = frozenset(
         "/TOC",
         "/TOCI",
         "/Index",
+        "/BibEntry",
+        "/Annot",
+        "/Ruby",
+        "/RB",
+        "/RT",
+        "/RP",
+        "/Warichu",
+        "/WT",
+        "/WP",
         "/NonStruct",
         "/Private",
         "/Artifact",
@@ -101,6 +110,13 @@ def _props(operand: Any, resources: Any) -> Any:
 
 def read_marks(instructions: list[Any], resources: Any) -> Existing | str:
     """The sequences of the page, or the reason the page cannot take new ones."""
+    try:
+        return _read(instructions, resources)
+    except UnicodeDecodeError:  # a name that is not UTF-8
+        return MARK_PROPS
+
+
+def _read(instructions: list[Any], resources: Any) -> Existing | str:
     stack: list[tuple[int, str, bool]] = []  # start, tag, strict
     art: list[tuple[int, int]] = []
     strict: list[tuple[int, int]] = []
@@ -111,11 +127,11 @@ def read_marks(instructions: list[Any], resources: Any) -> Existing | str:
         if op in _OPEN:
             ops = list(instr.operands)
             tag = str(ops[0]) if ops and isinstance(ops[0], pikepdf.Name) else ""
+            if tag == "/OC":
+                return MARK_OC
             plain = True
             if op == "BDC":
                 props = _props(ops[1], resources) if len(ops) == 2 else None
-                if tag == "/OC":
-                    return MARK_OC
                 if len(ops) == 2 and isinstance(ops[1], pikepdf.Name) and props is None:
                     return MARK_PROPS
                 if props is not None:

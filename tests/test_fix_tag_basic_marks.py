@@ -86,7 +86,7 @@ def test_span_around_one_operator_is_taken_whole_into_the_paragraph(tmp_path: Pa
     assert render(out) == render(src)
 
 
-def test_span_over_two_blocks_joins_them_into_one_paragraph(tmp_path: Path) -> None:
+def test_span_over_two_blocks_refuses_the_page(tmp_path: Path) -> None:
     page = body(
         LINES[0],
         "@/Span <</ActualText (x)>> BDC",
@@ -95,9 +95,7 @@ def test_span_over_two_blocks_joins_them_into_one_paragraph(tmp_path: Path) -> N
         LINES[2],
         "@EMC",
     )
-    src, out = tag_ok(tmp_path, page)
-    assert [t for t, _ in outline(out)] == ["/P"]
-    assert render(out) == render(src)
+    assert "more than one unit" in refused_for(tmp_path, page)
 
 
 def test_span_over_a_heading_and_text_refuses_the_page(tmp_path: Path) -> None:
@@ -105,7 +103,38 @@ def test_span_over_a_heading_and_text_refuses_the_page(tmp_path: Path) -> None:
         "BT /F1 10 Tf 72 700 Td /Span <</ActualText (x)>> BDC\n"
         "/F1 18 Tf (A big title) Tj 0 -60 Td /F1 10 Tf (Plain text under it) Tj EMC ET\n"
     )
-    assert "sizes or weights" in refused_for(tmp_path, page)
+    assert "more than one unit" in refused_for(tmp_path, page)
+
+
+@pytest.mark.parametrize("mark", ["", "/P BMC\n", "/Span <</Lang (en)>> BDC\n"])
+def test_a_mark_around_the_page_does_not_hide_a_wrong_reading_order(
+    tmp_path: Path, mark: str
+) -> None:
+    # the lower text is drawn first
+    page = mark + column(400) + column(700) + ("EMC\n" if mark else "")
+    assert "jumps back" in refused_for(tmp_path, page)
+
+
+def test_body_text_inside_an_artifact_refuses_the_page(tmp_path: Path) -> None:
+    page = column(700) + "/Artifact BMC\n" + column(500) + "EMC\n"
+    assert "outside the top and bottom margins" in refused_for(tmp_path, page)
+
+
+@pytest.mark.parametrize("mark", ["/Capa#E9 BMC", "/Span /M#E9 BDC"])
+def test_a_name_that_is_not_utf8_is_refused_cleanly(tmp_path: Path, mark: str) -> None:
+    page = f"{mark}\n" + column(700) + "EMC\n"
+    assert "cannot be read" in refused_for(tmp_path, page)
+
+
+@pytest.mark.parametrize("mark", ["/OC BMC", "/OC /MC0 BDC"])
+def test_optional_content_is_refused(tmp_path: Path, mark: str) -> None:
+    assert "optional content" in refused_for(tmp_path, f"{mark}\n" + column(700) + "EMC\n")
+
+
+@pytest.mark.parametrize("tag_name", ["Ruby", "Warichu", "BibEntry", "Annot"])
+def test_every_structure_type_is_strict(tmp_path: Path, tag_name: str) -> None:
+    page = f"/{tag_name} BMC\n" + column(700) + column(500) + "EMC\n"
+    assert "more than one unit" in refused_for(tmp_path, page)
 
 
 def test_artifact_with_text_in_the_footer_is_kept_and_not_tagged(tmp_path: Path) -> None:

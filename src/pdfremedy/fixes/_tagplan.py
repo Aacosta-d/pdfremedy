@@ -45,7 +45,6 @@ from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
 from pdfremedy.fixes._tagplan_blocks import (
     BLOCK_GAP,
-    SIZE_CHANGE,
     Block,
     LineData,
     ListPlan,
@@ -53,7 +52,7 @@ from pdfremedy.fixes._tagplan_blocks import (
     TooManyBlocks,
     build_blocks,
 )
-from pdfremedy.fixes._tagplan_marks import Existing, read_marks
+from pdfremedy.fixes._tagplan_marks import MARK_OC, Existing, read_marks
 from pdfremedy.fixes._tagplan_order import check_order
 from pdfremedy.fixes._tagplan_paths import (
     MAX_STRIP,
@@ -65,7 +64,7 @@ from pdfremedy.fixes._tagplan_paths import (
     split,
 )
 from pdfremedy.fixes._tagplan_read import Ch, PageRead, read_pages
-from pdfremedy.fixes._tagplan_running import in_margin, mark_running
+from pdfremedy.fixes._tagplan_running import in_margin, mark_running, mid_in_margin
 from pdfremedy.fixes._tagplan_struct import find_headings, find_lists
 from pdfremedy.fixes._tagplan_units import attach_fragments, build_units, mark_candidates
 from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
@@ -92,7 +91,7 @@ FORM_SPLIT = "text of a form falls into more than one block"
 FORM_MORE = "a form draws more than text"
 MAX_FIGURES_PER_PAGE = 2_000
 TOO_MANY_FIGURES = "too many figures on the page"
-JOINED_HEADING = "existing marked content joins text of different sizes or weights"
+ART_TEXT = "an existing artifact holds text outside the top and bottom margins"
 ART_CUTS_PATH = "an existing artifact holds only part of a drawing"
 TINY_DRAWING = "pieces of a drawing too small to tell apart from a border"
 FORM_ROLE = "a form is a running header or footer on some pages and content on others"
@@ -190,30 +189,6 @@ def _names(instructions: list[Any]) -> list[str]:
         "EI" if isinstance(i, pikepdf.ContentStreamInlineImage) else str(i.operator)
         for i in instructions
     ]
-
-
-def _joined_apart(b: Block) -> bool:
-    """A block merged because of existing marked content whose lines differ in size or
-    weight: a heading may lie between them."""
-    sizes: list[float] = []
-    weights: set[bool] = set()
-    for line in b.line_data:
-        if not line.stats:
-            continue
-        sizes.append(max(line.stats, key=lambda t: t[1])[0])
-        weights.add(sum(t[2] for t in line.stats) * 2 > sum(t[1] for t in line.stats))
-    return bool(sizes) and (max(sizes) > min(sizes) * (1 + SIZE_CHANGE) or len(weights) > 1)
-
-
-def _bonds(existing: Existing, chars: list[Ch]) -> list[list[int]]:
-    """For each strict existing sequence, the operators in it that draw visible text."""
-    solid = sorted({c.op for c in chars if not c.blank})
-    out: list[list[int]] = []
-    for a, b in existing.strict:
-        got = [op for op in solid if a <= op <= b]
-        if len(got) > 1:
-            out.append(got)
-    return out
 
 
 def _page_size(mediabox: tuple[float, float, float, float], rotate: int) -> tuple[float, float]:
@@ -460,6 +435,13 @@ def _plan_page(
     plan.existing = existing
     mine = [c for c in read.chars if c.op not in existing.inside_art]
     plan.has_text = any(not c.blank for c in mine)
+    # text the producer left out of the reading is trusted only where headers and footers go
+    if any(
+        not c.blank and c.op in existing.inside_art and not mid_in_margin(c.y0, c.y1, plan.size[1])
+        for c in read.chars
+    ):
+        plan.refused = ART_TEXT
+        return
     for flag, why in (
         (read.invisible, "invisible text"),
         (read.vertical, "vertical text"),
@@ -469,12 +451,9 @@ def _plan_page(
             return
     flat = [c for c in mine if not c.rotated]
     try:
-        plan.blocks, plan.merges, split_forms = build_blocks(flat, _bonds(existing, flat))
+        plan.blocks, plan.merges, split_forms = build_blocks(flat)
     except TooManyBlocks:
         plan.refused = TOO_MUCH
-        return
-    if any(b.joined and _joined_apart(b) for b in plan.blocks):
-        plan.refused = JOINED_HEADING
         return
     turned = [c for c in mine if c.rotated]
     if turned:
@@ -489,6 +468,9 @@ def _plan_page(
         plan.refused = FORM_SPLIT
         return
     drawn = [d for d in _xobjects(instructions, resources) if d.index not in existing.inside_art]
+    if any(d.obj is not None and get(d.obj, "/OC") is not None for d in drawn):
+        plan.refused = MARK_OC
+        return
     text_forms = {op for b in plan.blocks for op in b.forms}
     by_index = {d.index: d for d in drawn}
     for op in sorted(text_forms):

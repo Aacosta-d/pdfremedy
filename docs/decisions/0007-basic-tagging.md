@@ -152,13 +152,17 @@ Bench with headings and lists (`bench/results/2026-12-19-4a420e2-*.json`): 0 reg
 Until now a page with marked content around anything painted was refused. That was the first reason for 14 of the 50 untagged files with text (1,045 pages). The rule is now narrower:
 
 - Still refused: content with an MCID, optional content (`/OC`), sequences that are not balanced, and properties that cannot be read.
-- `/Artifact` sequences stay as the producer wrote them. What they paint is left out of the plan, and no new sequence with an MCID may hold or cross one.
-- A sequence that carries meaning (a structure type such as `/Span` or `/P`, or any sequence with `/ActualText`, `/Alt`, `/E` or `/Lang`) must end up whole inside one new sequence, or hold the text of a single element. If it holds a drawing or image the plan would mark, or text of several elements, the page is refused.
+- `/Artifact` sequences stay as the producer wrote them. What they paint is left out of the plan, and no new sequence with an MCID may hold or cross one. Text in them is trusted only in the top and bottom 12% of the page, where headers and footers go; anywhere else the page is refused, so body text is never dropped in silence.
+- A sequence that carries meaning (any standard structure type, such as `/Span` or `/P`, or any sequence with `/ActualText`, `/Alt`, `/E` or `/Lang`) must end up whole inside one new sequence, or hold the text of a single element. If it holds a drawing or image the plan would mark, or text of several elements, the page is refused.
 - Other sequences (`/Layer`, `/PlacedPDF` and similar) are containers, and new sequences may sit inside them.
 - Some producers open a sequence outside `BT` or `q` and close it inside. That is left as it was. Each new sequence must still nest with everything around it.
 
+These rules read the page's own content. A form or image with an `/OC` entry is refused. Marks inside a form are not checked, as before.
+
+An independent review of the first version found that it merged blocks held by one sequence before the reading-order check, which let a wrong order through. That merge was removed: existing marks never change how blocks are built or ordered.
+
 No existing operator is removed, moved or changed, and no other gate was relaxed.
 
-Result: with a language given, the plan accepts 7 of the 50 files instead of 6. The new one is `a2961704` (26 pages): failed checks go from 56,420 to 95 with `--lang en`, its text is identical, and its 88 ligatures with `/ActualText` sit inside their paragraphs. The reading order was checked by eye on all 26 pages. Of the other 13 files, 4 have MCIDs and 9 now stop at a later check: overlapping text, reading order, rotated text, tiny drawing pieces, or a sequence that joins text of different sizes. The two 450-page files are among them, with 34 refused pages each. So this reason hid other reasons, and the gain is one file.
+Result: with a language given, the plan accepts 7 of the 50 files instead of 6. The new one is `a2961704` (26 pages): failed checks go from 56,420 to 95 with `--lang en`, its text is identical, and its 88 ligatures with `/ActualText` sit inside their paragraphs. The reading order was checked by eye on all 26 pages. Of the other 13 files, 4 have MCIDs and 9 now stop at a later check: overlapping text, reading order, rotated text or tiny drawing pieces. The two 450-page files are among them, with 34 refused pages each. So this reason hid other reasons, and the gain is one file.
 
 Known limits seen in `a2961704`: strikethrough lines of tracked changes become `Figure` elements (6 in 26 pages), because lines through text are never taken for decoration, and on page 14 the white page background joins one of them. A bulleted list on page 1 stays inside one `P`.

@@ -323,8 +323,14 @@ def _absorb(seqs: list[Seq], st: _State, ex: Existing) -> list[Seq] | str:
             return "existing marked content holds the text of more than one unit"
         grown = _union(hit, a, b)
         others = [s for s in seqs if s not in hit]
+        ranks = [s.rank for s in sorted(hit, key=lambda s: s.start)]
+        in_order = ranks == sorted(ranks) and not any(
+            o.element == grown.element and o.element is not None and ranks[0] < o.rank < ranks[-1]
+            for o in others
+        )
         if (
-            _range_problem(st, grown.start, grown.end) is None
+            in_order  # one sequence is read in content order
+            and _range_problem(st, grown.start, grown.end) is None
             and not any(grown.start <= o.end and o.start <= grown.end for o in others)
             and not (
                 grown.kind == PARAGRAPH
