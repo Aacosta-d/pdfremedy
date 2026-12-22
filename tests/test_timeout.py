@@ -145,19 +145,20 @@ class SlowOpenPass(SlowPass):
     name: ClassVar[str] = "slowopen"
 
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
-        time.sleep(3)
+        time.sleep(7)
         return PassResult()
 
 
 def test_auto_limit_grows_with_the_pages_the_child_counts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With a 1 s base and 1 s per page, a 4-page file gets 5 s and a 3 s pass finishes."""
+    """With a 6 s base and 6 s per page, a 4-page file gets 30 s and a 7 s pass finishes. The
+    base leaves room for the child to start on a busy machine."""
     from pdfremedy.core.guards import Limits
     from pdfremedy.core.model import Options
 
-    monkeypatch.setattr(isolated, "BASE_SECONDS", 1.0)
-    monkeypatch.setattr(isolated, "SECONDS_PER_PAGE", 1.0)
+    monkeypatch.setattr(isolated, "BASE_SECONDS", 6.0)
+    monkeypatch.setattr(isolated, "SECONDS_PER_PAGE", 6.0)
     src = pdf_with(tmp_path, "a.pdf", pages=4)
     with pytest.raises(Exception, match="longer than"):
         isolated.run_isolated(
@@ -239,6 +240,8 @@ class PidPass(SlowPass):
             time.sleep(120)
         if "die" in ctx.source.name:
             os._exit(9)
+        if "memory" in ctx.source.name:
+            raise MemoryError
         return PassResult()
 
 
@@ -331,3 +334,41 @@ def test_worker_counts_its_starts(tmp_path: Path, pid_log: Path) -> None:
     if os.name == "posix":
         with pytest.raises(OSError):
             os.kill(pid, 0)  # the child is gone
+
+
+def test_a_child_killed_while_idle_does_not_fail_the_next_file(
+    tmp_path: Path, pid_log: Path
+) -> None:
+    import multiprocessing
+
+    from pdfremedy.core.guards import Limits
+    from pdfremedy.core.model import Options
+
+    src = pdf_with(tmp_path, "a.pdf")
+    with isolated.Worker([PidPass()]) as w:
+        w.run(src, None, options=Options(), limits=Limits(), timeout=None)
+        child = next(c for c in multiprocessing.active_children() if c.pid == w.pid)
+        child.kill()
+        child.join(30)
+        w.run(src, None, options=Options(), limits=Limits(), timeout=None)
+        assert w.starts == 2
+
+
+def test_running_out_of_memory_gives_the_next_file_a_new_child(
+    tmp_path: Path, pid_log: Path
+) -> None:
+    src = folder_in(tmp_path, "a.pdf", "b_memory.pdf", "c.pdf")
+    out = tmp_path / "out"
+    r = invoke("fix", src, "-o", out, "--no-verify")
+    assert r.exit_code == 2
+    p = pids(pid_log)
+    assert p["a.pdf"] == p["b_memory.pdf"] != p["c.pdf"]
+    assert (out / "c.pdf").exists() and not (out / "b_memory.pdf").exists()
+
+
+def test_a_rejected_file_keeps_the_child(tmp_path: Path, pid_log: Path) -> None:
+    src = folder_in(tmp_path, "a.pdf", "c.pdf")
+    (src / "b.pdf").write_bytes(b"not a pdf")
+    invoke("fix", src, "-o", tmp_path / "out", "--no-verify")
+    p = pids(pid_log)
+    assert p["a.pdf"] == p["c.pdf"]

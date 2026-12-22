@@ -103,6 +103,8 @@ def _child(tasks: Connection, conn: Connection, passes: Sequence[Pass]) -> None:
                 conn.send(("unsendable", "unsendable result"))
             except Exception:
                 return
+        # an error holds its traceback, and that holds the whole file: free it before the next
+        del reply
 
 
 def _exit_with_parent() -> None:
@@ -170,9 +172,9 @@ def _mode_for(dst: Path) -> int:
 class Worker:
     """A child process that runs the pipeline for one file after another.
 
-    Use it as a context manager. The child starts with the first file. After a timeout or a
-    death it is stopped and the next file gets a new one. :attr:`starts` counts the children
-    started and :attr:`pid` is the pid of the current one."""
+    Use it as a context manager. The child starts with the first file. After a timeout, a death
+    or an unexpected error it is stopped and the next file gets a new one. :attr:`starts` counts
+    the children started and :attr:`pid` is the pid of the current one."""
 
     def __init__(self, passes: Sequence[Pass]) -> None:
         self._passes = passes
@@ -198,7 +200,9 @@ class Worker:
             self._stack.close()
 
     def _ensure(self) -> tuple[Connection, Connection]:
-        if self._proc is not None and self._tasks >= RECYCLE_EVERY:
+        if self._proc is not None and (
+            self._tasks >= RECYCLE_EVERY or not self._proc.is_alive()  # killed while idle
+        ):
             self._discard()
         if self._proc is None or self._conn is None or self._tasks_out is None:
             ctx = multiprocessing.get_context("spawn")
@@ -289,6 +293,8 @@ class Worker:
             self._tasks += 1
             payload = answer[1]
             if isinstance(payload, BaseException):
+                if not isinstance(payload, (Rejected, pikepdf.PdfError)):
+                    self._discard()  # out of memory, a crash...: the next file starts clean
                 raise payload
             if not isinstance(payload, PipelineResult):
                 if answer[0] == "unsendable":
