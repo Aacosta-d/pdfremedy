@@ -23,9 +23,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pikepdf
+from pikepdf import Name
 
 from pdfremedy.fixes._tagplan import PagePlan
 from pdfremedy.fixes._tagplan_blocks import Block, ListPlan
+from pdfremedy.fixes._tagplan_marks import Existing
 from pdfremedy.fixes._tagplan_struct import reading_parts
 from pdfremedy.fixes.artifacts_graphics import _BETWEEN  # pyright: ignore[reportPrivateUsage]
 
@@ -275,8 +277,9 @@ def sequences(plan: PagePlan, instructions: list[Any]) -> tuple[list[Seq], list[
     covered = _cover(seqs, len(instructions))
     solid = set(plan.solid_ops)
     extra: list[Seq] = []
+    art = plan.existing.inside_art
     for i, op in enumerate(st.names):
-        if op not in _PAINT or covered[i]:
+        if op not in _PAINT or covered[i] or i in art:
             continue
         if op in _SHOW and i not in solid:
             joined = _join_blank(i, mine)  # shows nothing visible (spaces): joins a block
@@ -286,11 +289,55 @@ def sequences(plan: PagePlan, instructions: list[Any]) -> tuple[list[Seq], list[
         else:
             return f"a {op} operator is not part of the plan"
     seqs = sorted(seqs + extra, key=lambda s: s.start)
+    got_seqs = _absorb(seqs, st, plan.existing)
+    if isinstance(got_seqs, str):
+        return got_seqs
+    seqs = got_seqs
     for s in seqs:
         why = _range_problem(st, s.start, s.end)
         if why is not None:
             return why
     return seqs, build.top
+
+
+def _union(hit: list[Seq], a: int, b: int) -> Seq:
+    first = min(hit, key=lambda s: s.start)
+    lo = min(a, first.start)
+    hi = max(b, max(s.end for s in hit))
+    return Seq(lo, hi, first.kind, first.element, min(s.rank for s in hit), first.tag)
+
+
+def _absorb(seqs: list[Seq], st: _State, ex: Existing) -> list[Seq] | str:
+    """Settle the existing marked content that is not an artifact and has a meaning of its own
+    (a ``/Span`` with ``/ActualText``...). Each such sequence must end up whole inside one new
+    sequence, so the new sequence grows to cover it, or holds the text of a single block, or the
+    page is refused. New sequences with an MCID never hold or cross an existing artifact."""
+    seqs = list(seqs)
+    for a, b in ex.strict:
+        hit = [s for s in seqs if s.start <= b and a <= s.end]
+        if not hit:
+            continue
+        if any(s.kind not in (PARAGRAPH, PAGINATION) for s in hit):
+            return "existing marked content holds a drawing or an image that the plan would mark"
+        if len({s.element for s in hit}) > 1:
+            return "existing marked content holds the text of more than one unit"
+        grown = _union(hit, a, b)
+        others = [s for s in seqs if s not in hit]
+        if (
+            _range_problem(st, grown.start, grown.end) is None
+            and not any(grown.start <= o.end and o.start <= grown.end for o in others)
+            and not (
+                grown.kind == PARAGRAPH
+                and any(grown.start <= y and x <= grown.end for x, y in ex.art)
+            )
+        ):
+            seqs = [*others, grown]
+        elif not all(a <= s.start and s.end <= b for s in hit):
+            return "existing marked content would cut a new sequence"
+    for s in seqs:
+        if s.kind in (PARAGRAPH, FIGURE) and any(s.start <= y and x <= s.end for x, y in ex.art):
+            return "an existing artifact lies inside or across the text or figure around it"
+    return sorted(seqs, key=lambda s: (s.start, s.end))
 
 
 def _cover(seqs: list[Seq], n: int) -> list[bool]:
@@ -399,7 +446,8 @@ def verify(original: list[Any], written: list[Any], added: set[int]) -> str | No
     names = [name_of(i) for i in written]
     if any(names[i] not in ("BDC", "BMC", "EMC") for i in added):
         return "an operator other than marked content was added"
-    stack: list[tuple[bool, int, bool]] = []  # (ours, q depth, in text) at each open
+    stack: list[tuple[bool, int, bool, bool, bool]] = []
+    # (ours, q depth, in text, an existing artifact, ours with an MCID) at each open
     q = 0
     text = False
     path = False
@@ -408,7 +456,10 @@ def verify(original: list[Any], written: list[Any], added: set[int]) -> str | No
         if ours and op in _OPEN:
             if path:
                 return "marked content opens inside a path"
-            stack.append((True, q, text))
+            mcid = op == "BDC" and "/MCID" in written[i].operands[1]
+            if mcid and any(e[3] for e in stack):
+                return "new text or figure marked inside an existing artifact"
+            stack.append((True, q, text, False, mcid))
         elif ours and op == "EMC":
             if not stack or not stack[-1][0] or stack[-1][1] != q or stack[-1][2] != text:
                 return "marked content does not nest"
@@ -416,7 +467,10 @@ def verify(original: list[Any], written: list[Any], added: set[int]) -> str | No
                 return "marked content closes inside a path"
             stack.pop()
         elif op in _OPEN:
-            stack.append((False, q, text))
+            art = bool(written[i].operands) and written[i].operands[0] == Name.Artifact
+            if art and any(e[4] for e in stack):
+                return "an existing artifact lies inside new marked content"
+            stack.append((False, q, text, art, False))
         elif op == "EMC":
             if not stack or stack[-1][0]:
                 return "marked content does not nest"
@@ -433,7 +487,7 @@ def verify(original: list[Any], written: list[Any], added: set[int]) -> str | No
             path = True
         elif op in _PATH_END:
             path = False
-        if op in _PAINT and not any(ours_ for ours_, _, _ in stack):
+        if op in _PAINT and not any(e[0] or e[3] for e in stack):
             return "a painting operator is outside marked content"
     if stack:
         return "marked content is not closed"

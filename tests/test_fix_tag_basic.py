@@ -352,7 +352,7 @@ def test_a_page_with_marked_content_is_refused(tmp_path: Path) -> None:
     src = build(tmp_path, [body])
     res = tag(src, tmp_path / "out.pdf")
     assert not res.changed
-    assert any("already marked" in n.message for n in res.results["tag-basic"].pending)
+    assert any("optional content" in n.message for n in res.results["tag-basic"].pending)
 
 
 def test_a_lossy_round_trip_is_detected() -> None:

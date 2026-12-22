@@ -56,3 +56,26 @@ def test_headings_and_a_list_pass_7_4_2_1_and_7_1_3(tmp_path: Path) -> None:
     after = failed_rules(out)
     assert "7.4.2-1" not in after, after
     assert "7.1-3" not in after, after
+
+
+def test_a_span_with_actualtext_passes_7_1_3_and_adds_no_rule(tmp_path: Path) -> None:
+    from builders import esc
+
+    lines = paragraph(EN, 600)[:4]
+    page = "BT /F1 10 Tf 12 TL 72 700 Td\n"
+    page += f"({esc(lines[0])}) Tj T*\n"
+    page += "/Span <</ActualText (Replaced text)>> BDC\n"
+    page += f"({esc(lines[1])}) Tj T*\nEMC\n"
+    page += "".join(f"({esc(ln)}) Tj T*\n" for ln in lines[2:]) + "ET\n"
+    page += "/Artifact <</Type /Pagination /Subtype /Footer>> BDC\n"
+    page += text_at(300, 40, "Page 3") + "EMC\n"
+    pdf = new_pdf()
+    add_page(pdf, page)
+    pdf.Root.Lang = String("en")
+    src = save(pdf, tmp_path / "in.pdf")
+    before = failed_rules(src)
+    out = tmp_path / "out.pdf"
+    assert run_pipeline([REGISTRY["tag-basic"]()], src, out).changed
+    after = failed_rules(out)
+    assert "7.1-3" not in after, after
+    assert after <= before, after - before

@@ -45,6 +45,7 @@ from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
 from pdfremedy.fixes._tagplan_blocks import (
     BLOCK_GAP,
+    SIZE_CHANGE,
     Block,
     LineData,
     ListPlan,
@@ -52,6 +53,7 @@ from pdfremedy.fixes._tagplan_blocks import (
     TooManyBlocks,
     build_blocks,
 )
+from pdfremedy.fixes._tagplan_marks import Existing, read_marks
 from pdfremedy.fixes._tagplan_order import check_order
 from pdfremedy.fixes._tagplan_paths import (
     MAX_STRIP,
@@ -90,7 +92,8 @@ FORM_SPLIT = "text of a form falls into more than one block"
 FORM_MORE = "a form draws more than text"
 MAX_FIGURES_PER_PAGE = 2_000
 TOO_MANY_FIGURES = "too many figures on the page"
-ALREADY_MARKED = "content is already marked"
+JOINED_HEADING = "existing marked content joins text of different sizes or weights"
+ART_CUTS_PATH = "an existing artifact holds only part of a drawing"
 TINY_DRAWING = "pieces of a drawing too small to tell apart from a border"
 FORM_ROLE = "a form is a running header or footer on some pages and content on others"
 
@@ -145,6 +148,8 @@ class PagePlan:
     """The page draws text, even if the page was refused before its blocks were built."""
     lists: list[ListPlan] = field(default_factory=lambda: [])
     """The lists of the page, set once the page is accepted."""
+    existing: Existing = field(default_factory=Existing)
+    """The marked content the page had before tagging."""
     refused: str | None = None
 
 
@@ -187,18 +192,28 @@ def _names(instructions: list[Any]) -> list[str]:
     ]
 
 
-def _marked_paint(instructions: list[Any]) -> bool:
-    """True if a BDC or BMC of the page's own content holds a painting operator."""
-    depth = 0
-    for instr in instructions:
-        op = "EI" if isinstance(instr, pikepdf.ContentStreamInlineImage) else str(instr.operator)
-        if op in ("BDC", "BMC"):
-            depth += 1
-        elif op == "EMC":
-            depth = max(0, depth - 1)
-        elif depth and (op in _PAINT or op in _SHOWING or op in ("Do", "EI")):
-            return True
-    return False
+def _joined_apart(b: Block) -> bool:
+    """A block merged because of existing marked content whose lines differ in size or
+    weight: a heading may lie between them."""
+    sizes: list[float] = []
+    weights: set[bool] = set()
+    for line in b.line_data:
+        if not line.stats:
+            continue
+        sizes.append(max(line.stats, key=lambda t: t[1])[0])
+        weights.add(sum(t[2] for t in line.stats) * 2 > sum(t[1] for t in line.stats))
+    return bool(sizes) and (max(sizes) > min(sizes) * (1 + SIZE_CHANGE) or len(weights) > 1)
+
+
+def _bonds(existing: Existing, chars: list[Ch]) -> list[list[int]]:
+    """For each strict existing sequence, the operators in it that draw visible text."""
+    solid = sorted({c.op for c in chars if not c.blank})
+    out: list[list[int]] = []
+    for a, b in existing.strict:
+        got = [op for op in solid if a <= op <= b]
+        if len(got) > 1:
+            out.append(got)
+    return out
 
 
 def _page_size(mediabox: tuple[float, float, float, float], rotate: int) -> tuple[float, float]:
@@ -437,9 +452,14 @@ def _plan_page(
         plan.refused = "operators do not match"
         return
     plan.op_count = len(instructions)
-    if _marked_paint(instructions):
-        plan.refused = ALREADY_MARKED
+    resources = inherited(page.obj, "/Resources")
+    existing = read_marks(instructions, resources)
+    if isinstance(existing, str):
+        plan.refused = existing
         return
+    plan.existing = existing
+    mine = [c for c in read.chars if c.op not in existing.inside_art]
+    plan.has_text = any(not c.blank for c in mine)
     for flag, why in (
         (read.invisible, "invisible text"),
         (read.vertical, "vertical text"),
@@ -447,26 +467,28 @@ def _plan_page(
         if flag:
             plan.refused = why
             return
-    flat = [c for c in read.chars if not c.rotated]
+    flat = [c for c in mine if not c.rotated]
     try:
-        plan.blocks, plan.merges, split_forms = build_blocks(flat)
+        plan.blocks, plan.merges, split_forms = build_blocks(flat, _bonds(existing, flat))
     except TooManyBlocks:
         plan.refused = TOO_MUCH
         return
-    turned = [c for c in read.chars if c.rotated]
+    if any(b.joined and _joined_apart(b) for b in plan.blocks):
+        plan.refused = JOINED_HEADING
+        return
+    turned = [c for c in mine if c.rotated]
     if turned:
         why = _rotated_block(plan, turned)
         if why is not None:
             plan.refused = why
             return
     mark_candidates(plan.blocks, flat)
-    plan.solid_ops = sorted({c.op for c in read.chars if not c.blank})
+    plan.solid_ops = sorted({c.op for c in mine if not c.blank})
     _text_objects(plan, instructions)
     if split_forms:
         plan.refused = FORM_SPLIT
         return
-    resources = inherited(page.obj, "/Resources")
-    drawn = _xobjects(instructions, resources)
+    drawn = [d for d in _xobjects(instructions, resources) if d.index not in existing.inside_art]
     text_forms = {op for b in plan.blocks for op in b.forms}
     by_index = {d.index: d for d in drawn}
     for op in sorted(text_forms):
@@ -505,8 +527,17 @@ def _plan_page(
     def moved(r: Rect) -> Rect:
         return to_layout_space(r, read.mediabox, read.rotate)
 
-    marks = [Mark(moved(s.bbox), ((s.start, s.end),)) for s in analysis.decorative]
     members = _members(scan.thin, scan, [after_text, after_near, after_patterns])
+    spans = [s for s in analysis.decorative] + [m.span for m in members]
+    if any((s.start in existing.inside_art) != (s.end in existing.inside_art) for s in spans):
+        plan.refused = ART_CUTS_PATH
+        return
+    marks = [
+        Mark(moved(s.bbox), ((s.start, s.end),))
+        for s in analysis.decorative
+        if s.start not in existing.inside_art
+    ]
+    members = [m for m in members if m.span.start not in existing.inside_art]
     plan.paths_left = len(members)
     artifact_groups, figure_groups = join_pieces(*resolve_lines(*split(group(members), chars)))
     for g in artifact_groups:

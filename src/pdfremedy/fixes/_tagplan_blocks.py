@@ -15,6 +15,7 @@ from __future__ import annotations
 import itertools
 import statistics
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -129,6 +130,9 @@ class Block:
     """Why a block that looked like a heading by size or boldness was left a paragraph."""
     absorbed: bool = False
     """Its units were given to the heading block before it, which now holds both."""
+    joined: bool = False
+    """Merged from several blocks because one existing marked-content sequence holds text of
+    them all."""
     role: str = "P"
     """``P``, or ``H1`` to ``H3`` when the whole block is a heading."""
     parts: tuple[Part, ...] = ()
@@ -321,10 +325,14 @@ def _joins(block: list[_Line], ln: _Line, spacing: float) -> bool:
     )
 
 
-def build_blocks(chars: list[Ch]) -> tuple[list[Block], int, set[int]]:
+def build_blocks(
+    chars: list[Ch], bonds: Sequence[Sequence[int]] = ()
+) -> tuple[list[Block], int, set[int]]:
     """The blocks of a page in content order, how many blocks were merged because one
     operator's text fell into two of them, and the form operators whose text fell into more than
-    one block before merging (such a form is not one block)."""
+    one block before merging (such a form is not one block). ``bonds`` are groups of operators
+    that must end up in one block (the text of one existing marked-content sequence): the
+    blocks they fall in are merged like those of a split operator, and flagged ``joined``."""
     lines = _lines(_segments(chars))
     spacing = _spacing(lines)
     groups: list[list[_Line]] = []
@@ -365,9 +373,18 @@ def build_blocks(chars: list[Ch]) -> tuple[list[Block], int, set[int]]:
                     for k in range(first, max(other, bi) + 1):
                         ra, rb = find(k), find(first)
                         parent[max(ra, rb)] = min(ra, rb)
+    joined: set[int] = set()
+    for bond in bonds:
+        hit = sorted({block_of[op] for op in bond if op in block_of})
+        if len(hit) > 1:
+            for k in range(hit[0], hit[-1] + 1):
+                ra, rb = find(k), find(hit[0])
+                parent[max(ra, rb)] = min(ra, rb)
+            joined.update(range(hit[0], hit[-1] + 1))
     merged: dict[int, list[_Line]] = {}
     for bi, group in enumerate(groups):
         merged.setdefault(find(bi), []).extend(group)
+    joined = {find(k) for k in joined}
     merges = len(groups) - len(merged)
     blocks: list[Block] = []
     for key in sorted(merged):
@@ -389,6 +406,7 @@ def build_blocks(chars: list[Ch]) -> tuple[list[Block], int, set[int]]:
                 tuple(ops),
                 forms=tuple(sorted({c.op for c in solid if c.form})),
                 line_data=tuple(_line_data(ln) for ln in group),
+                joined=key in joined,
             )
         )
     return blocks, merges, split_forms
