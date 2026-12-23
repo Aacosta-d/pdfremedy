@@ -3,7 +3,7 @@
 A deterministic (no AI) Python tool that fixes PDF/UA-1 accessibility failures that need no
 human judgment.
 
-**Status: pre-alpha.** `check` and `fix` work, with nine passes. Not on PyPI yet.
+**Status: pre-alpha.** `check` and `fix` work, with eleven passes. Not on PyPI yet.
 Expect rough edges and changes.
 
 ## Install
@@ -29,8 +29,10 @@ this order.
 | `marked` | Sets `/Marked true` only when there is a structure tree and all page text is already in marked content. |
 | `tabs-order` | Sets `/Tabs /S` on pages with annotations, in tagged documents only. |
 | `cidset` | Removes `/CIDSet` from CID font descriptors. Files that claim PDF/A-1 are skipped. |
+| `layer-names` | Names the layer (optional content) configurations that have no name (7.10-1). An `/AS` entry, which also fails 7.10, is reported and kept, because removing it can change which layers are shown. |
 | `link-contents` | Adds `/Contents` to links that have none: the text under the link, else its URL. Takes whole words, gives the pieces of a link that wraps one shared description, and drops table-of-contents dots. Needs a language. Never replaces a description. |
 | `link-struct` | Puts each link inside a `Link` structure element (7.18.5-1), in tagged documents with a `/ParentTree`. A link filed under another element, such as `Reference` in a Word table of contents, gets a `Link` around its annotation. A link missing from the tree is added next to the text under it, when all of that text belongs to one element. Links with no tagged text under them, or with text in several elements, are reported. If the `/ParentTree` is damaged, nothing is changed. Nothing is removed from the tree. |
+| `table-scope` | Sets `/Scope` on table header cells (7.5-1): `/Column` in the rows of headers at the top, `/Row` for a header that starts a row of data. It changes a table only if the tags form a full grid with no nesting, `/Headers` or cell IDs, and the text on the page is laid out the same way. It leaves alone tables that look like something else, such as a list of labels and values or a table split by section rows. Never changes `TH` or `TD` or replaces a `/Scope`. |
 | `artifacts-graphics` | In tagged documents, marks as artifacts the rules, borders and shading that sit outside any marked content: thin straight lines (at least 6 pt long, at most 2 pt thick counting the line width), thin line-like filled rectangles, and filled rectangles that hold only tagged text. Dots and squares, groups of 12 or more parallel lines (barcodes, patterns), lines through the middle of text (strikethrough), lines and rectangles within 3 pt of three or more paths that were left alone (QR codes, charts), charts, logos, images, untagged text and anything inside a form are left alone and counted in the report. |
 
 Right-to-left link text is not used (the URL is), because the extracted text would be in visual
