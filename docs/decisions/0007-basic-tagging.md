@@ -168,3 +168,25 @@ Result: with a language given, the plan accepts 7 of the 50 files instead of 6. 
 Bench (`bench/results/2026-12-23-f485100-*.json`): 0 regressions, 0 errors. It covers 332 of the 334 files. The other two are catalogs of 2,663 and 2,008 pages that are already tagged, so `tag-basic` does not touch them; their figures come from the 2026-12-19 run. With no `--lang`, 6 of the 50 files are tagged (5 before) and PDFs that fail 7.1-3 go from 139 to 138. Without rule 7.2-34, failed checks drop 37.9% (32.5% before), and 22.6% without the five files with the most pages (15.6% before). `a2961704` is the only file whose veraPDF result changed, so both jumps come from that one file.
 
 Known limits seen in `a2961704`: strikethrough lines of tracked changes become `Figure` elements (6 in 26 pages), because lines through text are never taken for decoration, and on page 14 the white page background joins one of them. A bulleted list on page 1 stays inside one `P`.
+
+## Splinters where table rules meet (2026-12-23)
+
+Some calendars draw a table cell by cell and fill each junction of the rules with a separate piece, 0.5 to 0.7 pt wide and 0.5 to 2.6 pt long. Each was a "drawing too small to tell apart from a border", and the page was refused. A drawing is now part of a border when all of this holds:
+
+- it is a single straight piece (`short` or `sliver`), at most 1 pt on its short side and 3 pt on its long side;
+- its centre line is within 0.5 pt of the centre line of a border already taken as an artifact (a decorative path or a line of an artifact drawing, at most 6 pt thick), and it does not run across that border;
+- along that line it is no more than 1 pt from the border.
+
+On the six files with such pieces, every piece touched a recognised border. QR modules, chart and map points, a drawn ellipsis, a full stop and an accent have tests that keep them refused.
+
+Result: with a language given, the plan accepts 11 of the 50 untagged files with text (7 before), and no file is lost. The four new ones are copies of one calendar. Their failed checks go from 876-905 to 1 each, the missing PDF/UA identifier, which is not added to tags made by a machine (ADR 0009). Known limit: a section header row and the first label under it become one `P`.
+
+### Tried and not adopted
+
+`31fd01b6` (452 pages) and `0e739d62` (449) hold 132,357 of the failed checks that remain, and each was refused for 34 pages. Three rules were built and measured on them:
+
+- Comparing text on text by line instead of by block. It removed false overlaps, but those pages then failed the reading-order check.
+- Tagging a form that draws an organisation chart as one `Figure`. 19 of the 27 charts passed.
+- Keeping a list label ("h.") from absorbing the lines under it. With all three, `31fd01b6` still had 9 refused pages.
+
+None of them made a file pass, and a wrong `Figure` hides its text from a screen reader. So none was added. Accepting these files would mean tagging pages whose order is not proven, which is what the pass exists to avoid.
