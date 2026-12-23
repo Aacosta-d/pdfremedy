@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import signal
 import stat
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -80,12 +84,14 @@ def vera(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(verapdf.ENV_VAR, smart_vera(tmp_path))
 
 
-def fix(src: Path, out: Path, *args: str) -> None:
-    # only pdfua-id is under test: the other passes would change or flag these blank files
-    from pdfremedy import fixes
+@pytest.fixture
+def no_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only pdfua-id is under test: the others would change or flag these blank files."""
+    monkeypatch.setattr("pdfremedy.fixes.REGISTRY", {})
 
-    skips = [a for name in fixes.REGISTRY for a in ("--skip", name)]
-    r = invoke("fix", src, "-o", out, *skips, *args)
+
+def fix(src: Path, out: Path, *args: str) -> None:
+    r = invoke("fix", src, "-o", out, *args)
     assert r.exit_code in (0, 1), r.output
 
 
@@ -118,6 +124,7 @@ def test_pass_writes_part_and_keeps_the_rest(tmp_path: Path) -> None:
     [
         {"attr": U + ' u:part="2"'},
         {"attr": U, "body": "<u:part>1</u:part>"},
+        {"attr": 'xmlns:a="http://www.aiim.org/pdfa/ns/id/" a:part="2"'},
         {"raw": '<!DOCTYPE x [<!ENTITY e "v">]>' + XMP.format(attr="", body="")},
         {"raw": "<not xml"},
     ],
@@ -136,14 +143,13 @@ def test_existing_identifier_dtd_or_bad_xmp_is_left_alone(
 
 
 @posix_only
-def test_declares_says_so_and_keeps_permissions(tmp_path: Path, vera: None) -> None:
+def test_declares_says_so_and_keeps_permissions(
+    tmp_path: Path, vera: None, no_passes: None
+) -> None:
     src, out = pdf_with(tmp_path / "in.pdf"), tmp_path / "out.pdf"
     out.write_bytes(b"old")
     out.chmod(0o640)
-    from pdfremedy import fixes
-
-    skips = [a for name in fixes.REGISTRY for a in ("--skip", name)]
-    r = invoke("fix", src, "-o", out, "--force", *skips)
+    r = invoke("fix", src, "-o", out, "--force")
     assert r.exit_code == 0, r.output
     assert PART in xmp_of(out)
     assert stat.S_IMODE(out.stat().st_mode) == 0o640
@@ -155,16 +161,13 @@ def test_declares_says_so_and_keeps_permissions(tmp_path: Path, vera: None) -> N
 
 
 @posix_only
-def test_json_and_idempotent(tmp_path: Path, vera: None) -> None:
-    from pdfremedy import fixes
-
-    skips = [a for name in fixes.REGISTRY for a in ("--skip", name)]
+def test_json_and_idempotent(tmp_path: Path, vera: None, no_passes: None) -> None:
     src, out, again = pdf_with(tmp_path / "in.pdf"), tmp_path / "out.pdf", tmp_path / "2.pdf"
-    data = json.loads(invoke("fix", src, "-o", out, "--json", *skips).stdout)
+    data = json.loads(invoke("fix", src, "-o", out, "--json").stdout)
     assert data["changed"] is True
     assert "Added the PDF/UA identifier" in data["passes"]["pdfua-id"]["changes"][0]["message"]
     assert data["verapdf"]["after"]["rules"] == {}
-    second = json.loads(invoke("fix", out, "-o", again, "--json", *skips).stdout)
+    second = json.loads(invoke("fix", out, "-o", again, "--json").stdout)
     assert second["changed"] is False and "pdfua-id" not in second["passes"]
     assert again.read_bytes() == out.read_bytes()
 
@@ -182,6 +185,7 @@ def test_json_and_idempotent(tmp_path: Path, vera: None) -> None:
 )
 def test_not_declared(
     tmp_path: Path,
+    no_passes: None,
     monkeypatch: pytest.MonkeyPatch,
     fake: dict[str, str] | None,
     args: tuple[str, ...],
@@ -215,15 +219,12 @@ def test_dry_run_and_check_write_nothing(tmp_path: Path, vera: None) -> None:
 
 
 @posix_only
-def test_folder(tmp_path: Path, vera: None) -> None:
-    from pdfremedy import fixes
-
-    skips = [a for name in fixes.REGISTRY for a in ("--skip", name)]
+def test_folder(tmp_path: Path, vera: None, no_passes: None) -> None:
     src, out = tmp_path / "src", tmp_path / "out"
     src.mkdir()
     pdf_with(src / "a.pdf")
     shutil.copy(src / "a.pdf", src / "b.pdf")
-    r = invoke("fix", src, "-o", out, "--json", *skips)
+    r = invoke("fix", src, "-o", out, "--json")
     assert r.exit_code == 0, r.output
     files = json.loads(r.stdout)["files"]
     assert [f["verapdf"]["after"]["rules"] for f in files] == [{}, {}]
@@ -298,3 +299,51 @@ def test_machine_tags_are_never_declared_not_even_in_a_second_run(
         old = pdf.Root.StructTreeRoot
         pdf.Root.StructTreeRoot = pdf.make_indirect(pikepdf.Dictionary(Type=old.Type, K=old.K))
         assert PdfUaIdPass().apply(pdf, Context(source=second)).changed
+
+
+@posix_only
+def test_a_skipped_pass_is_never_declared(tmp_path: Path, vera: None) -> None:
+    from pdfremedy import fixes
+
+    src, out = pdf_with(tmp_path / "in.pdf"), tmp_path / "out.pdf"
+    invoke("fix", src, "-o", out, *[a for n in fixes.REGISTRY for a in ("--skip", n)])
+    assert out.exists() and PART not in xmp_of(out)
+
+
+@posix_only
+def test_sigterm_during_the_second_validation_leaves_no_copy(tmp_path: Path) -> None:
+    """The launcher hangs when it sees a file that already has the identifier."""
+    vera = Path(smart_vera(tmp_path))
+    script = tmp_path / "vera.py"
+    seen = tmp_path / "seen"
+    script.write_text(
+        script.read_text().replace(
+            "failed = ",
+            f"import time, pathlib\nif has: pathlib.Path({str(seen)!r}).touch(); time.sleep(60)\n"
+            "failed = ",
+            1,
+        )
+    )
+    src, folder = pdf_with(tmp_path / "in.pdf"), tmp_path / "o"
+    folder.mkdir()
+    code = (
+        "import sys\n"
+        "if __name__ == '__main__':\n"
+        "    from pdfremedy import cli, fixes\n"
+        "    fixes.REGISTRY.clear()\n"
+        "    cli.app(sys.argv[1:])\n"
+    )
+    run = tmp_path / "run.py"
+    run.write_text(code)
+    proc = subprocess.Popen(
+        [sys.executable, str(run), "fix", str(src), "-o", str(folder / "out.pdf")],
+        env={**os.environ, verapdf.ENV_VAR: str(vera)},
+    )
+    end = time.monotonic() + 60
+    while not seen.exists() and time.monotonic() < end:
+        time.sleep(0.1)
+    assert seen.exists()
+    proc.send_signal(signal.SIGTERM)
+    assert proc.wait(30) == 128 + signal.SIGTERM
+    assert [p.name for p in folder.iterdir()] == ["out.pdf"]
+    assert PART not in xmp_of(folder / "out.pdf")

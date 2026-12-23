@@ -101,6 +101,8 @@ def run(
     """Run the pipeline on each corpus PDF and measure what changed."""
     from bench import report, runner
 
+    if declare and passes != "all":  # as in `pdfremedy fix`: every pass must have had its say
+        raise typer.BadParameter("--declare needs --passes all")
     cfg = runner.RunConfig(
         passes=passes,
         limit=limit,

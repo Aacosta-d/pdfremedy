@@ -62,6 +62,7 @@ _XML = "http://www.w3.org/XML/1998/namespace"
 
 
 _PDFUA_ID = "http://www.aiim.org/pdfua/ns/id/"
+_PDFA_ID = "http://www.aiim.org/pdfa/ns/id/"
 
 
 def has_dtd(xmp: bytes) -> bool:
@@ -86,11 +87,11 @@ def _parse(xmp: bytes) -> Any:
     return etree.fromstring(xmp, parser)
 
 
-def has_pdfua_part(xmp: bytes) -> bool:
-    """True if the packet has any ``pdfuaid:part``, as element or attribute. Raises on
-    malformed XML."""
-    part = f"{{{_PDFUA_ID}}}part"
-    return any(el.tag == part or part in el.attrib for el in _parse(xmp).iter())
+def has_iso_part(xmp: bytes) -> bool:
+    """True if the packet has any ``pdfuaid:part`` or ``pdfaid:part``, as element or attribute.
+    Raises on malformed XML."""
+    parts = [f"{{{ns}}}part" for ns in (_PDFUA_ID, _PDFA_ID)]
+    return any(el.tag == p or p in el.attrib for el in _parse(xmp).iter() for p in parts)
 
 
 def alt_titles(xmp: bytes) -> dict[str, str]:

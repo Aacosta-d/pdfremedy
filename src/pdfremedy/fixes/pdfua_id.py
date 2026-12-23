@@ -18,8 +18,8 @@ from pdfremedy.fixes._util import get, has_machine_tags
 
 class PdfUaIdPass:
     """Add ``pdfuaid:part=1`` and keep the rest of the XMP. A file with no XMP stream, a DTD,
-    any ``pdfuaid:part`` or tags made by tag-basic is left alone; XMP that cannot be parsed
-    raises."""
+    any ``pdfuaid:part`` or tags made by tag-basic is left alone, and so is a PDF/A file, which
+    would need an extension schema for the new property. XMP that cannot be parsed raises."""
 
     name: ClassVar[str] = "pdfua-id"
     rules: ClassVar[tuple[str, ...]] = ("5-1",)
@@ -32,7 +32,7 @@ class PdfUaIdPass:
         if not isinstance(metadata, pikepdf.Stream):
             return PassResult()
         xmp = metadata.read_bytes()
-        if _title.has_dtd(xmp) or _title.has_pdfua_part(xmp):
+        if _title.has_dtd(xmp) or _title.has_iso_part(xmp):
             return PassResult()
         with pdf.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False, strict=True) as m:
             m["pdfuaid:part"] = "1"

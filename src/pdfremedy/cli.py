@@ -321,7 +321,8 @@ def fix(
 ) -> None:
     """Fix what needs no human judgment and write a new file, or a folder of them."""
     passes = _passes(skip)
-    declaring = declare.NAME not in skip and not no_verify
+    # a skipped pass cannot say what it would have left for a person
+    declaring = not skip and not no_verify
     if file.is_dir():
         if title is not None:
             _fail("--title cannot be used with a folder.")
@@ -368,18 +369,13 @@ def fix(
     if target is not None and not no_verify:
         v = _verify(file, target, result.changed)
         if declaring:
+            # inside the Worker a SIGTERM raises, so the undeclared copy is removed
+            with isolated.Worker([PdfUaIdPass()]) as declarer:
 
-            def run(src: Path, dst: Path) -> PipelineResult:
-                return isolated.run_isolated(
-                    [PdfUaIdPass()],
-                    src,
-                    dst,
-                    options=Options(),
-                    limits=limits,
-                    timeout=limit,
-                )
+                def run(src: Path, dst: Path) -> PipelineResult:
+                    return declarer.run(src, dst, options=Options(), limits=limits, timeout=limit)
 
-            result, v = _declare(result, v, target, run)
+                result, v = _declare(result, v, target, run)
 
     if json_out:
         _emit(
