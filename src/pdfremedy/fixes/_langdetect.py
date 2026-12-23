@@ -2,7 +2,8 @@
 
 A wrong language makes a screen reader mispronounce the whole document, so this errs
 towards abstaining: it needs enough text, and nearly all chunks must agree with high
-confidence.
+confidence. Lists, calendars and directories rarely reach that confidence, so a second
+rule then accepts English or Spanish when several independent signals agree.
 """
 
 from __future__ import annotations
@@ -23,8 +24,80 @@ AGREEMENT = 0.9  # share of voting chunks that must agree on one language
 MIN_PROBABILITY = 0.9  # normalized probability a chunk needs to count as agreeing
 MAX_GARBAGE_SHARE = 0.2  # share of "(cid:n)" / private-use characters above which there is no text
 
+# Second rule, for text made of lists (ADR 0005 has the data behind these values).
+MIN_FULL_PROBABILITY = 0.6  # of the whole sample, classified at once
+MIN_DISTINCT_WORDS = 5  # different words of the language's list
+MIN_WORD_SHARE = 0.03  # of all words
+MAX_FOREIGN_RATIO = 0.02  # words typical of other languages per word of the language's list
+WINDOW_CHARS = 150  # short windows, to notice another language mixed in line by line
+MIN_WINDOW_PROBABILITY = 0.3
+MAX_FOREIGN_WINDOWS = 0.02  # share of windows confidently in another language
+
+_WORD = re.compile(r"[^\W\d_]+")
 _CID = re.compile(r"\(cid:\d+\)")
 _NOT_A_LANGUAGE = frozenset({"zxx"})
+
+# The model tends to call English lists Nigerian Pidgin, an English-based creole.
+_ALSO_COUNTS_AS = {"en": frozenset({"en", "pcm"}), "es": frozenset({"es"})}
+
+
+def _words(text: str) -> frozenset[str]:
+    return frozenset(text.split())
+
+
+# Function words, weekdays, months and common words that are rare in other languages.
+_LEXICON = {
+    "en": _words(
+        "the and with from this that these those which their they are were will shall must "
+        "has have been would should could you your our its his her who when where each other "
+        "than then about after before between during through under only also "
+        "monday tuesday wednesday thursday friday saturday sunday "
+        "january february march june july october "
+        "students student university college school department week year hours begins ends "
+        "classes holiday services"
+    ),
+    "es": _words(
+        "los las que por con para como más pero sus este esta estos estas entre cuando desde "
+        "hasta también según sobre todos puede ser está son han sin muy "
+        "lunes martes miércoles jueves viernes sábado domingo "
+        "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre "
+        "diciembre año años día días semana horario clases estudiantes universidad escuela "
+        "departamento"
+    ),
+}
+
+# Words that show another language is in the text. None of them is a normal English or
+# Spanish word in its own list.
+_OTHER_LANGUAGES = _words(
+    # French
+    "le les du et est une pour dans que qui sur avec pas aux cette lundi mardi mercredi "
+    "jeudi vendredi janvier février mars juin juillet août "
+    # German
+    "der das und ist nicht mit ein eine für von zu dem auf im wird sich auch bei oder "
+    "montag dienstag mittwoch donnerstag freitag januar februar märz mai juni juli oktober "
+    "dezember "
+    # Portuguese
+    "os não uma para com por mais como dos em um ao são ou seu sua segunda terça quarta "
+    "quinta sexta janeiro fevereiro março junho julho setembro outubro "
+    # Italian
+    "il che di della per con una sono nel alla gli le dei delle più si lunedì martedì "
+    "mercoledì giovedì venerdì gennaio febbraio maggio giugno luglio settembre ottobre "
+    # Dutch
+    "het een en niet met voor zijn worden wordt naar ook uit deze maandag dinsdag woensdag "
+    "donderdag vrijdag januari februari maart mei augustus "
+    # Catalan
+    "els amb és aquest aquesta dilluns dimarts dimecres dijous divendres gener febrer març "
+    "juny juliol setembre desembre "
+    # Galician
+    "unha polo pola máis das na luns mércores xoves venres xaneiro febreiro xuño xullo "
+    "decembro"
+)
+_SPANISH_MARKERS = _words("los las del como más pero sus este esta lunes martes miércoles")
+_FOREIGN = {
+    "en": (_OTHER_LANGUAGES | _SPANISH_MARKERS | _words("el jueves viernes enero febrero"))
+    - _LEXICON["en"],
+    "es": (_OTHER_LANGUAGES | _LEXICON["en"]) - _LEXICON["es"] - _words("del el una"),
+}
 
 
 class Classifier(Protocol):
@@ -90,6 +163,32 @@ def letters(text: str) -> int:
     return sum(1 for c in text if c.isalpha())
 
 
+def _confirmed_by_words(text: str, lang: str, clf: Classifier) -> bool:
+    """Second rule: words of ``lang`` all over the text and no sign of another language."""
+    full_lang, full_prob = clf.classify(text)
+    if full_lang != lang or full_prob < MIN_FULL_PROBABILITY:
+        return False
+    lexicon = _LEXICON[lang]
+    words = _WORD.findall(text.lower())
+    hits = [w for w in words if w in lexicon]
+    if len(set(hits)) < MIN_DISTINCT_WORDS or len(hits) < MIN_WORD_SHARE * len(words):
+        return False
+    if sum(w in _FOREIGN[lang] for w in words) > MAX_FOREIGN_RATIO * len(hits):
+        return False
+    # Every quarter needs some: a heading over a list of names says nothing about the list.
+    tokens = text.split()
+    for i in range(4):
+        quarter = " ".join(tokens[i * len(tokens) // 4 : (i + 1) * len(tokens) // 4])
+        if lexicon.isdisjoint(_WORD.findall(quarter.lower())):
+            return False
+    windows = [clf.classify(w) for w in chunks(text, WINDOW_CHARS)]
+    foreign = sum(
+        found not in _ALSO_COUNTS_AS[lang] and prob >= MIN_WINDOW_PROBABILITY
+        for found, prob in windows
+    )
+    return foreign <= MAX_FOREIGN_WINDOWS * len(windows)
+
+
 def detect_text(raw: str, classifier: Classifier | None = None) -> Detection:
     cleaned = clean_text(raw)
     if cleaned is None:
@@ -112,9 +211,12 @@ def detect_text(raw: str, classifier: Classifier | None = None) -> Detection:
     if counted == 0:
         return Detection(None, "no chunk has enough text to classify")
     best = max(agreeing, key=lambda k: (agreeing[k], k), default=None)
-    if best is None or agreeing[best] / counted < AGREEMENT or best in _NOT_A_LANGUAGE:
-        return Detection(None, "the text is mixed or the classifier is not confident")
-    return Detection(best)
+    if best is not None and agreeing[best] / counted >= AGREEMENT and best not in _NOT_A_LANGUAGE:
+        return Detection(best)
+    for lang, same in _ALSO_COUNTS_AS.items():
+        if votes.keys() <= same and _confirmed_by_words(cleaned, lang, clf):
+            return Detection(lang)
+    return Detection(None, "the text is mixed or the classifier is not confident")
 
 
 def detect(path: Path, page_count: int) -> Detection:

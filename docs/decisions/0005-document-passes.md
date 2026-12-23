@@ -28,8 +28,28 @@ Passes run in a fixed order: `lang`, `title`, `marked`, `tabs-order`, `cidset`, 
 - Order of preference: the user's `--lang`, then a valid existing `/Lang`, then detection.
 - A valid existing `/Lang` is never replaced by detection. `--lang` does replace it, because a person decided.
 - Detection splits the text into chunks, classifies each one with py3langid, and writes a language only if there is enough text and nearly all chunks agree. Mixed or short text is reported, not guessed. A wrong language makes a screen reader mispronounce the whole document.
+- Lists, calendars and directories seldom reach that confidence, so a second rule covers them (below).
 - Only the primary subtag is written (`en`, not `en-US`), since the text does not show the region.
 - The thresholds are checked against the corpus files that already declare a language.
+
+The second rule runs only when the first one abstains, and only for English and Spanish, the two languages with a word list. It accepts the language when all of this holds:
+
+- every chunk votes for it (`pcm`, Nigerian Pidgin, counts as English, because the model often says it for English lists);
+- the whole sample classified at once gives that language, with probability 0.6 or more;
+- at least 5 different words of its list appear, they are 3% or more of all words, and each quarter of the text has one;
+- words typical of French, German, Portuguese, Italian, Dutch, Catalan, Galician and the other of the two number at most 2% of the list words;
+- no more than 2% of 150-character windows are another language with probability 0.3 or more.
+
+Data: 14 corpus files that declare nothing and were abstained on. Negatives were built from translated man pages and message catalogs in 20 other languages, generated calendars, lists of foreign names under English headings, English mixed with other languages, codes, source code and junk. The word, quarter, foreign-word and window conditions each removed wrong answers. The 0.6 floor removed none, and is kept as a margin below the lowest wanted case (0.66). The window threshold started at 0.8 and was lowered to 0.3 after a fresh set showed English mixed with Croatian and with Kinyarwanda getting through. On a last set of 6,086 negatives, not used for tuning, the rule was wrong once: Python source code was called English.
+
+On the corpus, 224 of 259 declared files are now detected (192 before), all in agreement, and 10 of the 14 are detected as English. The other four still abstain: `248ce5dc` (job titles and names, two listed words), `34cab298` (times and dates), `8026ad8f` (too many words that look foreign) and `ed3c6f54` (a quarter with no listed word).
+
+Limits:
+
+- A pure calendar with no running words is often classified as `pcm` as a whole, and then it stays abstained.
+- A language with no word list is noticed only through the windows. A small amount of it, or text the model is unsure about, can slip through.
+- The negatives share sources and generators, so they are not independent samples.
+- The first rule is unchanged. The same tests show it naming a language for some mixed 70/30 documents and for some lists of foreign names.
 
 ### `title`
 
@@ -85,5 +105,5 @@ pikepdf writes a random `/ID` by default. The output is saved with `deterministi
 `bench/results/2026-12-16-3941745-*.json`, all six passes, 72 dpi, no `--lang` or `--title`: 257 files improved, 5 now pass every automated check, 71 unchanged, 1 rejected. No regression of any kind and no errors.
 
 - Failed checks went from 3.80 to 2.03 million, but **that total should not be used as a headline**. Rule 7.2-34 counts every piece of text in an unknown language, so it is most of the total. Without it the total goes from 518 to 446 thousand, 14% less. One 328-page catalog holds 1.5 million of the checks that remain. Counts of PDFs per rule describe the effect better.
-- That catalog also holds 3,017 of the 3,041 links still without a description. It is a directory of people's names, the detector is not confident, and it abstains. Running it with `--lang en` is the intended answer, so the threshold stays as it is.
-- Language detection was compared with the language that 259 files already declare: 192 detected, all in agreement, and 67 abstentions. Nearly all of the corpus is in English, so this says little about other languages.
+- That catalog also holds 3,017 of the 3,041 links still without a description. It is a directory of people's names, and at this date the detector abstained on it. The second `lang` rule now detects it as English. These bench figures were measured before that rule.
+- Language detection was compared with the language that 259 files already declare: 192 detected, all in agreement, and 67 abstentions (224 and 35 with the second rule, still all in agreement). Nearly all of the corpus is in English, so this says little about other languages.
