@@ -18,12 +18,24 @@ from typing import Any
 
 from bench import paths, verapdf
 from bench.inputcache import cache_key
-from bench.manifest import Entry, manifest_sha256, read_manifest, read_quarantine, verify_entries
+from bench.manifest import (
+    Entry,
+    manifest_sha256,
+    read_manifest,
+    read_quarantine,
+    sha256_file,
+    verify_entries,
+)
 from bench.metrics import aggregate
 from bench.passes import parse_passes, passes_label
 from bench.results import NOT_EVALUATED, finalize_file, has_regression
 from bench.text import laparams_dict
 from bench.tools import tool_versions
+from pdfremedy import declare, isolated
+from pdfremedy.core.guards import Limits
+from pdfremedy.core.model import Options
+from pdfremedy.core.pipeline import PipelineResult
+from pdfremedy.fixes.pdfua_id import PdfUaIdPass
 
 SCHEMA_VERSION = 1
 # Guards against hung tools only. The slowest corpus file (2,008 pages) took more than
@@ -47,6 +59,7 @@ class RunConfig:
     keep_outputs: bool = False
     max_unavailable: float = 0.0
     input_cache: bool = True
+    declare: bool = False
 
 
 def git_info() -> dict[str, Any]:
@@ -115,6 +128,8 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
     names = parse_passes(cfg.passes)
     label = passes_label(names)
     git = git_info()
+    if cfg.declare:
+        label += "-declare"  # never overwrites the results of a run without it
     run_id = f"{started:%Y%m%dT%H%M%SZ}-{label}"
     work = cfg.work_dir / run_id
     out_dir_files = work / "out"
@@ -155,7 +170,7 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
         f"{len(unavailable)} unavailable, {len(quarantined)} quarantined"
     )
 
-    def one(e: Entry) -> tuple[str, dict[str, Any]]:
+    def one(e: Entry, measure_only: bool = False) -> tuple[str, dict[str, Any]]:
         job: dict[str, Any] = {
             "id": e.id,
             "input": str((cfg.pdf_dir / e.path).resolve()),
@@ -169,6 +184,8 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
         }
         if input_cache is not None:
             job["input_cache"] = input_cache
+        if measure_only:
+            job["measure_only"] = True
         try:
             res = run_worker(job, job_dir / f"{e.id}.job.json", cfg.timeout)
         finally:
@@ -228,8 +245,17 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
         del r["id"]
         files[e.id] = finalize_file(r, vin.to_json(), vout.to_json())
 
+    declared: dict[str, int] = {}
+    if cfg.declare:
+        declared = _declare_outputs(
+            {e.id: e for e in todo}, files, out_dir_files, cache, lambda e: one(e, True)[1], cfg
+        )
+        log(f"declared: {declared['declared']} of {declared['eligible']} eligible")
+
     wall = time.perf_counter() - t_wall
     metrics = aggregate(files, len(entries), unavailable, quarantined, wall)
+    if cfg.declare:
+        metrics["declared"] = declared
     sanity = sanity_checks(files, names, len(todo))
 
     result = {
@@ -244,6 +270,7 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
             "jobs": cfg.jobs,
             "limit": cfg.limit,
             "input_cache": use_cache,
+            **({"declare": True} if cfg.declare else {}),
             "max_unavailable": cfg.max_unavailable,
             "veraPDF": {
                 "flavour": verapdf.FLAVOUR,
@@ -278,6 +305,65 @@ def run_bench(cfg: RunConfig, log: Callable[[str], None] = print) -> tuple[dict[
     if diffs_root.exists() and not any(diffs_root.iterdir()):
         diffs_root.rmdir()
     return result, out_path
+
+
+def _declare_outputs(
+    entries: dict[str, Entry],
+    files: dict[str, dict[str, Any]],
+    out_dir: Path,
+    cache: verapdf.Cache,
+    remeasure: Callable[[Entry], dict[str, Any]],
+    cfg: RunConfig,
+) -> dict[str, int]:
+    """Do to the outputs what ``pdfremedy fix`` does after veraPDF, and measure the declared
+    ones again. ``files`` is updated in place."""
+
+    def run(src: Path, dst: Path) -> PipelineResult:
+        return isolated.run_isolated(
+            [PdfUaIdPass()], src, dst, options=Options(), limits=Limits(), timeout=isolated.AUTO
+        )
+
+    copies: dict[str, Path] = {}  # file id -> declared copy
+    n_eligible = 0
+    for eid, f in files.items():
+        if f["category"] in NOT_EVALUATED:
+            continue
+        passes = f["pipeline"]["passes"]
+        if not declare.eligible(
+            f["vera"]["after"]["rules"],
+            pending=any(p["n_pending"] for p in passes.values()),
+            tagged=passes.get("tag-basic", {}).get("n_changes", 0) > 0,
+        ):
+            continue
+        n_eligible += 1
+        copy = declare.write_copy(out_dir / f"{eid}.pdf", run)
+        if copy is not None:
+            copies[eid] = copy
+    shas = {eid: sha256_file(p) for eid, p in copies.items()}
+    vera = verapdf.validate_many(
+        {shas[eid]: p for eid, p in copies.items()}, cache, jobs=min(cfg.jobs, 3)
+    )
+    n_declared = 0
+    for eid, copy in copies.items():
+        after = vera[shas[eid]]
+        if isinstance(after, str) or not after.compliant or after.rules:
+            copy.unlink()
+            continue
+        copy.replace(out_dir / f"{eid}.pdf")
+        old = files[eid]
+        new = remeasure(entries[eid])
+        if "error" in new:
+            files[eid] = {**old, "category": "error", "error": new["error"]}
+            continue
+        del new["id"]
+        new["pipeline"] = {
+            "changed": True,
+            "passes": {**old["pipeline"]["passes"], declare.NAME: {"n_changes": 1, "n_pending": 0}},
+        }
+        new["declared"] = True
+        files[eid] = finalize_file(new, old["vera"]["before"], after.to_json())
+        n_declared += 1
+    return {"eligible": n_eligible, "declared": n_declared}
 
 
 def sanity_checks(files: dict[str, dict[str, Any]], names: list[str], n_todo: int) -> list[str]:

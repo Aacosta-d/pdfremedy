@@ -1,7 +1,8 @@
 """Per-file worker. Runs in its own subprocess: ``python -m bench.worker <job.json>``.
 
 The job file holds ``{id, input, output, passes, dpi, diffs_dir, scratch, result, rlimit_as}``
-and, when the input cache is on, ``input_cache: {dir, key}``. The result is written as JSON to
+and, when the input cache is on, ``input_cache: {dir, key}``. ``measure_only`` skips the
+pipeline and measures the output that is already there. The result is written as JSON to
 the ``result`` path, never to stdout. A file the pipeline refuses (``Rejected``) yields
 ``{id, rejected: <reason>}`` and nothing else.
 """
@@ -100,20 +101,24 @@ def process(job: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"id": job["id"]}
 
     names = list(job["passes"])
-    try:
-        pipe = timer.run("pipeline", lambda: run_pipeline(passes_mod.build_passes(names), src, dst))
-    except Rejected as exc:
-        return {"id": job["id"], "rejected": str(exc)}
-    # Counts only. The notes quote the document, and results are committed.
-    # ``Any`` until run_pipeline returns core.model.PassResult (changes / pending tuples).
-    results: dict[str, Any] = dict(pipe.results)
-    out["pipeline"] = {
-        "changed": pipe.changed,
-        "passes": {
-            name: {"n_changes": len(r.changes), "n_pending": len(r.pending)}
-            for name, r in results.items()
-        },
-    }
+    # ``measure_only``: compare an output that already exists (a declared one) with its input.
+    if not job.get("measure_only"):
+        try:
+            pipe = timer.run(
+                "pipeline", lambda: run_pipeline(passes_mod.build_passes(names), src, dst)
+            )
+        except Rejected as exc:
+            return {"id": job["id"], "rejected": str(exc)}
+        # Counts only. The notes quote the document, and results are committed.
+        # ``Any`` until run_pipeline returns core.model.PassResult (changes / pending tuples).
+        results: dict[str, Any] = dict(pipe.results)
+        out["pipeline"] = {
+            "changed": pipe.changed,
+            "passes": {
+                name: {"n_changes": len(r.changes), "n_pending": len(r.pending)}
+                for name, r in results.items()
+            },
+        }
     in_sha, out_sha = sha256_file(src), sha256_file(dst)
     out["bytes_identical"] = in_sha == out_sha
     out["sha256_in"], out["sha256_out"] = in_sha, out_sha

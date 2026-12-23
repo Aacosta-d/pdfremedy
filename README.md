@@ -127,9 +127,16 @@ is printed.
 | 2 | The command could not run: bad arguments, unreadable file, output exists, a directory |
 | 3 | File rejected, nothing written: signed, password, locked against changes, over a limit |
 
-Rule 5-1 (the PDF/UA identifier) stays failing in almost every file, on purpose. Writing that
-identifier declares conformance, and pdfremedy does not declare it for a file that still fails.
-For now it never writes it.
+Rule 5-1 asks for the PDF/UA identifier. Writing it declares that the document conforms, so
+`fix` adds it only when it is the one thing veraPDF still reports. It is not added if any pass
+left something for a person, if `tag-basic` tagged the file in that run, or if the file already
+has an identifier. It needs veraPDF and a written output, so `--no-verify`, `--dry-run` and
+`check` never add it. The new copy is validated again and replaces the output only if it passes
+every check. The file then passes the automated PDF/UA-1 checks, and a person still has to
+review alternative text and reading order. `--skip pdfua-id` turns this off.
+
+The `tag-basic` condition only covers one run. If you run `fix` again on a file that
+`tag-basic` tagged, the identifier can be added, so review the tags first.
 
 ## Fix a folder
 

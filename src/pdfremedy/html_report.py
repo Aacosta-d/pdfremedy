@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from pdfremedy import __version__, report
+from pdfremedy import __version__, declare, report
 from pdfremedy.core.model import Note, PassResult
 from pdfremedy.folder import FileOutcome
 
@@ -34,6 +34,7 @@ FIXED = {
     "link-struct": "Placed links in the document structure",
     "artifacts-graphics": "Marked lines and shapes as decoration",
     "tag-basic": "Added basic tags (headings, paragraphs, lists) to an untagged document",
+    declare.NAME: declare.MESSAGE,
 }
 PERSON = {
     "lang": "Document language",
@@ -151,6 +152,11 @@ def _person(results: Mapping[str, PassResult], v: report.Verification) -> str:
         parts.append(
             "<p>veraPDF still reports failed rules in this file. They are listed under "
             "the technical details below.</p>"
+        )
+    if not parts and declare.NAME in results:
+        return (
+            "<p>Nothing else was flagged, but a person still has to review alt text and "
+            "reading order.</p>"
         )
     if not parts:
         return "<p>Nothing was found that needs a person.</p>"

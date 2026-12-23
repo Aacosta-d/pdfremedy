@@ -14,6 +14,7 @@ import os
 import stat
 import sys
 import tempfile
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import NoReturn
@@ -21,12 +22,22 @@ from typing import NoReturn
 import pikepdf
 import typer
 
-from pdfremedy import __version__, fixes, folder, html_report, isolated, report, verapdf
+from pdfremedy import (
+    __version__,
+    declare,
+    fixes,
+    folder,
+    html_report,
+    isolated,
+    report,
+    verapdf,
+)
 from pdfremedy.core.guards import Limits
-from pdfremedy.core.model import Options, Pass, Rejected
+from pdfremedy.core.model import Note, Options, Pass, PassResult, Rejected
 from pdfremedy.core.pipeline import PipelineResult
 from pdfremedy.fixes._title import validate_title
 from pdfremedy.fixes.lang import is_valid_lang
+from pdfremedy.fixes.pdfua_id import PdfUaIdPass
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 
@@ -124,11 +135,10 @@ def _same_file(a: Path, b: Path) -> bool:
 
 def _passes(skip: list[str]) -> list[Pass]:
     registry = fixes.REGISTRY
-    unknown = [s for s in skip if s not in registry]
+    names = [*registry, declare.NAME]
+    unknown = [s for s in skip if s not in names]
     if unknown:
-        _fail(
-            f"unknown pass {', '.join(repr(u) for u in unknown)}. Available: {', '.join(registry)}."
-        )
+        _fail(f"unknown pass {', '.join(repr(u) for u in unknown)}. Available: {', '.join(names)}.")
     return [make() for name, make in registry.items() if name not in skip]
 
 
@@ -197,6 +207,26 @@ def _verify(file: Path, target: Path, changed: bool) -> report.Verification:
     if changed:
         _, _, after, err = _vera(target)
     return report.Verification(True, ver, before, after, err)
+
+
+def _declare(
+    result: PipelineResult, v: report.Verification, target: Path, run: declare.Run
+) -> tuple[PipelineResult, report.Verification]:
+    """Add the PDF/UA identifier to ``target`` if nothing else fails and nothing is pending."""
+    if v.after is None or v.error is not None:
+        return result, v
+    if not declare.eligible_results(v.after.rules, result.results):
+        return result, v
+
+    def validate(path: Path) -> verapdf.VeraResult | None:
+        return _vera(path)[2]
+
+    after = declare.declare(target, run, validate)
+    if after is None:
+        return result, v
+    note = PassResult((Note(declare.MESSAGE),))
+    results = {**result.results, declare.NAME: note}
+    return replace(result, changed=True, results=results), replace(v, after=after)
 
 
 def _emit(data: dict[str, object]) -> None:
@@ -291,6 +321,7 @@ def fix(
 ) -> None:
     """Fix what needs no human judgment and write a new file, or a folder of them."""
     passes = _passes(skip)
+    declaring = declare.NAME not in skip and not no_verify
     if file.is_dir():
         if title is not None:
             _fail("--title cannot be used with a folder.")
@@ -303,6 +334,7 @@ def fix(
             lang=lang,
             force=force,
             no_verify=no_verify,
+            declaring=declaring,
             recursive=recursive,
             report_path=report_path,
             json_out=json_out,
@@ -335,6 +367,19 @@ def fix(
     v = report.Verification(False)
     if target is not None and not no_verify:
         v = _verify(file, target, result.changed)
+        if declaring:
+
+            def run(src: Path, dst: Path) -> PipelineResult:
+                return isolated.run_isolated(
+                    [PdfUaIdPass()],
+                    src,
+                    dst,
+                    options=Options(),
+                    limits=limits,
+                    timeout=limit,
+                )
+
+            result, v = _declare(result, v, target, run)
 
     if json_out:
         _emit(
@@ -404,6 +449,7 @@ def _fix_one(
     limits: Limits,
     timeout: float | None,
     verify: bool,
+    declarer: isolated.Worker | None,
 ) -> folder.FileOutcome:
     """Fix one file of a folder. An error is recorded, not raised."""
     why = _unsafe_destination(out_dir, dst)
@@ -424,6 +470,12 @@ def _fix_one(
         message, code = _classify(e, Path(rel))
         return folder.FileOutcome(rel, code, error=message)
     v = _verify(src, dst, result.changed) if verify else report.Verification(False)
+    if declarer is not None:
+
+        def run(a: Path, b: Path) -> PipelineResult:
+            return declarer.run(a, b, options=Options(), limits=limits, timeout=timeout)
+
+        result, v = _declare(result, v, dst, run)
     code = EXIT_REMAINS if _remains(result, v) else EXIT_OK
     return folder.FileOutcome(rel, code, result, v)
 
@@ -470,6 +522,7 @@ def _fix_folder(
     lang: str | None,
     force: bool,
     no_verify: bool,
+    declaring: bool,
     recursive: bool,
     report_path: Path | None,
     json_out: bool,
@@ -514,7 +567,8 @@ def _fix_folder(
     out_dir.mkdir(exist_ok=True)
     options = Options(lang=lang)
     outcomes: list[folder.FileOutcome] = []
-    with isolated.Worker(passes) as worker:
+    # a Worker starts its child on first use, so this costs nothing until a file is declared
+    with isolated.Worker(passes) as worker, isolated.Worker([PdfUaIdPass()]) as declarer:
         for i, name in enumerate(names, 1):
             o = _fix_one(
                 src / name,
@@ -526,6 +580,7 @@ def _fix_folder(
                 limits,
                 timeout,
                 not no_verify,
+                declarer if declaring else None,
             )
             outcomes.append(o)
             status = html_report.status_of(o).label

@@ -76,12 +76,7 @@ class TitlePass:
                 head = metadata.read_bytes()
             except Exception:
                 head = b""
-            if any(
-                mark.encode(enc) in head
-                for mark in ("<!DOCTYPE", "<!ENTITY")
-                for enc in ("ascii", "utf-16-le", "utf-16-be")
-            ):
-                # XMP does not allow a DTD, and an entity left unexpanded would become "&e;".
+            if _title.has_dtd(head):
                 return _stop("The XMP metadata has a DTD, which XMP does not allow; left alone.")
         info = pdf.trailer.get("/Info")
         if info is not None and not is_dict(info):

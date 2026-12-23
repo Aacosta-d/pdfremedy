@@ -87,6 +87,11 @@ def run(
         "--no-input-cache",
         help="Measure the input side of every file again (it is cached when passes run)",
     ),
+    declare: bool = typer.Option(
+        False,
+        "--declare",
+        help="Add the PDF/UA identifier to outputs that fail only 5-1, then measure them again",
+    ),
     max_unavailable: float = typer.Option(
         0.0,
         "--max-unavailable",
@@ -108,6 +113,7 @@ def run(
         keep_outputs=keep_outputs,
         max_unavailable=max_unavailable,
         input_cache=not no_input_cache,
+        declare=declare,
     )
     try:
         result, path = runner.run_bench(cfg, log=typer.echo)

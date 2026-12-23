@@ -61,12 +61,21 @@ _RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 _XML = "http://www.w3.org/XML/1998/namespace"
 
 
-def alt_titles(xmp: bytes) -> dict[str, str]:
-    """The ``dc:title`` language alternatives of an XMP packet, keyed by lower-case language
-    tag (``x-default`` included). Parsed without entities, DTDs or network. Empty if there is
-    no ``rdf:Alt`` title; raises on malformed XML."""
-    etree: Any = importlib.import_module("lxml.etree")  # untyped; pikepdf depends on it
+_PDFUA_ID = "http://www.aiim.org/pdfua/ns/id/"
 
+
+def has_dtd(xmp: bytes) -> bool:
+    """XMP does not allow a DTD, and an entity left unexpanded would become text like "&e;"."""
+    return any(
+        mark.encode(enc) in xmp
+        for mark in ("<!DOCTYPE", "<!ENTITY")
+        for enc in ("ascii", "utf-16-le", "utf-16-be")
+    )
+
+
+def _parse(xmp: bytes) -> Any:
+    """The root of an XMP packet, parsed without entities, DTDs or network."""
+    etree: Any = importlib.import_module("lxml.etree")  # untyped; pikepdf depends on it
     parser = etree.XMLParser(
         resolve_entities=False,
         no_network=True,
@@ -74,7 +83,21 @@ def alt_titles(xmp: bytes) -> dict[str, str]:
         dtd_validation=False,
         huge_tree=False,
     )
-    root = etree.fromstring(xmp, parser)
+    return etree.fromstring(xmp, parser)
+
+
+def has_pdfua_part(xmp: bytes) -> bool:
+    """True if the packet has any ``pdfuaid:part``, as element or attribute. Raises on
+    malformed XML."""
+    part = f"{{{_PDFUA_ID}}}part"
+    return any(el.tag == part or part in el.attrib for el in _parse(xmp).iter())
+
+
+def alt_titles(xmp: bytes) -> dict[str, str]:
+    """The ``dc:title`` language alternatives of an XMP packet, keyed by lower-case language
+    tag (``x-default`` included). Parsed without entities, DTDs or network. Empty if there is
+    no ``rdf:Alt`` title; raises on malformed XML."""
+    root = _parse(xmp)
     out: dict[str, str] = {}
     for title in root.iter(f"{{{_DC}}}title"):
         for item in title.iter(f"{{{_RDF}}}li"):
