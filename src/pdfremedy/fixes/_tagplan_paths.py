@@ -166,6 +166,10 @@ def resolve_lines(
 
 JOIN_GAP = 1.0  # points: how far a short piece may be from the border it continues
 MAX_JOIN_CHECKS = 2_000_000
+SPLINTER_WIDTH = 1.0  # points: the short side of a splinter of a table rule
+SPLINTER_LENGTH = 3.0  # points: its long side
+SPLINTER_TOL = 0.5  # points: how far its centre line may be from the border's
+_EPS = 1e-6
 
 
 def _continues(p: Rect, b: Rect) -> bool:
@@ -178,6 +182,51 @@ def _continues(p: Rect, b: Rect) -> bool:
     across = max(p[0], b[0]) - min(p[2], b[2]) if p_vertical else max(p[1], b[1]) - min(p[3], b[3])
     along = max(p[1], b[1]) - min(p[3], b[3]) if p_vertical else max(p[0], b[0]) - min(p[2], b[2])
     return across <= JOIN_GAP and along <= JOIN_GAP
+
+
+def _on_line(p: Rect, b: Rect) -> bool:
+    """Does the piece ``p`` sit on the line of the border ``b`` and abut it? Their centre lines
+    are within ``SPLINTER_TOL``, the piece does not run across the border (a square fits either
+    way) and along the line they are no more than ``JOIN_GAP`` apart."""
+    for across, along in ((0, 1), (1, 0)):
+        thick = b[across + 2] - b[across]
+        if thick > MAX_STRIP or b[along + 2] - b[along] <= thick:
+            continue  # not a border that runs this way
+        if p[along + 2] - p[along] < p[across + 2] - p[across] - _EPS:
+            continue
+        centres = (p[across] + p[across + 2]) - (b[across] + b[across + 2])
+        gap = max(p[along], b[along]) - min(p[along + 2], b[along + 2])
+        if abs(centres) / 2 <= SPLINTER_TOL and gap <= JOIN_GAP:
+            return True
+    return False
+
+
+def join_splinters(
+    artifacts: list[list[Member]], figures: list[list[Member]], marked: Sequence[Rect]
+) -> tuple[list[list[Member]], list[list[Member]]]:
+    """A table drawn cell by cell leaves splinters where the rules meet. A drawing of a single
+    straight piece (``short`` or ``sliver``), at most ``SPLINTER_WIDTH`` by ``SPLINTER_LENGTH``,
+    that sits on the line of a border already taken as an artifact and abuts it, is part of
+    that border. ``marked`` holds the boxes of the decorative paths; the borders of the artifact
+    drawings count too. One round, like ``join_pieces``."""
+    borders = list(marked) + [
+        m.span.bbox for g in artifacts for m in g if m.label in ARTIFACT_LABELS - {"frame"}
+    ]
+    pieces: list[list[Member]] = []
+    for g in figures:
+        if len(g) != 1 or g[0].label not in ("short", "sliver"):
+            continue
+        x0, y0, x1, y1 = g[0].span.bbox
+        short, long = sorted((x1 - x0, y1 - y0))
+        if short <= SPLINTER_WIDTH + _EPS and long <= SPLINTER_LENGTH + _EPS:
+            pieces.append(g)
+    if not borders or not pieces or len(borders) * len(pieces) > MAX_JOIN_CHECKS:
+        return artifacts, figures
+    joined = {id(g) for g in pieces if any(_on_line(g[0].span.bbox, b) for b in borders)}
+    return (
+        artifacts + [g for g in figures if id(g) in joined],
+        [g for g in figures if id(g) not in joined],
+    )
 
 
 def join_pieces(

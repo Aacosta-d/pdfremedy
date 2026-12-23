@@ -615,3 +615,39 @@ def test_a_margin_line_is_not_placed_on_a_page_with_two_columns(tmp_path: Path) 
     page = doc.pages[0]
     assert page.placed == 0
     assert page.refused is not None
+
+
+# Splinters of table rules (ADR 0007, "False refusals")
+
+# two cells of a column: the vertical rules of each row, with a 2.6 pt gap where rows meet
+RULES = "0 g 50 603 0.5 40 re f 50 560 0.5 40.4 re f 50 643 300 0.5 re f 50 560 300 0.5 re f\n"
+
+
+def test_a_splinter_where_table_rules_meet_is_an_artifact(tmp_path: Path) -> None:
+    piece = "0 g 50 600.4 0.5 2.6 re f\n"
+    doc = plan_pages(tmp_path, [text_at(100, 620, "Inside") + RULES + piece])
+    assert doc.accepted
+    assert doc.pages[0].figures == []
+    assert sum(len(m.spans) for m in doc.pages[0].decorative) == 5
+
+
+@pytest.mark.parametrize(
+    "drawing",
+    [
+        # a QR code beside the table, one of its columns on the line of a rule
+        "".join(f"{x} {y} 1 1 re f\n" for x in (50, 53, 56, 59) for y in range(645, 669, 3)),
+        # points of a chart and of a map
+        "300 700 1 1 re f 330 712 1 1 re f 360 705 1 1 re f 390 730 1 1 re f\n",
+        "120 420 1 1 re f 240 451 1 1 re f 310 433 1 1 re f\n",
+        # a drawn ellipsis, level with a rule but not touching it
+        "354 643 0.5 0.5 re f 357 643 0.5 0.5 re f 360 643 0.5 0.5 re f\n",
+        # a drawn full stop and an accent, near the table but off its rules
+        "160 620 1 1 re f\n",
+        "150 629 1 2.5 re f\n",
+    ],
+    ids=["qr", "chart", "map", "ellipsis", "full-stop", "accent"],
+)
+def test_small_marks_are_not_taken_for_splinters(tmp_path: Path, drawing: str) -> None:
+    content = text_at(100, 620, "Inside") + RULES + "0 g " + drawing
+    doc = plan_pages(tmp_path, [content])
+    assert doc.pages[0].refused == _tagplan.TINY_DRAWING

@@ -60,6 +60,7 @@ from pdfremedy.fixes._tagplan_paths import (
     box_of,
     group,
     join_pieces,
+    join_splinters,
     resolve_lines,
     split,
 )
@@ -514,14 +515,14 @@ def _plan_page(
     if any((s.start in existing.inside_art) != (s.end in existing.inside_art) for s in spans):
         plan.refused = ART_CUTS_PATH
         return
-    marks = [
-        Mark(moved(s.bbox), ((s.start, s.end),))
-        for s in analysis.decorative
-        if s.start not in existing.inside_art
-    ]
+    decorative = [s for s in analysis.decorative if s.start not in existing.inside_art]
+    marks = [Mark(moved(s.bbox), ((s.start, s.end),)) for s in decorative]
     members = [m for m in members if m.span.start not in existing.inside_art]
     plan.paths_left = len(members)
-    artifact_groups, figure_groups = join_pieces(*resolve_lines(*split(group(members), chars)))
+    artifact_groups, figure_groups = join_splinters(
+        *join_pieces(*resolve_lines(*split(group(members), chars))),
+        [s.bbox for s in decorative],
+    )
     for g in artifact_groups:
         marks.append(Mark(moved(box_of(g)), tuple((m.span.start, m.span.end) for m in g)))
     if (
