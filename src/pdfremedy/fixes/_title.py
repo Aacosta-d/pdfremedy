@@ -107,16 +107,41 @@ def alt_titles(xmp: bytes) -> dict[str, str]:
     return out
 
 
-def is_language_alternative(xmp: bytes) -> bool:
-    """True unless a ``dc:title`` is something other than an ``rdf:Alt`` with entries, the form
-    XMP asks for (7.1-9). Some producers write it as plain text. Raises on malformed XML."""
-    tag = f"{{{_DC}}}title"
-    for el in _parse(xmp).iter():
-        if tag in el.attrib:
-            return False
-        if el.tag == tag and el.find(f"{{{_RDF}}}Alt/{{{_RDF}}}li") is None:
-            return False
-    return True
+def title_form(xmp: bytes) -> str:
+    """How the document's ``dc:title`` is written (7.1-9): ``ok`` when there is none or it is an
+    ``rdf:Alt`` whose entries all name a language; ``single`` when it is anything else but holds
+    one text, so writing it again loses nothing; ``unclear`` otherwise. Titles of other things in
+    the packet (ingredients, history) are not looked at. Raises on malformed XML."""
+    tag, alt, li = f"{{{_DC}}}title", f"{{{_RDF}}}Alt", f"{{{_RDF}}}li"
+    lang = f"{{{_XML}}}lang"
+    root = _parse(xmp)
+    rdf = root if root.tag == f"{{{_RDF}}}RDF" else root.find(f".//{{{_RDF}}}RDF")
+    if rdf is None:
+        return "ok"
+    texts: list[str] = []
+    elements: list[Any] = []
+    for description in rdf.findall(f"{{{_RDF}}}Description"):
+        if tag in description.attrib:
+            texts.append(description.attrib[tag])
+        elements.extend(description.findall(tag))
+    if not texts and not elements:
+        return "ok"
+    if not texts and len(elements) == 1 and not elements[0].attrib and len(elements[0]) == 1:
+        items = list(elements[0][0])
+        if (
+            elements[0][0].tag == alt
+            and items
+            and all(i.tag == li and i.get(lang) is not None for i in items)
+        ):
+            return "ok"
+    for el in elements:
+        if set(el.attrib) - {lang}:
+            return "unclear"
+        nodes = el.findall(f"*/{li}") if len(el) else [el]
+        if len(el) > 1 or not nodes or any(len(n) for n in nodes):
+            return "unclear"
+        texts.extend(n.text or "" for n in nodes)
+    return "single" if len(set(texts)) == 1 else "unclear"
 
 
 def _is_file_name(title: str, stem: str) -> bool:

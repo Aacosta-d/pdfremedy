@@ -456,11 +456,13 @@ def _raw_xmp(pdf: pikepdf.Pdf, attrs: str, body: str) -> None:
 
 BAG = f"<dc:title><rdf:Bag><rdf:li>{TITLE}</rdf:li></rdf:Bag></dc:title>"
 
+NO_LANG = f"<dc:title><rdf:Alt><rdf:li>{TITLE}</rdf:li></rdf:Alt></dc:title>"
+
 
 @pytest.mark.parametrize(
     ("attrs", "body"),
-    [("", f"<dc:title>{TITLE}</dc:title>"), (f' dc:title="{TITLE}"', ""), ("", BAG)],
-    ids=["text", "attribute", "bag"],
+    [("", f"<dc:title>{TITLE}</dc:title>"), (f' dc:title="{TITLE}"', ""), ("", BAG), ("", NO_LANG)],
+    ids=["text", "attribute", "bag", "alt-without-language"],
 )
 def test_a_good_title_in_the_wrong_form_is_rewritten(tmp_path: Path, attrs: str, body: str) -> None:
     """7.1-9: dc:title must be a list of alternatives by language."""
@@ -474,7 +476,7 @@ def test_a_good_title_in_the_wrong_form_is_rewritten(tmp_path: Path, attrs: str,
     assert _alts_of(out) == {"x-default": TITLE}
     with pikepdf.open(out) as fixed:
         xmp = fixed.Root.Metadata.read_bytes()
-        assert _title.is_language_alternative(xmp)
+        assert _title.title_form(xmp) == "ok"
         assert xmp.count(TITLE.encode()) == 1
         assert b"application/pdf" in xmp
         assert not TitlePass().apply(fixed, Context(out)).changed
@@ -493,3 +495,40 @@ def test_a_title_in_the_wrong_form_waits_for_a_language(tmp_path: Path) -> None:
     _raw_xmp(pdf, "", f"<dc:title>{TITLE}</dc:title>")
     set_info(pdf, TITLE)
     assert "needs a valid /Lang" in _run(pdf, tmp_path).results["title"].pending[0].message
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<dc:title><rdf:Seq><rdf:li xml:lang="es">Informe anual</rdf:li>'
+        f'<rdf:li xml:lang="x-default">{TITLE}</rdf:li></rdf:Seq></dc:title>',
+        f"<dc:title><rdf:Bag><rdf:li>{TITLE}</rdf:li><rdf:li>Informe anual</rdf:li></rdf:Bag>"
+        "</dc:title>",
+        f"<dc:title>{TITLE}</dc:title><dc:title>Informe anual</dc:title>",
+        f"<dc:title>{TITLE} <b>2026</b></dc:title>",
+        f'<dc:title rdf:parseType="Resource"><rdf:value>{TITLE}</rdf:value></dc:title>',
+    ],
+    ids=["seq", "bag", "two-titles", "markup", "resource"],
+)
+def test_nothing_is_rewritten_when_a_text_could_be_lost(tmp_path: Path, body: str) -> None:
+    pdf = _doc()
+    _raw_xmp(pdf, "", body)
+    set_info(pdf, TITLE)
+    res = _run(pdf, tmp_path)
+    assert not res.changed
+    assert "left alone. Use --title" in res.results["title"].pending[0].message
+    assert not _run(pdf, tmp_path, title="Report 2026").results["title"].pending
+    assert _alts_of(tmp_path / "out.pdf") == {"x-default": "Report 2026"}
+
+
+def test_titles_of_other_things_in_the_packet_are_ignored(tmp_path: Path) -> None:
+    pdf = _doc()
+    nested = (
+        '<x:h xmlns:x="urn:x"><rdf:Bag><rdf:li rdf:parseType="Resource">'
+        "<dc:title>Other file</dc:title></rdf:li></rdf:Bag></x:h>"
+    )
+    good = f'<dc:title><rdf:Alt><rdf:li xml:lang="x-default">{TITLE}</rdf:li></rdf:Alt></dc:title>'
+    _raw_xmp(pdf, "", good + nested)
+    set_info(pdf, TITLE)
+    messages = [n.message for n in _run(pdf, tmp_path).results["title"].changes]
+    assert messages == ["Set DisplayDocTitle to true."]
