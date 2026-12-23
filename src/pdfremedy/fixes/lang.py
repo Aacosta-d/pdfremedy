@@ -23,7 +23,8 @@ _LANGTAG = (
     rf"(?:-x(?:-{_ALNUM}{{1,8}})+)?"  # private use
 )
 _PRIVATE = rf"x(?:-{_ALNUM}{{1,8}})+"
-_BCP47 = re.compile(rf"(?:{_LANGTAG}|{_PRIVATE})", re.IGNORECASE | re.ASCII)
+LANG_PATTERN = rf"(?:{_LANGTAG}|{_PRIVATE})"
+_BCP47 = re.compile(LANG_PATTERN, re.IGNORECASE | re.ASCII)
 MAX_TAG_LENGTH = 100
 
 

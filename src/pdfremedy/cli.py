@@ -24,25 +24,32 @@ import typer
 
 from pdfremedy import (
     __version__,
+    answers,
     declare,
     fixes,
     folder,
     html_report,
     isolated,
     report,
+    review_html,
     verapdf,
 )
-from pdfremedy.core.guards import Limits
-from pdfremedy.core.model import Note, Options, Pass, PassResult, Rejected
+from pdfremedy.core.guards import Limits, check_size
+from pdfremedy.core.model import FileAnswers, Note, Options, Pass, PassResult, Rejected
 from pdfremedy.core.pipeline import PipelineResult
 from pdfremedy.fixes._title import validate_title
+from pdfremedy.fixes.answers import AnswersPass
 from pdfremedy.fixes.lang import is_valid_lang
 from pdfremedy.fixes.pdfua_id import PdfUaIdPass
+from pdfremedy.questions import CollectPass, Questions
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 
 EXIT_OK, EXIT_REMAINS, EXIT_ERROR, EXIT_REJECTED = 0, 1, 2, 3
 
+_ANSWERS = typer.Option(
+    None, "--answers", help="answers.json saved from the page that review wrote."
+)
 _JSON = typer.Option(False, "--json", help="Print a JSON report to stdout, nothing else.")
 _MAX_PAGES = typer.Option(5000, "--max-pages", help="Reject files with more pages. 0 = no limit.")
 _MAX_MB = typer.Option(100.0, "--max-mb", help="Reject files larger than this. 0 = no limit.")
@@ -122,6 +129,31 @@ def _title_option(title: str | None) -> str | None:
         return validate_title(title)
     except ValueError as e:
         _fail(str(e))
+
+
+def _answers(path: Path | None) -> answers.Answers | None:
+    if path is None:
+        return None
+    try:
+        return answers.load(path)
+    except answers.AnswersError as e:
+        _fail(str(e))
+
+
+def _sha(file: Path, limits: Limits) -> str | None:
+    """The file's SHA-256, or None for a file the pipeline will reject for its size."""
+    try:
+        check_size(file, limits)
+    except Rejected:
+        return None
+    return answers.sha256_of(file)
+
+
+def _options(lang: str | None, title: str | None, found: FileAnswers | None) -> Options:
+    """The flags, and where there is none, what the answers file says."""
+    if found is None:
+        return Options(lang=lang, title=title)
+    return Options(lang=lang or found.lang, title=title or found.title, answers=found)
 
 
 def _same_file(a: Path, b: Path) -> bool:
@@ -314,6 +346,7 @@ def fix(
     report_path: Path | None = typer.Option(
         None, "--report", help="Folder: where to write the HTML report."
     ),
+    answers_path: Path | None = _ANSWERS,
     json_out: bool = _JSON,
     max_pages: int = _MAX_PAGES,
     max_mb: float = _MAX_MB,
@@ -321,6 +354,9 @@ def fix(
 ) -> None:
     """Fix what needs no human judgment and write a new file, or a folder of them."""
     passes = _passes(skip)
+    answered = _answers(answers_path)
+    if answered is not None:
+        passes.append(AnswersPass())
     # a skipped pass cannot say what it would have left for a person
     declaring = not skip and not no_verify
     if file.is_dir():
@@ -339,6 +375,7 @@ def fix(
             recursive=recursive,
             report_path=report_path,
             json_out=json_out,
+            answered=answered,
             limits=_limits(max_pages, max_mb),
             timeout=_timeout(timeout),
         )
@@ -358,12 +395,18 @@ def fix(
             _fail(f"{output} is a directory.")
         if not output.parent.is_dir():
             _fail(f"the folder {output.parent} does not exist.")
+        if answers_path is not None and _same_file(answers_path, output):
+            _fail("the output is the answers file; choose another path.")
         if output.exists() and not force and not dry_run:
             _fail(f"{output} exists. Use --force to overwrite it.")
     target = None if dry_run else output
-    result = _run(
-        passes, file, target, Options(lang=lang, title=_title_option(title)), limits, limit
-    )
+    found = None
+    if answered is not None:
+        try:
+            found = answered.for_file(_sha(file, limits), None)
+        except OSError as e:
+            _fail(f"cannot read {file}: {e.strerror or e}.")
+    result = _run(passes, file, target, _options(lang, _title_option(title), found), limits, limit)
 
     v = report.Verification(False)
     if target is not None and not no_verify:
@@ -441,7 +484,8 @@ def _fix_one(
     out_dir: Path,
     rel: str,
     worker: isolated.Worker,
-    options: Options,
+    lang: str | None,
+    found: FileAnswers | None,
     limits: Limits,
     timeout: float | None,
     verify: bool,
@@ -458,6 +502,7 @@ def _fix_one(
             made.append(missing)
             missing = missing.parent
         dst.parent.mkdir(parents=True, exist_ok=True)
+        options = _options(lang, None, found)
         result = worker.run(src, dst, options=options, limits=limits, timeout=timeout)
     except Exception as e:
         for d in made:  # deepest first; leave no empty folders behind
@@ -522,6 +567,7 @@ def _fix_folder(
     recursive: bool,
     report_path: Path | None,
     json_out: bool,
+    answered: answers.Answers | None,
     limits: Limits,
     timeout: float | None,
 ) -> NoReturn:
@@ -560,8 +606,15 @@ def _fix_folder(
     if skipped:
         typer.echo(f"pdfremedy: skipped {skipped} symbolic link(s).", err=True)
 
+    shas: dict[str, str | None] = {}
+    if answered is not None:
+        for name in names:
+            try:
+                shas[name] = _sha(src / name, limits)
+            except OSError:
+                shas[name] = None  # the file is reported when it is processed
+
     out_dir.mkdir(exist_ok=True)
-    options = Options(lang=lang)
     outcomes: list[folder.FileOutcome] = []
     # a Worker starts its child on first use, so this costs nothing until a file is declared
     with isolated.Worker(passes) as worker, isolated.Worker([PdfUaIdPass()]) as declarer:
@@ -572,7 +625,8 @@ def _fix_folder(
                 out_dir,
                 name,
                 worker,
-                options,
+                lang,
+                None if answered is None else answered.for_file(shas.get(name), name),
                 limits,
                 timeout,
                 not no_verify,
@@ -592,12 +646,23 @@ def _fix_folder(
             mode = "ran"
         elif verapdf.find() is not None:
             mode = "none"
-    info = html_report.RunInfo(str(src), str(out_dir), mode, version, datetime.now())
+    unused: list[str] = []
+    if answered is not None:
+        unused = answered.unused((s for s in shas.values() if s), names)
+    if unused:
+        typer.echo(
+            f"pdfremedy: {len(unused)} file(s) in the answers file are not here or have changed; "
+            "their answers were not applied.",
+            err=True,
+        )
+    info = html_report.RunInfo(str(src), str(out_dir), mode, version, datetime.now(), tuple(unused))
     try:
         _write_report(page, html_report.render(outcomes, info))
     except OSError as e:
         _fail(f"cannot write the report {page}: {e.strerror or e}.")
     code = max(o.exit_code for o in outcomes)
+    if unused:
+        code = max(code, EXIT_REMAINS)
     if json_out:
         files = []
         for o in outcomes:
@@ -624,10 +689,138 @@ def _fix_folder(
                 "output_dir": str(out_dir),
                 "html_report": str(page),
                 "exit_code": code,
+                **({} if answered is None else {"unused_answers": unused}),
                 "files": files,
             }
         )
     else:
         typer.echo(f"Fixed {len(outcomes)} file(s) into {report.clean(out_dir)}.")
         typer.echo(f"Report: {report.clean(page)}")
+    raise typer.Exit(code)
+
+
+def _review_one(
+    path: Path,
+    name: str,
+    sha: str,
+    previous: FileAnswers,
+    worker: isolated.Worker,
+    lang: str | None,
+    limits: Limits,
+    timeout: float | None,
+) -> review_html.ReviewFile:
+    """The questions for one file, after the passes. Nothing is written."""
+    options = Options(lang=lang or previous.lang, title=previous.title)
+    result = worker.run(path, None, options=options, limits=limits, timeout=timeout)
+    found = result.results[CollectPass.name].data
+    if not isinstance(found, Questions):
+        raise isolated.WorkerError("missing questions")
+    ask_title = bool(result.results["title"].pending) or previous.title is not None
+    notes = found.notes
+    if previous.stale:
+        notes = (
+            "The answers file was saved for an earlier version of this file, so its answers "
+            "are not shown.",
+            *notes,
+        )
+    return review_html.ReviewFile(
+        name,
+        sha,
+        ask_title=ask_title,
+        suggestion=found.suggestion,
+        ask_lang=not found.has_lang or previous.lang is not None,
+        figures=found.figures,
+        notes=notes,
+        previous=previous,
+    )
+
+
+@app.command()
+def review(
+    file: Path = typer.Argument(..., help="PDF file or folder of PDFs. Nothing in it is modified."),
+    output: Path = typer.Option(..., "-o", "--output", help="Where to write the HTML page."),
+    recursive: bool = typer.Option(False, "--recursive", help="Folder: include subfolders."),
+    lang: str | None = typer.Option(None, "--lang", help="Document language, e.g. en or es-MX."),
+    answers_path: Path | None = _ANSWERS,
+    force: bool = typer.Option(False, "--force", help="Overwrite an existing page."),
+    max_pages: int = _MAX_PAGES,
+    max_mb: float = _MAX_MB,
+    timeout: str = _TIMEOUT,
+) -> None:
+    """Write one HTML page with the questions only a person can answer. No PDF is written."""
+    limits = _limits(max_pages, max_mb)
+    limit = _timeout(timeout)
+    if lang is not None and not is_valid_lang(lang):
+        _fail(f"--lang {lang!r} is not a valid BCP 47 language tag.")
+    answered = _answers(answers_path)
+    folder_run = file.is_dir()
+    if folder_run:
+        names, skipped = folder.find_pdfs(file, recursive)
+        if not names:
+            _fail(f"no PDF files found in {file}.")
+        inputs = [(n, file / n) for n in names]
+        if skipped:
+            typer.echo(f"pdfremedy: skipped {skipped} symbolic link(s).", err=True)
+    else:
+        if recursive:
+            _fail("--recursive only works when the input is a folder.")
+        _check_input(file)
+        inputs = [(file.name, file)]
+    if output.is_dir():
+        _fail(f"{output} is a directory.")
+    if not output.parent.is_dir():
+        _fail(f"the folder {output.parent} does not exist.")
+    if any(_same_file(path, output) for _, path in inputs):
+        _fail("the page cannot replace one of the PDF files.")
+    if answers_path is not None and _same_file(answers_path, output):
+        _fail("the page cannot replace the answers file.")
+    if output.exists() and not force:
+        _fail(f"{output} exists. Use --force to overwrite it.")
+
+    files: list[review_html.ReviewFile] = []
+    seen: dict[str, str] = {}
+    left = review_html.MAX_HTML_IMAGE_BYTES
+    code = EXIT_OK
+    with isolated.Worker([*_passes([]), CollectPass()]) as worker:
+        for i, (name, path) in enumerate(inputs, 1):
+            try:
+                check_size(path, limits)
+                sha = answers.sha256_of(path)
+                if sha in seen:
+                    made = review_html.ReviewFile(name, sha, same_as=seen[sha])
+                else:
+                    previous = FileAnswers()
+                    if answered is not None:
+                        entry = answered.for_file(sha, name if folder_run else None)
+                        previous = entry or previous
+                    made = _review_one(path, name, sha, previous, worker, lang, limits, limit)
+                    seen[sha] = name
+            except Exception as e:
+                message, error_code = _classify(e, Path(name))
+                if not folder_run:
+                    _fail(message, error_code)
+                made = review_html.ReviewFile(name, error=message)
+                code = max(code, error_code)
+            figures, left = review_html.within_budget(made.figures, left)
+            made.figures = figures
+            files.append(made)
+            if made.questions or made.notes:
+                code = max(code, EXIT_REMAINS)
+            status = made.error or (
+                "same as another file" if made.same_as else f"{made.questions} question(s)"
+            )
+            typer.echo(
+                f"[{i}/{len(inputs)}] {report.clean(name)}: {report.clean(status, 200)}", err=True
+            )
+    try:
+        _write_report(output, review_html.render(files, str(file), folder_run))
+    except OSError as e:
+        _fail(f"cannot write {output}: {e.strerror or e}.")
+    total = sum(f.questions for f in files)
+    if total:
+        typer.echo(
+            f"Wrote {report.clean(output)} with {total} question(s). Open it in a web browser."
+        )
+    else:
+        typer.echo(f"Wrote {report.clean(output)}. There is nothing to answer.")
     raise typer.Exit(code)

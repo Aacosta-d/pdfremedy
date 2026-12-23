@@ -18,3 +18,13 @@ After `fix`, 46 of the 333 corpus files fail only for a missing title and the PD
 - `--lang` and `--title` win over the answers file.
 
 An answer counts as a person's decision, so a file with nothing else pending can get the identifier (ADR 0009). Tags made by `tag-basic` still never do.
+
+## Details fixed while building
+
+- `review` takes `--answers` too. Without it a second round could not show the pictures that appear once an answered language lets `tag-basic` run, and it would lose the earlier answers.
+- Pictures are rendered with pdfium through pypdfium2 (BSD-3-Clause and Apache-2.0) in the isolated child, from the document as the passes left it, so figures made by `tag-basic` are found. The area is what the figure's marked content draws, then the `/BBox` of its Layout attributes, then the whole page, which the page says. A page with too much content, or an image over 100 million pixels, is not drawn.
+- Limits: 100 pictures and 12 MB of PNG per file, 40 MB in the page, 5,000 pictures listed per file. A question never disappears because its picture does.
+- The fingerprint is the element's position in the structure tree, its pages, each MCID with a digest of the instructions inside it, and the rectangles of its annotations.
+- Decorative is also refused when the element has an `/ID`, when the page appears twice in the page tree, when the `/ParentTree` gives the content to another element, and when the content holds or sits inside other tagged content.
+- Cut-outs are merged only when they are pixel-identical, not of one colour, and not whole pages.
+- In a folder, an entry whose name matches a file with another hash is reported on that file; entries that match no file are reported in the summary, and the exit code is at least 1.
