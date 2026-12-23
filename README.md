@@ -45,19 +45,24 @@ against changes), with no `--lang` or `--title` given:
 |---|---|---|
 | PDFs with undescribed links (7.18.5-2) | 170 | 9 |
 | PDFs with a wrong `CIDSet` (7.21.4.2-2) | 159 | 0 |
-| PDFs with text in an unknown language (7.2-34) | 71 | 19 |
-| PDFs that do not show their title (7.1-10) | 145 | 120 |
-| PDFs with content neither tagged nor marked as an artifact (7.1-3) | 218 | 138 |
+| PDFs with text in an unknown language (7.2-34) | 71 | 9 |
+| PDFs that do not show their title (7.1-10) | 145 | 116 |
+| PDFs with content neither tagged nor marked as an artifact (7.1-3) | 218 | 133 |
 | PDFs with links outside a `Link` structure element (7.18.5-1) | 38 | 26 |
-| PDFs that pass every automated PDF/UA-1 check | 2 | 7 |
+| PDFs that pass every automated PDF/UA-1 check | 2 | 16 |
 
-279 of the 333 files improved. No file changed how it renders or what its text says, and no
-rule or structure check got worse. Few files pass everything because untagged text and
-images, fonts and alt text are not covered. `tag-basic` tags 6 of the 50 untagged PDFs that
-have text; the others are refused, mostly for reading order it cannot prove, overlapping text
-or drawings it cannot tell apart from borders, or because their language is not known. Most
-links still outside a `Link` element are in PDFs with no structure tree. The full data is in
-`bench/results/`.
+288 of the 333 files improved. No file changed how it renders or what its text says, and no
+rule or structure check got worse. Failed checks drop 40.2% without rule 7.2-34 (unknown
+language), and 25.6% if the five files with the most pages are left out too. With 7.2-34 the drop
+is 90.4%, but one file accounts for 40% of all the failed checks, so that number says little.
+
+9 of the 16 files that pass do so because `fix` added the PDF/UA identifier, the only thing they
+still lacked. Few files pass everything because most untagged text and images, fonts, missing
+titles and alt text are not covered. `tag-basic` tags 11 of the 50 untagged PDFs that have text,
+four of them copies of one calendar. The others are refused, mostly for reading order it cannot
+prove, overlapping text or drawings it cannot tell apart from borders. Most links still outside a
+`Link` element are in PDFs with no structure tree. The figures for two catalogs of more than 2,000
+pages come from an earlier run. The full data is in `bench/results/`.
 
 ## Usage
 

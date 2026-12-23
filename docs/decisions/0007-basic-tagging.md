@@ -181,6 +181,8 @@ The last condition matters for meaning. A point on a number line or a tiny bar o
 
 Result: with a language given, the plan accepts 11 of the 50 untagged files with text (7 before), and no file is lost. The four new ones are copies of one calendar. Their failed checks go from 876-905 to 1 each, the missing PDF/UA identifier, which is not added to tags made by a machine (ADR 0009). Known limit: a section header row and the first label under it become one `P`.
 
+Bench (`bench/results/2026-12-23-16f9ce6-*-declare.json`, 332 files, the two largest catalogs from the 2026-12-19 run): 0 regressions, 0 errors. With no `--lang`, 11 of the 50 files are tagged (6 before), because the language of these five is now detected (ADR 0005). Together with that change and the identifier (ADR 0009), failed checks without rule 7.2-34 drop 40.2% (37.9% before), and 25.6% without the five files with the most pages (22.6% before). 19 files changed their veraPDF result and none got worse.
+
 ### Tried and not adopted
 
 `31fd01b6` (452 pages) and `0e739d62` (449) hold 132,357 of the failed checks that remain, and each was refused for 34 pages. Three rules were built and measured on them:
