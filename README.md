@@ -54,9 +54,10 @@ against changes), with no `--lang` or `--title` given:
 279 of the 333 files improved. No file changed how it renders or what its text says, and no
 rule or structure check got worse. Few files pass everything because untagged text and
 images, fonts and alt text are not covered. `tag-basic` tags 6 of the 50 untagged PDFs that
-have text; the others are refused, mostly for reading order it cannot prove, overlapping text or
-drawings it cannot tell apart from borders, or because their language is not known. Most links still outside a `Link` element are in
-PDFs with no structure tree. The full data is in `bench/results/`.
+have text; the others are refused, mostly for reading order it cannot prove, overlapping text
+or drawings it cannot tell apart from borders, or because their language is not known. Most
+links still outside a `Link` element are in PDFs with no structure tree. The full data is in
+`bench/results/`.
 
 ## Usage
 
