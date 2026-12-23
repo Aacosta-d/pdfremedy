@@ -35,7 +35,9 @@ MAX_FOREIGN_WINDOWS = 0.02  # share of windows confidently in another language
 
 _WORD = re.compile(r"[^\W\d_]+")
 _CID = re.compile(r"\(cid:\d+\)")
-_NOT_A_LANGUAGE = frozenset({"zxx"})
+# "pcm" is Nigerian Pidgin: the model gives it for English lists and for mixed text.
+_NOT_A_LANGUAGE = frozenset({"zxx", "pcm"})
+MIN_LOWERCASE_SHARE = 0.3  # of cased words, to believe a language with no word list
 
 # The model tends to call English lists Nigerian Pidgin, an English-based creole.
 _ALSO_COUNTS_AS = {"en": frozenset({"en", "pcm"}), "es": frozenset({"es"})}
@@ -66,8 +68,8 @@ _LEXICON = {
     ),
 }
 
-# Words that show another language is in the text. None of them is a normal English or
-# Spanish word in its own list.
+# Words that show another language is in the text. The ones that are also normal English or
+# Spanish words are taken out below.
 _OTHER_LANGUAGES = _words(
     # French
     "le les du et est une pour dans que qui sur avec pas aux cette lundi mardi mercredi "
@@ -90,13 +92,25 @@ _OTHER_LANGUAGES = _words(
     "juny juliol setembre desembre "
     # Galician
     "unha polo pola máis das na luns mércores xoves venres xaneiro febreiro xuño xullo "
-    "decembro"
+    "decembro "
+    # Languages common in US schools that the model does not know or confuses with English:
+    # Hmong, Haitian Creole, Somali, Tagalog, Vietnamese, Turkish, Polish
+    "kawm ntawv yuav rau cov thiab lub hnub uas nyob tsev koj txiv "
+    "lekòl pou premye jou klas elèv fè sou pwofesè "
+    "iyo waxaa waa ardayda dugsiga macallin "
+    "ng mga ang ay paaralan "
+    "và của các không học cho người "
+    "ve bir için ile okul olarak "
+    "nie się dla oraz jest szkoła"
 )
+_ALSO_ENGLISH = _words("per met polo con est mit mars im")
+_ALSO_SPANISH = _words("del el una si le les dos")
 _SPANISH_MARKERS = _words("los las del como más pero sus este esta lunes martes miércoles")
 _FOREIGN = {
     "en": (_OTHER_LANGUAGES | _SPANISH_MARKERS | _words("el jueves viernes enero febrero"))
-    - _LEXICON["en"],
-    "es": (_OTHER_LANGUAGES | _LEXICON["en"]) - _LEXICON["es"] - _words("del el una"),
+    - _LEXICON["en"]
+    - _ALSO_ENGLISH,
+    "es": (_OTHER_LANGUAGES | _LEXICON["en"]) - _LEXICON["es"] - _ALSO_SPANISH,
 }
 
 
@@ -163,6 +177,15 @@ def letters(text: str) -> int:
     return sum(1 for c in text if c.isalpha())
 
 
+def _reads_as_prose(text: str) -> bool:
+    """False for lists of names, which the model takes for Polish, Vietnamese or Turkish: few of
+    their words are in lower case. True for scripts without case."""
+    cased = [w for w in _WORD.findall(text) if w.lower() != w.upper()]
+    if len(cased) * 2 < len(_WORD.findall(text)):
+        return True
+    return sum(w.islower() for w in cased) >= MIN_LOWERCASE_SHARE * len(cased)
+
+
 def _confirmed_by_words(text: str, lang: str, clf: Classifier) -> bool:
     """Second rule: words of ``lang`` all over the text and no sign of another language."""
     full_lang, full_prob = clf.classify(text)
@@ -212,7 +235,9 @@ def detect_text(raw: str, classifier: Classifier | None = None) -> Detection:
         return Detection(None, "no chunk has enough text to classify")
     best = max(agreeing, key=lambda k: (agreeing[k], k), default=None)
     if best is not None and agreeing[best] / counted >= AGREEMENT and best not in _NOT_A_LANGUAGE:
-        return Detection(best)
+        if best in _LEXICON or _reads_as_prose(cleaned):
+            return Detection(best)
+        return Detection(None, "the text looks like a list of names")
     for lang, same in _ALSO_COUNTS_AS.items():
         if votes.keys() <= same and _confirmed_by_words(cleaned, lang, clf):
             return Detection(lang)

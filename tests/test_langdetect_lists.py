@@ -157,3 +157,60 @@ def test_an_english_heading_does_not_speak_for_a_list_of_names(text: str) -> Non
 @pytest.mark.parametrize("text", [CODES, SOURCE, JUNK], ids=["codes", "source", "junk"])
 def test_text_that_is_not_prose_is_not_confirmed(text: str) -> None:
     assert _langdetect.detect_text(text, _Unsure("en")).lang is None
+
+
+class _Says:
+    """A classifier that always gives the same answer."""
+
+    def __init__(self, lang: str, prob: float) -> None:
+        self.answer = (lang, prob)
+
+    def classify(self, text: str) -> tuple[str, float]:
+        return self.answer
+
+
+POLISH = (
+    "Studenci powinni zapisać się na zajęcia przed końcem miesiąca, ponieważ liczba miejsc "
+    "jest ograniczona i nie będzie dodatkowych terminów. "
+) * 8
+
+
+def test_pidgin_is_never_written() -> None:
+    assert _langdetect.detect_text(POLISH, _Says("pcm", 1.0)).lang is None
+
+
+def test_a_list_of_names_gets_no_language_but_prose_does() -> None:
+    names = "Kowalski Nguyen Yilmaz Wojcik Tran Demir Nowak Pham Kaya Zielinski " * 12
+    assert _langdetect.detect_text(names, _Says("pl", 1.0)).lang is None
+    assert _langdetect.detect_text(POLISH, _Says("pl", 1.0)).lang == "pl"
+
+
+def test_a_script_without_case_is_not_taken_for_names() -> None:
+    assert (
+        _langdetect.detect_text("学生は月末までに登録してください。 " * 60, _Says("ja", 1.0)).lang
+        == "ja"
+    )
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ("Them nqi kawm ntawv", "Hnub pib kawm ntawv", "Lub rooj sib tham rau cov tub ntxhais"),
+        ("Peye frè lekòl la", "Premye jou klas yo", "Enskripsyon pou nouvo elèv yo"),
+    ],
+)
+def test_a_language_common_in_schools_mixed_with_english_is_not_english(
+    lines: tuple[str, ...],
+) -> None:
+    english = (
+        "Monday May 3 classes begin",
+        "Registration for all students",
+        "The office is closed",
+    )
+    text = "\n".join(f"{lines[i % 3]}\n{english[i % 3]}" for i in range(40))
+    assert _langdetect.detect_text(text, _Says("en", 0.7)).lang is None
+
+
+def test_words_shared_with_english_or_spanish_are_not_foreign() -> None:
+    assert not {"per", "met", "mars", "con"} & _langdetect._FOREIGN["en"]
+    assert not {"si", "le", "les", "dos"} & _langdetect._FOREIGN["es"]

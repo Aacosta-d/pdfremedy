@@ -37,7 +37,7 @@ The second rule runs only when the first one abstains, and only for English and 
 - every chunk votes for it (`pcm`, Nigerian Pidgin, counts as English, because the model often says it for English lists);
 - the whole sample classified at once gives that language, with probability 0.6 or more;
 - at least 5 different words of its list appear, they are 3% or more of all words, and each quarter of the text has one;
-- words typical of French, German, Portuguese, Italian, Dutch, Catalan, Galician and the other of the two number at most 2% of the list words;
+- words typical of French, German, Portuguese, Italian, Dutch, Catalan, Galician, Hmong, Haitian Creole, Somali, Tagalog, Vietnamese, Turkish, Polish and the other of the two number at most 2% of the list words;
 - no more than 2% of 150-character windows are another language with probability 0.3 or more.
 
 Data: 14 corpus files that declare nothing and were abstained on. Negatives were built from translated man pages and message catalogs in 20 other languages, generated calendars, lists of foreign names under English headings, English mixed with other languages, codes, source code and junk. The word, quarter, foreign-word and window conditions each removed wrong answers. The 0.6 floor removed none, and is kept as a margin below the lowest wanted case (0.66). The window threshold started at 0.8 and was lowered to 0.3 after a fresh set showed English mixed with Croatian and with Kinyarwanda getting through. On a last set of 6,086 negatives, not used for tuning, the rule was wrong once: Python source code was called English.
@@ -49,7 +49,13 @@ Limits:
 - A pure calendar with no running words is often classified as `pcm` as a whole, and then it stays abstained.
 - A language with no word list is noticed only through the windows. A small amount of it, or text the model is unsure about, can slip through.
 - The negatives share sources and generators, so they are not independent samples.
-- The first rule is unchanged. The same tests show it naming a language for some mixed 70/30 documents and for some lists of foreign names.
+- Both rules can still call a document English when up to about a third of its lines are in another language.
+
+An independent review then tried about 8,000 texts and led to these changes, made after the 6,086 negatives above were run:
+
+- The second rule called English some programs that were mostly in Hmong, which the model does not know. Words of seven languages common in US schools were added to the foreign list.
+- The first rule wrote `pcm` for English calendars and for some bilingual ones. `pcm` is now never written.
+- The first rule called lists of names Polish, Vietnamese or Turkish. A language other than English or Spanish now needs 30% of its cased words in lower case. Lists of names had 0 to 11%, and prose in French, German and Polish 55 to 91%.
 
 ### `title`
 
