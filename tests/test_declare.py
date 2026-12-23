@@ -13,12 +13,14 @@ import pikepdf
 import pytest
 from builders import new_pdf, save
 from test_cli import invoke, posix_only
+from test_fix_tag_basic import build, column
 
 from bench import runner
 from bench import verapdf as bench_verapdf
 from pdfremedy import declare, verapdf
-from pdfremedy.core.model import Note, PassResult
+from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.core.pipeline import run_pipeline
+from pdfremedy.fixes._util import has_machine_tags
 from pdfremedy.fixes.pdfua_id import PdfUaIdPass
 from pdfremedy.verapdf import VeraResult
 
@@ -279,3 +281,20 @@ def test_bench_declares_only_eligible_outputs(
     assert files["ok"]["declared"] and files["ok"]["after"]["compliant"]
     assert [n for n in files if PART in xmp_of(out_dir / f"{n}.pdf")] == ["ok"]
     assert leftovers(out_dir) == []
+
+
+def test_machine_tags_are_never_declared_not_even_in_a_second_run(
+    tmp_path: Path, vera: None
+) -> None:
+    src = build(tmp_path, [column(700, 3)])
+    first, second = tmp_path / "first.pdf", tmp_path / "second.pdf"
+    r = invoke("fix", src, "-o", first, "--lang", "en", "--title", "A real title")
+    assert "tag-basic" in r.stdout and PART not in xmp_of(first)
+    invoke("fix", first, "-o", second, "--title", "Another title")
+    assert second.exists() and PART not in xmp_of(second)
+    # a person who tags the file again replaces the tree, and the key goes with it
+    with pikepdf.open(second) as pdf:
+        assert has_machine_tags(pdf)
+        old = pdf.Root.StructTreeRoot
+        pdf.Root.StructTreeRoot = pdf.make_indirect(pikepdf.Dictionary(Type=old.Type, K=old.K))
+        assert PdfUaIdPass().apply(pdf, Context(source=second)).changed

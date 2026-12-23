@@ -13,18 +13,21 @@ import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes import _title
-from pdfremedy.fixes._util import get
+from pdfremedy.fixes._util import get, has_machine_tags
 
 
 class PdfUaIdPass:
-    """Add ``pdfuaid:part=1`` and keep the rest of the XMP. A file with no XMP stream, a DTD
-    or any ``pdfuaid:part`` is left alone; XMP that cannot be parsed raises."""
+    """Add ``pdfuaid:part=1`` and keep the rest of the XMP. A file with no XMP stream, a DTD,
+    any ``pdfuaid:part`` or tags made by tag-basic is left alone; XMP that cannot be parsed
+    raises."""
 
     name: ClassVar[str] = "pdfua-id"
     rules: ClassVar[tuple[str, ...]] = ("5-1",)
 
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
         del ctx
+        if has_machine_tags(pdf):
+            return PassResult()  # nobody has reviewed them
         metadata = get(pdf.Root, "/Metadata")
         if not isinstance(metadata, pikepdf.Stream):
             return PassResult()

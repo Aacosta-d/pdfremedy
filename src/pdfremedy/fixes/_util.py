@@ -65,3 +65,13 @@ def read_stream(obj: Any, limit: int = 64 * 1024 * 1024) -> bytes | None:
     except Exception:
         return None
     return data if len(data) <= limit else None
+
+
+MACHINE_TAGS = "/XXpdfremedyMachineTags"
+"""Private key (ISO 32000-1, Annex E) that tag-basic sets on the /StructTreeRoot it writes. It
+goes away with the tree when a person tags the file again."""
+
+
+def has_machine_tags(pdf: pikepdf.Pdf) -> bool:
+    """True if tag-basic wrote the structure tree, in this run or an earlier one."""
+    return get(struct_root(pdf), MACHINE_TAGS) is not None

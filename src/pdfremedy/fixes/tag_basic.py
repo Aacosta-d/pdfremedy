@@ -20,7 +20,7 @@ from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes import _tagwrite as tw
 from pdfremedy.fixes._tagplan import DocumentPlan, PagePlan, plan_document
 from pdfremedy.fixes._tagplan_struct import plain
-from pdfremedy.fixes._util import get, is_dict, struct_root
+from pdfremedy.fixes._util import MACHINE_TAGS, get, is_dict, struct_root
 from pdfremedy.fixes.lang import existing_lang
 
 MAX_NOTES = 200  # refusal notes listed one by one; the rest is counted in the summary
@@ -206,6 +206,7 @@ def _commit(pdf: pikepdf.Pdf, staged: list[_Staged], clamps: int = 0) -> PassRes
     root.K = Array([doc])
     root.ParentTree = pdf.make_indirect(Dictionary(Nums=Array(nums)))
     root.ParentTreeNextKey = key
+    root[MACHINE_TAGS] = True
     # everything above only built new objects; the document changes from here on, and nothing
     # below can fail
     for page_obj, stream, page_key in assign:

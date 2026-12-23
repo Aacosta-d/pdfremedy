@@ -12,7 +12,7 @@ Date: 2026-12-22. Status: accepted.
 
 - veraPDF ran on the output, and 5-1 is the only rule that fails.
 - No pass left a note for a person.
-- `tag-basic` did not tag the file in this run, because nobody has reviewed machine-made tags.
+- `tag-basic` did not make the tags, in this run or an earlier one, because nobody has reviewed them. `tag-basic` leaves a private key, `/XXpdfremedyMachineTags`, on the structure tree it writes. If a person tags the file again, the old tree goes and the key goes with it.
 - The file has an XMP stream with no DTD and no `pdfuaid:part`, and the XMP can be parsed.
 - `--skip pdfua-id`, `--no-verify` and `--dry-run` are not set. `check` never writes.
 
@@ -21,10 +21,6 @@ The identifier is written to a copy in the output folder, by a pass that is not 
 A packet that binds the PDF/UA namespace to a prefix other than `pdfuaid` keeps that prefix. veraPDF then rejects the copy, so nothing changes.
 
 `python -m bench run --declare` applies the same conditions to the outputs, validates them again, and compares render, text, structure and qpdf of the declared files with their inputs. It is off by default, and its result files end in `-declare`.
-
-## Limit
-
-The `tag-basic` condition covers one run. Running `fix` again on an output that `tag-basic` tagged gives no note from `tag-basic`, so the identifier is added if 5-1 is the only failure. We reproduced this with one corpus file (`66332bb1c7ab745c`). Closing it needs a mark in the file that says the tags are machine-made, which is not decided.
 
 ## Results
 
