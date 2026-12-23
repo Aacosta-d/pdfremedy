@@ -441,3 +441,55 @@ def test_title_matching_the_file_name_is_kept_when_it_reads_as_a_title() -> None
     assert _title.is_good_title("Academic Calendar", "academic-calendar")
     assert _title.is_good_title("Academic Calendar", "Academic Calendar")
     assert not _title.is_good_title("fall_2026-final", "fall_2026-final")
+
+
+def _raw_xmp(pdf: pikepdf.Pdf, attrs: str, body: str) -> None:
+    packet = (
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"'
+        f"{attrs}>{body}<dc:format>application/pdf</dc:format></rdf:Description>"
+        "</rdf:RDF></x:xmpmeta>"
+    )
+    pdf.Root.Metadata = pdf.make_stream(packet.encode(), Type=Name.Metadata, Subtype=Name.XML)
+
+
+BAG = f"<dc:title><rdf:Bag><rdf:li>{TITLE}</rdf:li></rdf:Bag></dc:title>"
+
+
+@pytest.mark.parametrize(
+    ("attrs", "body"),
+    [("", f"<dc:title>{TITLE}</dc:title>"), (f' dc:title="{TITLE}"', ""), ("", BAG)],
+    ids=["text", "attribute", "bag"],
+)
+def test_a_good_title_in_the_wrong_form_is_rewritten(tmp_path: Path, attrs: str, body: str) -> None:
+    """7.1-9: dc:title must be a list of alternatives by language."""
+    pdf = _doc()
+    _raw_xmp(pdf, attrs, body)
+    set_info(pdf, TITLE)
+    res = _run(pdf, tmp_path)
+    assert res.changed
+    assert not res.results["title"].pending
+    out = tmp_path / "out.pdf"
+    assert _alts_of(out) == {"x-default": TITLE}
+    with pikepdf.open(out) as fixed:
+        xmp = fixed.Root.Metadata.read_bytes()
+        assert _title.is_language_alternative(xmp)
+        assert xmp.count(TITLE.encode()) == 1
+        assert b"application/pdf" in xmp
+        assert not TitlePass().apply(fixed, Context(out)).changed
+
+
+def test_a_placeholder_in_the_wrong_form_is_not_kept(tmp_path: Path) -> None:
+    pdf = _doc()
+    _raw_xmp(pdf, "", "<dc:title>untitled</dc:title>")
+    res = _run(pdf, tmp_path)
+    assert not res.changed
+    assert res.results["title"].pending
+
+
+def test_a_title_in_the_wrong_form_waits_for_a_language(tmp_path: Path) -> None:
+    pdf = _doc(lang=None)
+    _raw_xmp(pdf, "", f"<dc:title>{TITLE}</dc:title>")
+    set_info(pdf, TITLE)
+    assert "needs a valid /Lang" in _run(pdf, tmp_path).results["title"].pending[0].message

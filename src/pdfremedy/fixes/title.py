@@ -25,6 +25,16 @@ def _text(value: Any) -> str | None:
     return None
 
 
+def _well_formed(metadata: Any) -> bool:
+    """Is ``dc:title`` in the form XMP asks for? True when it cannot be told."""
+    if not isinstance(metadata, pikepdf.Stream):
+        return True
+    try:
+        return _title.is_language_alternative(metadata.read_bytes())
+    except Exception:
+        return True
+
+
 def _alts(metadata: Any, fallback: str | None) -> dict[str, str]:
     """``dc:title`` alternatives by language. Without an ``rdf:Alt``, the value pikepdf read
     counts as the default one."""
@@ -48,7 +58,9 @@ class TitlePass:
     everything. Text found on page 1 is only a suggestion in the report: it is never written,
     since about a quarter of such guesses were wrong in the corpus.
 
-    ``dc:title`` has one entry per language. If the default entry is a placeholder or missing
+    ``dc:title`` must be a list of alternatives by language (``rdf:Alt``). Some producers write
+    plain text, which 7.1-9 rejects; the same title is then written again in the right form.
+    It has one entry per language. If the default entry is a placeholder or missing
     and an entry for the document's language is good, that one becomes the default; other
     entries are never changed. If only entries in other languages are good, nothing is
     written and the report says so.
@@ -60,7 +72,7 @@ class TitlePass:
     """
 
     name: ClassVar[str] = "title"
-    rules: ClassVar[tuple[str, ...]] = ("7.1-8", "7.1-10")
+    rules: ClassVar[tuple[str, ...]] = ("7.1-8", "7.1-9", "7.1-10")
 
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
         stem = ctx.source.stem
@@ -96,6 +108,7 @@ class TitlePass:
             return _stop(f"The XMP metadata could not be read ({type(e).__name__}); left alone.")
         info_raw = _text(get(info, "/Title"))
         alts = _alts(metadata, dc_raw)
+        well_formed = _well_formed(metadata)
         if "x-default" in alts:
             dc_raw = alts["x-default"]
         elif alts:
@@ -137,7 +150,7 @@ class TitlePass:
                 if prefs_ok and not show_ok:
                     _set_display_doc_title(pdf, prefs)
                     changes.append(Note("Set DisplayDocTitle to true."))
-                if info_raw != title or dc_raw != title:
+                if info_raw != title or dc_raw != title or not well_formed:
                     pending.append(
                         Note("Title metadata is not in sync and needs a valid /Lang; use --lang.")
                     )
@@ -175,7 +188,7 @@ class TitlePass:
             return PassResult((), tuple(pending))
 
         # ---- write
-        if dc_raw != title or not dc_present:
+        if dc_raw != title or not dc_present or not well_formed:
             try:
                 with pdf.open_metadata(
                     set_pikepdf_as_editor=False, update_docinfo=False, strict=True
@@ -184,7 +197,10 @@ class TitlePass:
             except Exception as e:
                 pending.append(Note(f"dc:title could not be written ({type(e).__name__})."))
                 return PassResult((), tuple(pending))
-            changes.append(Note(f"Set dc:title to {title!r} (from {source})."))
+            if dc_present and dc_raw == title:
+                changes.append(Note(f"Rewrote dc:title {title!r} in the form XMP asks for."))
+            else:
+                changes.append(Note(f"Set dc:title to {title!r} (from {source})."))
         if info_raw != title:
             pdf.docinfo["/Title"] = title
             changes.append(Note(f"Set Info /Title to {title!r} (from {source})."))

@@ -107,6 +107,18 @@ def alt_titles(xmp: bytes) -> dict[str, str]:
     return out
 
 
+def is_language_alternative(xmp: bytes) -> bool:
+    """True unless a ``dc:title`` is something other than an ``rdf:Alt`` with entries, the form
+    XMP asks for (7.1-9). Some producers write it as plain text. Raises on malformed XML."""
+    tag = f"{{{_DC}}}title"
+    for el in _parse(xmp).iter():
+        if tag in el.attrib:
+            return False
+        if el.tag == tag and el.find(f"{{{_RDF}}}Alt/{{{_RDF}}}li") is None:
+            return False
+    return True
+
+
 def _is_file_name(title: str, stem: str) -> bool:
     """``fall_2026-final`` in ``fall_2026-final.pdf`` is a file name, not a title. A title with
     spaces is kept even if the file was named after it."""

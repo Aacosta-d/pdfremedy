@@ -113,3 +113,7 @@ pikepdf writes a random `/ID` by default. The output is saved with `deterministi
 - Failed checks went from 3.80 to 2.03 million, but **that total should not be used as a headline**. Rule 7.2-34 counts every piece of text in an unknown language, so it is most of the total. Without it the total goes from 518 to 446 thousand, 14% less. One 328-page catalog holds 1.5 million of the checks that remain. Counts of PDFs per rule describe the effect better.
 - That catalog also holds 3,017 of the 3,041 links still without a description. It is a directory of people's names, and at this date the detector abstained on it. The second `lang` rule now detects it as English. These bench figures were measured before that rule.
 - Language detection was compared with the language that 259 files already declare: 192 detected, all in agreement, and 67 abstentions (224 and 35 with the second rule, still all in agreement). Nearly all of the corpus is in English, so this says little about other languages.
+
+## Titles in the wrong form (2026-12-23)
+
+XMP asks for `dc:title` as a list of alternatives by language (`rdf:Alt`). In 74 of the 160 corpus files that still failed 7.1-9 it was plain text (`<dc:title>Academic Regulations</dc:title>`), with the same good title in Info. The pass read the text, found nothing to change and reported nothing. Now a good title in any other form (plain text, an attribute, another kind of list) is written again as an `rdf:Alt` with the same words. A placeholder in the wrong form is still reported, not kept.
