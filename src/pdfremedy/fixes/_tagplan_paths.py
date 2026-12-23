@@ -20,7 +20,7 @@ logo is never hidden, even if it has labels.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Container, Sequence
 from dataclasses import dataclass
 
 from pdfremedy.fixes._artifact_chars import PageChars
@@ -184,10 +184,11 @@ def _continues(p: Rect, b: Rect) -> bool:
     return across <= JOIN_GAP and along <= JOIN_GAP
 
 
-def _on_line(p: Rect, b: Rect) -> bool:
-    """Does the piece ``p`` sit on the line of the border ``b`` and abut it? Their centre lines
-    are within ``SPLINTER_TOL``, the piece does not run across the border (a square fits either
-    way) and along the line they are no more than ``JOIN_GAP`` apart."""
+def _at_an_end(p: Rect, b: Rect) -> bool:
+    """Does the piece ``p`` continue the border ``b`` at one of its ends? Their centre lines are
+    within ``SPLINTER_TOL``, the piece does not run across the border (a square fits either way)
+    and an end of the border is inside the piece or no more than ``JOIN_GAP`` from it. A mark
+    in the middle of a line (a point on a number line, a value on an axis) does not."""
     for across, along in ((0, 1), (1, 0)):
         thick = b[across + 2] - b[across]
         if thick > MAX_STRIP or b[along + 2] - b[along] <= thick:
@@ -195,20 +196,26 @@ def _on_line(p: Rect, b: Rect) -> bool:
         if p[along + 2] - p[along] < p[across + 2] - p[across] - _EPS:
             continue
         centres = (p[across] + p[across + 2]) - (b[across] + b[across + 2])
-        gap = max(p[along], b[along]) - min(p[along + 2], b[along + 2])
-        if abs(centres) / 2 <= SPLINTER_TOL and gap <= JOIN_GAP:
+        if abs(centres) / 2 <= SPLINTER_TOL and any(
+            p[along] - JOIN_GAP <= end <= p[along + 2] + JOIN_GAP
+            for end in (b[along], b[along + 2])
+        ):
             return True
     return False
 
 
 def join_splinters(
-    artifacts: list[list[Member]], figures: list[list[Member]], marked: Sequence[Rect]
+    artifacts: list[list[Member]],
+    figures: list[list[Member]],
+    marked: Sequence[Rect],
+    filled: Container[int],
 ) -> tuple[list[list[Member]], list[list[Member]]]:
     """A table drawn cell by cell leaves splinters where the rules meet. A drawing of a single
-    straight piece (``short`` or ``sliver``), at most ``SPLINTER_WIDTH`` by ``SPLINTER_LENGTH``,
-    that sits on the line of a border already taken as an artifact and abuts it, is part of
-    that border. ``marked`` holds the boxes of the decorative paths; the borders of the artifact
-    drawings count too. One round, like ``join_pieces``."""
+    filled rectangle (``short`` or ``sliver``), at most ``SPLINTER_WIDTH`` by ``SPLINTER_LENGTH``,
+    that continues a border already taken as an artifact at one of its ends is part of that
+    border. ``marked`` holds the boxes of the decorative paths; the borders of the artifact
+    drawings count too. ``filled`` holds the indexes of the operators that only fill: the box of
+    a stroke leaves out its width. One round, like ``join_pieces``."""
     borders = list(marked) + [
         m.span.bbox for g in artifacts for m in g if m.label in ARTIFACT_LABELS - {"frame"}
     ]
@@ -216,13 +223,15 @@ def join_splinters(
     for g in figures:
         if len(g) != 1 or g[0].label not in ("short", "sliver"):
             continue
+        if g[0].span.end not in filled:
+            continue
         x0, y0, x1, y1 = g[0].span.bbox
         short, long = sorted((x1 - x0, y1 - y0))
         if short <= SPLINTER_WIDTH + _EPS and long <= SPLINTER_LENGTH + _EPS:
             pieces.append(g)
     if not borders or not pieces or len(borders) * len(pieces) > MAX_JOIN_CHECKS:
         return artifacts, figures
-    joined = {id(g) for g in pieces if any(_on_line(g[0].span.bbox, b) for b in borders)}
+    joined = {id(g) for g in pieces if any(_at_an_end(g[0].span.bbox, b) for b in borders)}
     return (
         artifacts + [g for g in figures if id(g) in joined],
         [g for g in figures if id(g) not in joined],

@@ -55,7 +55,7 @@ An independent review then tried about 8,000 texts and led to these changes, mad
 
 - The second rule called English some programs that were mostly in Hmong, which the model does not know. Words of seven languages common in US schools were added to the foreign list.
 - The first rule wrote `pcm` for English calendars and for some bilingual ones. `pcm` is now never written.
-- The first rule called lists of names Polish, Vietnamese or Turkish. A language other than English or Spanish now needs 30% of its cased words in lower case. Lists of names had 0 to 11%, and prose in French, German and Polish 55 to 91%.
+- The first rule called lists of names Polish, Vietnamese or Turkish. A language other than English or Spanish now needs 30% of its cased words in lower case. Lists of names had 0 to 11%, and prose in French, German and Polish 55 to 91%. Mail and web addresses are left out of the count, since a school directory is full of them in lower case.
 
 ### `title`
 

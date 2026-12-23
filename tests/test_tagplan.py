@@ -10,7 +10,7 @@ from builders import add_page, esc, new_pdf, save, tagged_pdf, text_at
 from pikepdf import Dictionary, Name
 
 from pdfremedy.core.model import Context
-from pdfremedy.fixes import _tagplan
+from pdfremedy.fixes import _tagplan, _tagplan_paths
 from pdfremedy.fixes._tagplan import DocumentPlan, plan_document
 from pdfremedy.fixes._tagplan_read import PageRead
 
@@ -651,3 +651,35 @@ def test_small_marks_are_not_taken_for_splinters(tmp_path: Path, drawing: str) -
     content = text_at(100, 620, "Inside") + RULES + "0 g " + drawing
     doc = plan_pages(tmp_path, [content])
     assert doc.pages[0].refused == _tagplan.TINY_DRAWING
+
+
+# the end of the rule at x 50-50.5, y 603-643 is (50.25, 603); the rule at y 560 is 0.5 thick
+@pytest.mark.parametrize(
+    ("piece", "joins"),
+    [
+        ("50 600.4 0.5 2.6 re f", True),
+        ("50.4 600.4 0.5 2.6 re f", True),
+        ("50.6 600.4 0.5 2.6 re f", False),  # centre 0.6 pt off the rule
+        ("350.9 643 0.5 0.5 re f", True),
+        ("351.1 643 0.5 0.5 re f", False),  # 1.1 pt past the end
+        ("350 643 3 0.5 re f", True),
+        ("350 643 3.1 0.5 re f", False),  # too long
+        ("350 642.7 1.1 1.1 re f", False),  # too wide
+        ("350 642 0.5 2.6 re f", False),  # runs across the end of the rule
+        ("200 642.75 1 1 re f", False),  # a point in the middle of the rule
+        ("200 643.5 2 1 re f", False),  # a small bar on an axis
+        ("2 w 1 J 350 643.25 m 350 643.25 l S", False),  # a round dot, wider than its box
+        ("1 w 350 642.8 m 352.5 643.7 l S", False),  # a slanted stroke
+    ],
+)
+def test_limits_of_the_splinter_rule(tmp_path: Path, piece: str, joins: bool) -> None:
+    content = text_at(100, 620, "Inside") + RULES + f"0 g 0 G {piece}\n"
+    page = plan_pages(tmp_path, [content]).pages[0]
+    assert (page.refused is None and page.figures == []) == joins
+
+
+@pytest.mark.parametrize(("thick", "joins"), [(6, True), (6.5, False)])
+def test_a_splinter_joins_borders_up_to_six_points_thick(thick: float, joins: bool) -> None:
+    border = (50.0, 100.0, 350.0, 100.0 + thick)
+    middle = 100 + thick / 2
+    assert _tagplan_paths._at_an_end((350, middle - 0.25, 351, middle + 0.25), border) == joins

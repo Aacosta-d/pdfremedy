@@ -34,6 +34,7 @@ MIN_WINDOW_PROBABILITY = 0.3
 MAX_FOREIGN_WINDOWS = 0.02  # share of windows confidently in another language
 
 _WORD = re.compile(r"[^\W\d_]+")
+_ADDRESS = re.compile(r"\S*(?:@|://|www\.|\w\.\w)\S*")
 _CID = re.compile(r"\(cid:\d+\)")
 # "pcm" is Nigerian Pidgin: the model gives it for English lists and for mixed text.
 _NOT_A_LANGUAGE = frozenset({"zxx", "pcm"})
@@ -179,9 +180,11 @@ def letters(text: str) -> int:
 
 def _reads_as_prose(text: str) -> bool:
     """False for lists of names, which the model takes for Polish, Vietnamese or Turkish: few of
-    their words are in lower case. True for scripts without case."""
-    cased = [w for w in _WORD.findall(text) if w.lower() != w.upper()]
-    if len(cased) * 2 < len(_WORD.findall(text)):
+    their words are in lower case. Addresses (mail, web) do not count: they are lower case
+    whatever the text is. True for scripts without case."""
+    words = _WORD.findall(_ADDRESS.sub(" ", text))
+    cased = [w for w in words if w.lower() != w.upper()]
+    if len(cased) * 2 < len(words):
         return True
     return sum(w.islower() for w in cased) >= MIN_LOWERCASE_SHARE * len(cased)
 

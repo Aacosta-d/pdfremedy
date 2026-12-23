@@ -173,11 +173,11 @@ Known limits seen in `a2961704`: strikethrough lines of tracked changes become `
 
 Some calendars draw a table cell by cell and fill each junction of the rules with a separate piece, 0.5 to 0.7 pt wide and 0.5 to 2.6 pt long. Each was a "drawing too small to tell apart from a border", and the page was refused. A drawing is now part of a border when all of this holds:
 
-- it is a single straight piece (`short` or `sliver`), at most 1 pt on its short side and 3 pt on its long side;
-- its centre line is within 0.5 pt of the centre line of a border already taken as an artifact (a decorative path or a line of an artifact drawing, at most 6 pt thick), and it does not run across that border;
-- along that line it is no more than 1 pt from the border.
+- it is a single filled rectangle, at most 1 pt on its short side and 3 pt on its long side (strokes never count: their box leaves out the line width);
+- its centre line is within 0.5 pt of the centre line of a border already taken as an artifact (a decorative path, or a line of an artifact drawing, longer than it is thick and at most 6 pt thick), and it does not run across that border;
+- an end of the border lies inside the piece or within 1 pt of it.
 
-On the six files with such pieces, every piece touched a recognised border. QR modules, chart and map points, a drawn ellipsis, a full stop and an accent have tests that keep them refused.
+The last condition matters for meaning. A point on a number line or a tiny bar on an axis sits in the middle of a line, and stays refused. A mark that small exactly at the end of a rule would be taken for part of it. Tests cover each limit from both sides, and QR modules, chart and map points, a drawn ellipsis, a full stop and an accent.
 
 Result: with a language given, the plan accepts 11 of the 50 untagged files with text (7 before), and no file is lost. The four new ones are copies of one calendar. Their failed checks go from 876-905 to 1 each, the missing PDF/UA identifier, which is not added to tags made by a machine (ADR 0009). Known limit: a section header row and the first label under it become one `P`.
 

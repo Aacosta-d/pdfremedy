@@ -522,6 +522,7 @@ def _plan_page(
     artifact_groups, figure_groups = join_splinters(
         *join_pieces(*resolve_lines(*split(group(members), chars))),
         [s.bbox for s in decorative],
+        {i for i, name in enumerate(read.ops) if name in ("f", "F", "f*")},
     )
     for g in artifact_groups:
         marks.append(Mark(moved(box_of(g)), tuple((m.span.start, m.span.end) for m in g)))

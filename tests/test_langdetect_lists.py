@@ -182,6 +182,8 @@ def test_pidgin_is_never_written() -> None:
 def test_a_list_of_names_gets_no_language_but_prose_does() -> None:
     names = "Kowalski Nguyen Yilmaz Wojcik Tran Demir Nowak Pham Kaya Zielinski " * 12
     assert _langdetect.detect_text(names, _Says("pl", 1.0)).lang is None
+    directory = "Kowalski, Jan jan.kowalski@lincoln.k12.us\n" * 80
+    assert _langdetect.detect_text(directory, _Says("pl", 1.0)).lang is None
     assert _langdetect.detect_text(POLISH, _Says("pl", 1.0)).lang == "pl"
 
 
