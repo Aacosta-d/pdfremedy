@@ -37,8 +37,6 @@ bench/results-ci/
 # Local agent worktrees
 /.claude/
 
-# Desktop app: what tools/build_bundle.py makes
-/desktop/bundle/
 # Desktop app: build output, files the Tauri build writes again, and the bundled engine
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
