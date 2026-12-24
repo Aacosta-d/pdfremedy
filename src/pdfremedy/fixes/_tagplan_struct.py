@@ -70,7 +70,7 @@ def reading_parts(plan: Any) -> tuple[list[Block], list[Block], list[Block], lis
     """The blocks of a page that are tagged, as (top margin, body, bottom margin, rotated):
     the order the tree lists them in, apart from figures."""
     if plan.order is not None:  # a person confirmed it: one sequence, as they put it
-        return [], list(plan.order), [], []
+        return [], [b for b in plan.order if not b.absorbed], [], []
     height = plan.size[1]
     body: list[Block] = []
     top: list[Block] = []
@@ -95,7 +95,8 @@ def reading_blocks(plan: Any) -> list[Block]:
     """The blocks of a page that headings and lists may use, in reading order (rotated margin
     lines are left out)."""
     top, body, bottom, _ = reading_parts(plan)
-    return [b for b in top + body + bottom if b.units]
+    # a confirmed order holds the rotated lines too: read where they are, never headings
+    return [b for b in top + body + bottom if b.units and not b.rotated]
 
 
 # ---------------------------------------------------------------------------------- lists
@@ -170,7 +171,7 @@ def _records(blocks: list[Block], height: float) -> list[_Rec]:
         by_line = _pieces_by_line(b)
         for li, line in enumerate(b.line_data):
             pieces = by_line.get(li, [])
-            label = _label_of(b, pieces) if pieces else None
+            label = _label_of(b, pieces) if pieces and not b.rotated else None
             low = (line.bbox[1] + line.bbox[3]) / 2 <= height * MARGIN
             recs.append(_Rec(b, li, pieces, line.bbox[0], label, low))
     return recs
@@ -300,6 +301,8 @@ def find_lists(plan: Any) -> int:
     lists. Sets ``plan.lists`` and ``Block.parts``; leaves the page as it was if the cut would
     break the units."""
     blocks = reading_blocks(plan)
+    if plan.order is not None:  # a rotated line between two items ends the list
+        blocks = [b for b in reading_parts(plan)[1] if b.units]
     plan.lists = []
     runs = [r for r in _runs(_records(blocks, plan.size[1])) if _feasible(r)]
     if not runs:

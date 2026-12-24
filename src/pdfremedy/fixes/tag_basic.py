@@ -37,6 +37,8 @@ class _Staged:
     data: bytes
     elements: list[tw.Element]
     """The top-level elements of the page; lists hold their items."""
+    flattened: bool = False
+    """Headings or lists the plan had could not be written: paragraphs only."""
 
 
 def _pending(*notes: Note) -> PassResult:
@@ -52,7 +54,9 @@ def _stage(pdf: pikepdf.Pdf, plan: PagePlan) -> _Staged | str:
     if len(instructions) != plan.op_count:
         return "the page content changed since it was planned"
     got = tw.sequences(plan, instructions)
+    flattened = False
     if isinstance(got, str):
+        flattened = any(b.role != tw.PARAGRAPH or b.parts for b in plan.blocks)
         # a list or a joined heading may not nest with q/Q on this page: paragraphs only
         plain(plan)
         got = tw.sequences(plan, instructions)
@@ -80,7 +84,7 @@ def _stage(pdf: pikepdf.Pdf, plan: PagePlan) -> _Staged | str:
     why = tw.verify(instructions, reread, added)
     if why is not None:
         return why
-    return _Staged(plan.index, zlib.compress(data, 9), elements)
+    return _Staged(plan.index, zlib.compress(data, 9), elements, flattened)
 
 
 def _writable(pdf: pikepdf.Pdf, page: PagePlan) -> bool:
@@ -212,6 +216,15 @@ class TagBasicPass:
         done = _commit(pdf, staged, plan.clamps)
         extra = _order_notes(plan, (), "")
         confirmed = sum(1 for p in plan.pages if p.order is not None)
+        extra += [
+            Note(
+                "Headings and lists could not be written in the confirmed order; the page has "
+                "paragraphs only.",
+                got.index + 1,
+            )
+            for got in staged
+            if got.flattened and plan.pages[got.index].order is not None
+        ]
         if confirmed:
             extra.append(Note(f"{confirmed} page(s) follow the reading order a person confirmed."))
         return PassResult(done.changes, (*done.pending, *extra))

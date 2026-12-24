@@ -64,7 +64,17 @@
   // Write the positions into the list and onto the picture.
   function number(q) {
     itemsOf(q).forEach(function (li, i) {
-      li.querySelector(".pos").textContent = String(i + 1) + ".";
+      const at = String(i + 1);
+      li.querySelector(".pos").textContent = at + ".";
+      const text = li.querySelector(".moves").dataset.name;
+      const name = ", block " + at + ": " + text;
+      li.querySelector(".up").setAttribute("aria-label", "Move up" + name);
+      li.querySelector(".down").setAttribute("aria-label", "Move down" + name);
+      const field = li.querySelector("input.to");
+      if (field) {
+        field.setAttribute("aria-label", "Move to position" + name);
+        li.querySelector(".go").setAttribute("aria-label", "Move block " + at + ": " + text);
+      }
       for (const label of q.querySelectorAll('g.badge[data-n="' + li.dataset.n + '"] text')) {
         label.textContent = String(i + 1);
       }

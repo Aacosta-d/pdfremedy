@@ -320,9 +320,18 @@ order and the alternative text of images, and decide whether each file is usable
 
 
 CSS = """
-:root{--fg:#1b1f24;--muted:#4b5563;--bg:#fff;--line:#d0d7de;--link:#0b4fb3}
+:root{color-scheme:light dark;--fg:#1b1f24;--muted:#4b5563;--bg:#fff;--page:#f6f8fa;
+--line:#d0d7de;--control:#6b7280;--link:#0b4fb3;--on-link:#fff;--soft:#f3f4f6;--head:#eef1f4;
+--row:#fafbfc;--passes:#0f5132;--passes-bg:#e3f6ea;--improved:#5c3d00;--improved-bg:#fff3cd;
+--unchanged:#374151;--unchanged-bg:#eef1f4;--failed:#8a1c1c;--failed-bg:#fde8e8}
+/* the dark colours of the desktop app (desktop/ui/app.css) */
+@media screen and (prefers-color-scheme:dark){:root{--fg:#e6eaf0;--muted:#a9b4c2;
+--bg:#1c2128;--page:#14171c;--line:#39414c;--control:#828d9b;--link:#8db8ff;--on-link:#0c1a31;
+--soft:#2a313b;--head:#2a313b;--row:#1f2d45;--passes:#8fe0b1;--passes-bg:#12301f;
+--improved:#f2cf7a;--improved-bg:#332700;--unchanged:#c5ccd6;--unchanged-bg:#2a313b;
+--failed:#ffb1ab;--failed-bg:#3d1919}}
 *{box-sizing:border-box}
-body{margin:0;background:#f6f8fa;color:var(--fg);
+body{margin:0;background:var(--page);color:var(--fg);
 font:1rem/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
 main{max-width:56rem;margin:0 auto;padding:1.5rem 1rem 3rem;background:var(--bg);
 min-height:100vh;overflow-wrap:anywhere}
@@ -331,28 +340,29 @@ h2{font-size:1.3rem;margin:2rem 0 .75rem;padding-top:1rem;border-top:1px solid v
 h3{font-size:1.1rem;margin:0 0 .5rem}
 h4{font-size:1rem;margin:1rem 0 .25rem}
 a{color:var(--link)}
-a:focus-visible{outline:3px solid #0b4fb3;outline-offset:2px}
+a:focus-visible{outline:3px solid var(--link);outline-offset:2px}
 .meta{display:grid;gap:.25rem;margin:0 0 1rem}
 .meta div{display:flex;flex-wrap:wrap;gap:.25rem .75rem}
 .meta dt{font-weight:600;min-width:8rem}
 .meta dd{margin:0}
-.note{border-left:4px solid #6b7280;background:#f3f4f6;padding:.75rem 1rem;margin:0 0 1rem}
+.note{border-left:4px solid var(--control);background:var(--soft);padding:.75rem 1rem;
+margin:0 0 1rem}
 table{border-collapse:collapse;width:100%;margin:.5rem 0 1rem}
 th,td{text-align:left;vertical-align:top;padding:.5rem .6rem;border:1px solid var(--line)}
-thead th{background:#eef1f4}
-tbody th{font-weight:600;background:#fafbfc}
+thead th{background:var(--head)}
+tbody th{font-weight:600;background:var(--row)}
 table.summary td{width:9rem;font-variant-numeric:tabular-nums}
 .badge{display:inline-block;padding:.05rem .5rem;border:1px solid;
 border-radius:.25rem;font-weight:600}
-.status-passes{color:#0f5132;background:#e3f6ea;border-color:#0f5132}
-.status-improved{color:#5c3d00;background:#fff3cd;border-color:#5c3d00}
-.status-unchanged{color:#374151;background:#eef1f4;border-color:#374151}
-.status-failed{color:#8a1c1c;background:#fde8e8;border-color:#8a1c1c}
+.status-passes{color:var(--passes);background:var(--passes-bg);border-color:var(--passes)}
+.status-improved{color:var(--improved);background:var(--improved-bg);border-color:var(--improved)}
+.status-unchanged{color:var(--unchanged);background:var(--unchanged-bg);border-color:var(--unchanged)}
+.status-failed{color:var(--failed);background:var(--failed-bg);border-color:var(--failed)}
 p.status{margin:0 0 .5rem}
 .file{border:1px solid var(--line);border-radius:.4rem;padding:1rem;margin:0 0 1rem}
 .file ul{margin:.25rem 0 .5rem;padding-left:1.25rem}
 .muted{color:var(--muted)}
-.warn{font-weight:600;color:#8a1c1c}
+.warn{font-weight:600;color:var(--failed)}
 .tech{margin-top:1rem;padding-top:.5rem;border-top:1px dashed var(--line);color:var(--muted)}
 .tech p{margin:0 0 .25rem}
 code{font-family:ui-monospace,Menlo,Consolas,monospace}

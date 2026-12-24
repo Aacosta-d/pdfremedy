@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -331,3 +332,138 @@ def test_review_asks_language_and_order_in_one_round_and_keeps_the_answer(
     assert two.count('data-type="figure"') == 1
     assert 'class="confirm" checked' in two
     assert two.index('<li data-n="2">') < two.index('<li data-n="1">')
+
+
+# headings and lists on a confirmed page ------------------------------------------------
+
+TITLE = text_at(60, 720, "A very long annual report title", size=20) + text_at(
+    60, 690, "of the department of things", size=20
+)
+HEADING = text_at(60, 720, "Annual report", size=20)
+FOOT = text_at(60, 60, "Office of the registrar, room 12")
+MARGIN_LINE = "BT /F1 20 Tf 0 1 -1 0 30 250 Tm (arXiv:1234.5678v1 cs.DL 1 Jan 2020) Tj ET\n"
+
+
+def tags_of(path: Path) -> list[str]:
+    with pikepdf.open(path) as pdf:
+        return [str(e.S) for e in pdf.Root.StructTreeRoot.K[0].K]
+
+
+def test_a_title_over_two_blocks_keeps_headings_and_lists(tmp_path: Path) -> None:
+    items = text_at(60, 500, "1. First thing to do") + text_at(60, 480, "2. Second thing to do")
+    src = build(tmp_path, FOOT + TITLE + lines(640) + items)
+    (q,) = plan_of(src).questions
+    out = tmp_path / "out.pdf"
+    n = len(q.texts)
+    result = fix(src, out, *confirmed(src, (*range(2, n + 1), 1)))
+    assert tags_of(out) == ["/H1", "/P", "/L", "/P"], notes(result)
+
+
+def test_a_rotated_margin_line_is_read_but_takes_no_part_in_headings(tmp_path: Path) -> None:
+    src = build(tmp_path, HEADING + lines(400, start=4) + lines(640) + MARGIN_LINE)
+    (q,) = plan_of(src).questions
+    assert q.texts[3].startswith("arXiv")
+    out = tmp_path / "out.pdf"
+    result = fix(src, out, *confirmed(src, (1, 3, 2, 4)))
+    assert tags_of(out) == ["/H1", "/P", "/P", "/P"], notes(result)
+    assert tagged_texts(out)[-1][1].startswith("arXiv")
+    # in the middle of the order it stays where the person put it
+    fix(src, out, *confirmed(src, (1, 4, 3, 2)))
+    assert tagged_texts(out)[1][1].startswith("arXiv") and tags_of(out)[0] == "/H1"
+
+
+def test_a_rotated_line_between_heading_and_text_does_not_cost_the_heading(
+    tmp_path: Path,
+) -> None:
+    head = text_at(60, 520, "Background of the study", size=20)
+    turned = "BT /F1 12 Tf 0 1 -1 0 30 350 Tm (arXiv:1234.5678v1 cs.DL 1 Jan 2020) Tj ET\n"
+    src = build(tmp_path, lines(460) + lines(700, start=4) + head + turned)
+    out = tmp_path / "out.pdf"
+    result = fix(src, out, *confirmed(src, (2, 3, 4, 1)))
+    assert "/H1" in tags_of(out), (tags_of(out), notes(result))
+
+
+def test_falling_back_to_paragraphs_is_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdfremedy.fixes import _tagwrite
+
+    real = _tagwrite.sequences
+
+    def refuse_headings(plan: Any, instructions: list[Any]) -> Any:
+        if any(b.role != "P" for b in plan.blocks):
+            return "two marked-content ranges overlap"
+        return real(plan, instructions)
+
+    src = build(tmp_path, HEADING + lines(400, start=4) + lines(640))
+    orders = confirmed(src, (1, 3, 2))
+    monkeypatch.setattr(_tagwrite, "sequences", refuse_headings)
+    result = fix(src, tmp_path / "out.pdf", *orders)
+    assert "paragraphs only" in notes(result) and result.changed
+
+
+# where the boxes are drawn --------------------------------------------------------------
+
+
+def test_a_cropbox_larger_than_the_page_does_not_move_the_boxes(tmp_path: Path) -> None:
+    src = build(tmp_path, BACKWARDS)
+    (plain_q,) = plan_of(src).questions
+    wide = tmp_path / "wide.pdf"
+    with pikepdf.open(src) as pdf:
+        pdf.pages[0].obj.CropBox = pikepdf.Array([-200, -200, 812, 992])
+        pdf.save(wide)
+    (got,) = plan_of(wide).questions
+    assert got.boxes == plain_q.boxes
+
+
+def test_a_page_listed_twice_is_not_asked_without_a_language(tmp_path: Path) -> None:
+    src = build(tmp_path, BACKWARDS, lang=None)
+    with pikepdf.open(src, allow_overwriting_input=True) as pdf:
+        pdf.Root.Pages.Kids.append(pdf.Root.Pages.Kids[0])
+        pdf.Root.Pages.Count = 2
+        pdf.save(src)
+    invoke("review", src, "-o", tmp_path / "1.html")
+    assert 'data-type="order"' not in (tmp_path / "1.html").read_text(encoding="utf-8")
+
+
+def _badges_over_their_block(page: str) -> list[str]:
+    boxes: dict[str, list[tuple[float, ...]]] = {}
+    for m in re.finditer(
+        r'<rect class="box" data-n="(\d+)" x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" '
+        r'height="([\d.]+)"',
+        page,
+    ):
+        x, y, w, h = (float(v) for v in m.groups()[1:])
+        boxes.setdefault(m[1], []).append((x, y, x + w, y + h))
+    bad: list[str] = []
+    for m in re.finditer(
+        r'<g class="badge" data-n="(\d+)"><rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" '
+        r'height="([\d.]+)"',
+        page,
+    ):
+        x, y, w, h = (float(v) for v in m.groups()[1:])
+        assert x >= 0 and y >= 0
+        for x0, y0, x1, y1 in boxes[m[1]]:
+            if min(x + w, x1) - max(x, x0) > 0.2 and min(y + h, y1) - max(y, y0) > 0.2:
+                bad.append(m[1])
+    return bad
+
+
+def test_numbers_stay_off_the_text_of_their_block(tmp_path: Path) -> None:
+    edge = text_at(2, 400, "At the very left edge of the page") + text_at(2, 600, "Also at it")
+    src = build(tmp_path, edge + lines(700))
+    invoke("review", src, "-o", tmp_path / "1.html")
+    page = (tmp_path / "1.html").read_text(encoding="utf-8")
+    assert page.count('class="badge"') == 3 and not _badges_over_their_block(page)
+
+
+def test_the_position_is_in_the_text_and_the_names(tmp_path: Path) -> None:
+    same = "".join(text_at(60, 100 + 60 * i, "Signature and date") for i in range(8))
+    src = build(tmp_path, same)
+    invoke("review", src, "-o", tmp_path / "1.html")
+    page = (tmp_path / "1.html").read_text(encoding="utf-8")
+    assert '<ol class="order" role="list"' in page
+    assert 'class="pos">1.</span>' in page and 'class="pos" aria-hidden' not in page
+    names = re.findall(r'aria-label="(Move[^"]*)"', page)
+    assert len(names) == 32 and len(set(names)) == 32, names[:5]
+    assert "Move up, block 1: Signature and date" in names

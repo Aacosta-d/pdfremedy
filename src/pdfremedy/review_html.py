@@ -216,6 +216,45 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion) -> str:
     )
 
 
+Area = tuple[float, float, float, float]
+
+
+def _covered(a: Area, b: Area) -> bool:
+    return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
+
+
+def _badge_places(
+    blocks: Sequence[Sequence[Area]], size: tuple[float, float], page: tuple[int, int]
+) -> list[tuple[float, float]]:
+    """Where the number of each block goes: left of it, else above, right or below, off its
+    own text and, when there is room, off the other blocks and numbers."""
+    (wide, high), (width, height) = size, page
+    every = [r for rects in blocks for r in rects]
+    taken: list[Area] = []
+    out: list[tuple[float, float]] = []
+    for rects in blocks:
+        x0, y0, x1, y1 = rects[0]
+        places = [(x0 - wide - 2, y0), (x0, y0 - high - 2), (x1 + 2, y0), (x0, y1 + 2)]
+        places = [
+            (x, y) for x, y in places if 0 <= x <= width - wide and 0 <= y <= height - high
+        ] or [(max(0.0, x0 - wide - 2), max(0.0, y0 - high - 2))]
+
+        def free(at: tuple[float, float], others: Sequence[Area]) -> bool:
+            area = (at[0], at[1], at[0] + wide, at[1] + high)
+            return not any(_covered(area, o) for o in others)
+
+        best = next(
+            (p for p in places if free(p, [*every, *taken])),
+            next(
+                (p for p in places if free(p, [*rects, *taken])),
+                next((p for p in places if free(p, rects)), places[0]),
+            ),
+        )
+        taken.append((best[0], best[1], best[0] + wide, best[1] + high))
+        out.append(best)
+    return out
+
+
 def _order_picture(q: OrderQuestion) -> str:
     """The page with each block outlined and numbered. The script rewrites the numbers when
     the person moves a block; the list beside it says the same in text."""
@@ -225,23 +264,26 @@ def _order_picture(q: OrderQuestion) -> str:
     data = base64.b64encode(q.png).decode()
     width, height = struct.unpack(">II", q.png[16:24])
     size = max(width, height) / 45
+    areas = [
+        [(x0 * width, y0 * height, x1 * width, y1 * height) for x0, y0, x1, y1 in rects]
+        for rects in q.boxes
+    ]
+    wide, high = size * 1.7, size * 1.25
     shapes: list[str] = []
     labels: list[str] = []
-    for n, rects in enumerate(q.boxes, 1):
-        for x0, y0, x1, y1 in rects:
-            left, top = x0 * width, y0 * height
-            shapes.append(
-                f'<rect class="box" data-n="{n}" x="{left:.1f}" y="{top:.1f}" '
-                f'width="{(x1 - x0) * width:.1f}" height="{(y1 - y0) * height:.1f}"/>'
-            )
-            wide = size * 1.7
-            at_x, at_y = max(0.0, left - wide * 0.8), max(0.0, top - size * 0.3)
-            labels.append(
-                f'<g class="badge" data-n="{n}"><rect x="{at_x:.1f}" y="{at_y:.1f}" '
-                f'width="{wide:.1f}" height="{size * 1.25:.1f}" rx="{size / 5:.1f}"/>'
-                f'<text x="{at_x + wide / 2:.1f}" y="{at_y + size * 0.97:.1f}" '
-                f'font-size="{size:.1f}" text-anchor="middle">{n}</text></g>'
-            )
+    places = _badge_places(areas, (wide, high), (width, height))
+    for n, (rects, (at_x, at_y)) in enumerate(zip(areas, places, strict=True), 1):
+        shapes += [
+            f'<rect class="box" data-n="{n}" x="{x0:.1f}" y="{y0:.1f}" '
+            f'width="{x1 - x0:.1f}" height="{y1 - y0:.1f}"/>'
+            for x0, y0, x1, y1 in rects
+        ]
+        labels.append(
+            f'<g class="badge" data-n="{n}"><rect x="{at_x:.1f}" y="{at_y:.1f}" '
+            f'width="{wide:.1f}" height="{high:.1f}" rx="{size / 5:.1f}"/>'
+            f'<text x="{at_x + wide / 2:.1f}" y="{at_y + size * 0.97:.1f}" '
+            f'font-size="{size:.1f}" text-anchor="middle">{n}</text></g>'
+        )
     return (
         '<button type="button" class="zoom" aria-pressed="false">Larger picture</button>'
         f'<div class="sheet" tabindex="0" role="group" aria-label="Picture of page {q.page}">'
@@ -253,7 +295,9 @@ def _order_picture(q: OrderQuestion) -> str:
     )
 
 
-def _order_item(i: int, page: int, n: int, total: int, text: str) -> str:
+def _order_item(i: int, page: int, n: int, at: int, total: int, text: str) -> str:
+    """One block of the list. ``n`` is its number in the question, ``at`` its position now,
+    which is also in the name of each control, so that equal texts stay apart."""
     name = _e(text, 60)
     jump = ""
     if total >= JUMP_FROM:
@@ -261,15 +305,17 @@ def _order_item(i: int, page: int, n: int, total: int, text: str) -> str:
         jump = (
             f'<span class="jump"><label for="{field_id}">Move to position</label>'
             f'<input type="number" id="{field_id}" class="to" min="1" max="{total}" '
-            f'inputmode="numeric"><button type="button" class="go" '
-            f'aria-label="Move to that position: {name}">Move</button></span>'
+            f'inputmode="numeric" aria-label="Move to position, block {at}: {name}">'
+            f'<button type="button" class="go" aria-label="Move block {at}: {name}">Move'
+            "</button></span>"
         )
     return (
-        f'<li data-n="{n}"><p class="what"><span class="pos" aria-hidden="true"></span> '
-        f'<span class="text">{_e(text, 200)}</span></p><div class="moves">'
-        f'<button type="button" class="up" aria-label="Move up: {name}">Move up</button>'
-        f'<button type="button" class="down" aria-label="Move down: {name}">Move down</button>'
-        f"{jump}</div></li>"
+        f'<li data-n="{n}"><p class="what"><span class="pos">{at}.</span> '
+        f'<span class="text">{_e(text, 200)}</span></p><div class="moves" data-name="{name}">'
+        f'<button type="button" class="up" aria-label="Move up, block {at}: {name}">Move up'
+        "</button>"
+        f'<button type="button" class="down" aria-label="Move down, block {at}: {name}">'
+        f"Move down</button>{jump}</div></li>"
     )
 
 
@@ -287,12 +333,15 @@ def _order_question(i: int, f: ReviewFile, q: OrderQuestion) -> str:
                 '<p class="hint">This page changed since you answered, so your earlier order '
                 "is not shown.</p>"
             )
-    items = "".join(_order_item(i, q.page, n, total, q.texts[n - 1]) for n in order)
+    items = "".join(
+        _order_item(i, q.page, n, at, total, q.texts[n - 1]) for at, n in enumerate(order, 1)
+    )
     return (
         f'<fieldset class="question" data-type="order" data-page="{q.page}" '
         f'data-id="{_e(q.id, 64)}"><legend>Reading order, page {q.page}</legend>'
         f"{_order_picture(q)}{hint}"
-        f'<ol class="order" aria-label="Blocks of page {q.page} in reading order">{items}</ol>'
+        f'<ol class="order" role="list" aria-label="Blocks of page {q.page} in reading order">'
+        f"{items}</ol>"
         f'<label class="check"><input type="checkbox" class="confirm"{checked}> '
         "I checked this order against the page</label></fieldset>"
     )

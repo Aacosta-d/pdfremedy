@@ -373,3 +373,68 @@ def test_the_embedded_page_drafts_fills_and_sends_an_order(
         (sent,) = tab.evaluate("got.filter(m => m.type === 'pdfremedy-answers')[0].answers.files")
         assert sent["orders"][0]["order"] == [2, 3, 1, 4, 5, 6, 7, 8]
         browser.close()
+
+
+# both colour schemes -------------------------------------------------------------------
+
+CONTRAST = """() => {
+  const rgb = (c) => c.match(/[\\d.]+/g).map(Number);
+  const lum = (c) => {
+    const [r, g, b] = rgb(c).map((v) => {
+      v /= 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+  const behind = (el) => {
+    for (; el; el = el.parentElement) {
+      const c = getComputedStyle(el).backgroundColor;
+      if (rgb(c)[3] !== 0) return c;
+    }
+    return "rgb(255, 255, 255)";
+  };
+  const bad = [];
+  for (const el of document.querySelectorAll(
+      "h1,h2,p,legend,label,button,.filebutton,li span,input,textarea,select")) {
+    if (el.closest("svg, noscript") || !el.offsetParent) continue;
+    const s = getComputedStyle(el);
+    const text = ratio(s.color, behind(el));
+    if (el.type !== "checkbox" && text < 4.5) bad.push([el.tagName, el.className, "text", text]);
+    if (el.matches("button,.filebutton,input,textarea,select") && el.id !== "load") {
+      const edge = ratio(s.borderTopColor, behind(el.parentElement));
+      if (s.borderTopStyle === "none" || edge < 3) {
+        bad.push([el.tagName, el.type, "border", edge, s.borderTopStyle]);
+      }
+    }
+  }
+  for (const box of document.querySelectorAll("input[type=checkbox]")) {
+    const s = getComputedStyle(box);
+    if (s.appearance !== "none" || parseFloat(s.borderTopWidth) < 2) bad.push(["native box"]);
+  }
+  return bad;
+}"""
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_colours_have_enough_contrast(order_tab: Any, scheme: str) -> None:
+    order_tab.emulate_media(color_scheme=scheme)
+    assert order_tab.evaluate(CONTRAST) == []
+    order_tab.locator("input.confirm").check()
+    order_tab.locator("input.confirm").focus()
+    assert order_tab.evaluate(CONTRAST) == []
+    dark = order_tab.evaluate("getComputedStyle(document.querySelector('main')).backgroundColor")
+    assert (dark == "rgb(255, 255, 255)") == (scheme == "light")
+    # the picture of a page is paper in both
+    paper = order_tab.evaluate("getComputedStyle(document.querySelector('.page')).backgroundColor")
+    assert paper == "rgb(255, 255, 255)"
+
+
+def test_the_buttons_are_named_with_the_new_position(order_tab: Any) -> None:
+    # listed as drawn, from the bottom up: block 6 is "Paragraph 3 here"
+    order_tab.locator('li[data-n="6"] button.up').click()
+    assert order_tab.get_by_role("button", name="Move up, block 5: Paragraph 3 here").count() == 1
+    assert order_tab.locator('li[data-n="5"] .pos').inner_text() == "6."

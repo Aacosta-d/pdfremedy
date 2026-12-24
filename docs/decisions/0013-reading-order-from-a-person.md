@@ -63,7 +63,7 @@ A file is asked only if every refused page can be asked, at most 10 pages, and e
 
 ### Applying it
 
-The structure tree lists the page's blocks in the confirmed order, in one sequence. Headings and lists are worked out on that order, with the rules of ADR 0007, so they are not part of the question. Figures are placed by position, as on any other page. Content streams keep their drawing order; only marked-content operators are added, with the same checks as before. Pages that passed the gates are planned as before. The PDF/UA identifier is still not added (ADR 0009). Pictures `tag-basic` makes are asked in a second round (ADR 0010).
+The structure tree lists the page's blocks in the confirmed order, in one sequence. Headings and lists are worked out on that order, with the rules of ADR 0007, so they are not part of the question. Rotated lines keep their place in the confirmed order and take no part in headings or lists; a list ends at one. If headings and lists cannot be written in that order, the page gets paragraphs only and the report says so. Figures are placed by position, as on any other page. Content streams keep their drawing order; only marked-content operators are added, with the same checks as before. Pages that passed the gates are planned as before. The PDF/UA identifier is still not added (ADR 0009). Pictures `tag-basic` makes are asked in a second round (ADR 0010).
 
 ## Results
 
@@ -86,3 +86,4 @@ Pixels (pdfium, 144 dpi) and extracted text are identical to the input. `fix` wi
 - A block can hold several paragraphs, or a heading and its paragraph. They are read in the right order but not told apart.
 - Organisation charts, calendars and two-column documents with many blocks are over the limit and stay refused.
 - Nobody has used the form with a screen reader yet.
+- For a file with no `/Lang`, `review` plans the whole document to find out whether a page can be asked. On the largest such corpus file (`f67fa646`, 372 pages) planning alone took 103 s, 5% of the 1,980 s automatic timeout; on the four largest untagged files the worst was 14%. No page limit was added: the timeout grows with the page count, so a limit on pages would not guard against slow pages.

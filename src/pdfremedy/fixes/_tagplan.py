@@ -423,13 +423,22 @@ def _members(scan_thin: list[Span], scan: Any, dec: list[set[Span]]) -> list[Mem
 
 
 def _view(page: pikepdf.Page, read: PageRead) -> Rect:
+    """What a viewer shows: the part of /CropBox that lies on the page (/MediaBox)."""
+    media = read.mediabox
     nums = [number(v) for v in page.cropbox]
     values = [float(n) for n in nums if n is not None]
-    if len(values) != 4:
-        return to_layout_space(read.mediabox, read.mediabox, read.rotate)
-    x0, y0, x1, y1 = values
-    crop = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-    return to_layout_space(crop, read.mediabox, read.rotate)
+    shown = media
+    if len(values) == 4:
+        x0, y0, x1, y1 = values
+        crop = (
+            max(min(x0, x1), min(media[0], media[2])),
+            max(min(y0, y1), min(media[1], media[3])),
+            min(max(x0, x1), max(media[0], media[2])),
+            min(max(y0, y1), max(media[1], media[3])),
+        )
+        if crop[0] < crop[2] and crop[1] < crop[3]:
+            shown = crop
+    return to_layout_space(shown, media, read.rotate)
 
 
 def _plan_page(

@@ -144,7 +144,7 @@ pdfremedy fix reports/ -o fixed/ --recursive --answers answers.json
 
 ### Reading order
 
-Reading order is the order in which a screen reader reads the blocks of text on a page. `tag-basic` refuses a page when it cannot show that the order in the file is right. When that is the only thing wrong, `review` shows the page with numbered blocks and the same blocks as a list. Move the blocks until the list reads like the page, then tick "I checked this order against the page". Without the tick nothing is saved for that page.
+Reading order is the order in which a screen reader reads the blocks of text on a page. `tag-basic` refuses a page when it cannot show that the order in the file is right. When that is the only thing wrong, `review` shows the page with numbered blocks and the same blocks as a list. The number of each block is drawn beside it on the page. Move the blocks until the list reads like the page, then tick "I checked this order against the page". Without the tick nothing is saved for that page.
 
 A file is only asked about, and only tagged, if every refused page can be settled this way. Otherwise the report says which page and why. A page is not asked when it has more than 40 blocks or more than 10 drawings, text on top of text, a table or numbered lines that were split by column, or text that cannot be read. A file with more than 10 doubtful pages is not asked.
 
