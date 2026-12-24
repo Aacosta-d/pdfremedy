@@ -164,7 +164,8 @@ def _reading_order(plan: PagePlan) -> list[Entry]:
     seen: set[int] = set()
     body: list[tuple[int, Entry]] = [(b.first, e) for b in blocks for e in _expand(b, seen)]
     body += [(f.spans[0][0], ("figure", f, 0.0)) for f in plan.figures if f.bbox is None]
-    body.sort(key=lambda t: t[0])
+    if plan.order is None:  # a confirmed order stays as it is (and has no unplaced figure)
+        body.sort(key=lambda t: t[0])
     order: list[Entry] = (
         [e for b in top for e in _expand(b, seen)]
         + [e for _, e in body]

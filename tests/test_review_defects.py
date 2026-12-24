@@ -443,34 +443,39 @@ def ratio(a: str, b: str) -> float:
     return (high + 0.05) / (low + 0.05)
 
 
-def css_colour(css: str, selector: str, prop: str) -> str:
-    root = dict(re.findall(r"--(\w+):(#\w+)", css))
+def css_colour(css: str, selector: str, prop: str, theme: str = "light") -> str:
+    light, dark = (
+        dict(re.findall(r"--([\w-]+):(#\w+)", r)) for r in re.findall(r":root\{[^}]*", css)
+    )
+    assert light.keys() == dark.keys()
+    root = light if theme == "light" else dark
     for found, body in re.findall(r"([^{}]+)\{([^}]*)\}", css):
         if selector in [s.strip() for s in found.split(",")]:
             got = re.search(rf"(?:^|;|\s){prop}:\s*([^;]+)", body)
             if got:
                 value = got[1].strip().split()[-1]
-                var = re.fullmatch(r"var\(--(\w+)\)", value)
+                var = re.fullmatch(r"var\(--([\w-]+)\)", value)
                 return root[var[1]] if var else value
     raise AssertionError(f"no {prop} for {selector}")
 
 
-def test_colours_meet_aa() -> None:
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_colours_meet_aa(theme: str) -> None:
     from pdfremedy import html_report
 
     css = html_report.CSS + review_html.stylesheet()
-    c = lambda s, p: css_colour(css, s, p)  # noqa: E731
-    white = "#fff"
+    c = lambda s, p: css_colour(css, s, p, theme)  # noqa: E731
+    surface = c("main", "background")
     text = [
-        (c("body", "color"), white),
+        (c("body", "color"), surface),
         (c("body", "color"), c(".note", "background")),
         (c("body", "color"), c("textarea:disabled", "background")),
-        (c("#status", "color"), white),
-        (c(".hint", "color"), white),
-        (c(".error", "color"), white),
-        (c("button", "color"), white),
+        (c("#status", "color"), surface),
+        (c(".hint", "color"), surface),
+        (c(".error", "color"), surface),
+        (c("button", "color"), surface),
         (c("button.primary", "color"), c("button.primary", "background")),
-        (c(".warn", "color"), white),
+        (c(".warn", "color"), surface),
     ]
     for fg, bg in text:
         assert ratio(fg, bg) >= 4.5, (fg, bg, ratio(fg, bg))
@@ -481,4 +486,4 @@ def test_colours_meet_aa() -> None:
         c("fieldset.done", "border-color"),
     ]
     for edge in edges:
-        assert ratio(edge, white) >= 3, (edge, ratio(edge, white))
+        assert ratio(edge, surface) >= 3, (edge, ratio(edge, surface))

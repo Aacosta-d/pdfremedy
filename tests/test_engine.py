@@ -13,11 +13,22 @@ from typing import Any, ClassVar
 
 import pikepdf
 import pytest
-from builders import EN, add_page, new_pdf, paragraph, save, text_ops
+from builders import (
+    EN,
+    add_page,
+    new_pdf,
+    paragraph,
+    save,
+    set_info,
+    set_xmp,
+    text_ops,
+)
+from pikepdf import String
 from test_review import figure_doc, ids_of
 
 from pdfremedy import answers, cli, engine, verapdf
 from pdfremedy.core.model import Context, PassResult
+from pdfremedy.fixes.answers import STALE
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="fake veraPDF is a shell script")
 RUN = [sys.executable, "-c", "from pdfremedy.cli import app; app()", "engine"]
@@ -405,3 +416,71 @@ def test_names_differ_as_the_file_system_and_the_app_see_them(
     assert not name(tmp_path / "Stra\u00dfe.pdf") & name(tmp_path / "Strasse.pdf")
     assert name(tmp_path / "A.pdf") & name(tmp_path / "a.pdf")
     assert name(tmp_path / "\u00e9.pdf") & name(tmp_path / "e\u0301.pdf")
+
+
+# reading orders through the engine -----------------------------------------------------
+
+
+def backwards_pdf(path: Path) -> Path:
+    """Untagged English with a title, the lower paragraph drawn first: only a person can say
+    in what order it reads."""
+    pdf = new_pdf()
+    lines = paragraph(EN, 2400)
+    add_page(pdf, text_ops(lines[4:8], top=400) + "\n" + text_ops(lines[:4], top=700))
+    pdf.Root.Lang = String("en")
+    set_info(pdf, "Annual Report on Transport")
+    set_xmp(pdf, dc__title="Annual Report on Transport")
+    return save(pdf, path)
+
+
+def test_an_order_question_goes_through_review_and_fix(tmp_path: Path) -> None:
+    src = backwards_pdf(tmp_path / "in.pdf")
+    events, _ = run(fix_job(("a", src, tmp_path / "1.pdf")))
+    (first,) = [e for e in events if e["event"] == "file"]
+    assert first["needs_answers"] is True
+    text = " ".join(first["left"])
+    assert "reading order" in text and "`" not in text and "--" not in text, text
+
+    page = tmp_path / "review.html"
+    events, _ = run(review_job(page, ("a", src)))
+    assert events[-1]["questions"] == 1
+    html = page.read_text(encoding="utf-8")
+    ident = html.split('data-type="order" data-page="1" data-id="')[1][:64]
+    given = tmp_path / "answers.json"
+    order = {"page": 1, "id": ident, "order": [2, 1]}
+    entry = {"sha256": answers.sha256_of(src), "name": src.name, "orders": [order]}
+    given.write_text(json.dumps({"schema_version": 1, "files": [entry]}))
+
+    out = tmp_path / "2.pdf"
+    events, _ = run(fix_job(("a", src, out), answers=str(given)))
+    (second,) = [e for e in events if e["event"] == "file"]
+    assert second["needs_answers"] is False and second["changed"], second
+    with pikepdf.open(out) as pdf:
+        assert "/StructTreeRoot" in pdf.Root
+
+    # the form of the second round still holds the earlier order
+    events, _ = run(review_job(page, ("a", src), answers=str(given)))
+    assert 'class="confirm" checked' in page.read_text(encoding="utf-8")
+
+    entry["orders"] = [{**order, "id": "0" * 64}]
+    given.write_text(json.dumps({"schema_version": 1, "files": [entry]}))
+    events, _ = run(fix_job(("a", src, tmp_path / "3.pdf"), answers=str(given)))
+    (stale,) = [e for e in events if e["event"] == "file"]
+    text = " ".join(stale["left"])
+    assert stale["needs_answers"] is True
+    assert "answers.json" not in text and "`" not in text and "--" not in text, text
+
+
+def test_no_note_shown_in_the_app_names_a_terminal_option() -> None:
+    notes = [
+        STALE,
+        "A title needs a valid /Lang first; use --lang.",
+        "The reading order in answers.json does not match this page as it is now; it was not "
+        "applied. Run review again.",
+        "A person can settle the reading order of 2 page(s): run `pdfremedy review`, confirm "
+        "every one of them, then fix with --answers.",
+        "Run `pdfremedy review` on the original with --answers to describe them.",
+    ]
+    for note in notes:
+        shown = engine._no_options(note)
+        assert not any(w in shown for w in ("--", "`", "answers.json", "review")), shown

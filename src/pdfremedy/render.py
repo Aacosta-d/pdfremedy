@@ -239,7 +239,7 @@ class Renderer:
         _, conv, width, height, data = self._bitmap
         return conv, width, height, data
 
-    def shot(self, index: int, rect: Rect | None) -> Shot:
+    def shot(self, index: int, rect: Rect | None, longest: int = MAX_PAGE_SIDE) -> Shot:
         """A PNG of ``rect`` (page coordinates) on page ``index``, or of the whole page when
         ``rect`` is None or lies off the page."""
         page_w, page_h = self._doc[index].get_size()
@@ -264,6 +264,6 @@ class Renderer:
                 )
                 uniform = cut == cut[:3] * (len(cut) // 3)
                 return Shot(png(right - left, bottom - top, cut), False, uniform)
-        scale = min(MAX_SCALE, MAX_PAGE_SIDE / max(page_w, page_h), most)
+        scale = min(MAX_SCALE, longest / max(page_w, page_h), most)
         _, width, height, data = self._render(index, scale)
         return Shot(png(width, height, data), True, False)

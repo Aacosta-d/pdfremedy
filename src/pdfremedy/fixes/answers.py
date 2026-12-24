@@ -24,6 +24,7 @@ from pdfremedy.fixes._figures import Figure, PageContent, Tree, find_figures
 from pdfremedy.fixes._tagwrite import roundtrip_problem
 from pdfremedy.fixes._util import get, is_dict, struct_root
 from pdfremedy.fixes.lang import existing_lang
+from pdfremedy.fixes.tag_basic import ORDER_SEEN
 
 STALE = (
     "answers.json has no answers for this exact file (it changed since the review, or it was "
@@ -222,6 +223,13 @@ class AnswersPass:
             return PassResult(pending=(Note(STALE),))
         run = _Run()
         _check_title_and_lang(pdf, ctx, answers, run)
+        if answers.orders and not ctx.cache.get(ORDER_SEEN):
+            run.pending.append(
+                Note(
+                    "The reading order in answers.json was not applied: tag-basic did not plan "
+                    "this file (it is already tagged, has no language, or the pass was skipped)."
+                )
+            )
         try:
             tree = find_figures(pdf, bounds_of(pdf, ctx))
         except ScanLimit:

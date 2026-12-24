@@ -17,11 +17,14 @@ from pdfremedy.fixes import _pdfminer, _title
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._figures import Figure, find_figures
+from pdfremedy.fixes._tagplan_ask import OrderQuestion
 from pdfremedy.fixes.lang import existing_lang
+from pdfremedy.fixes.tag_basic import ORDER_QUESTIONS
 from pdfremedy.render import Rect, Renderer
 
 MAX_IMAGES = 100  # pictures per file
 MAX_IMAGE_BYTES = 12 * 1024 * 1024  # of PNG per file
+ORDER_SIDE = 1100  # pixels of the page picture of a reading-order question
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,7 @@ class Questions:
     suggestion: str | None
     figures: tuple[FigureQuestion, ...] = ()
     notes: tuple[str, ...] = field(default=())
+    orders: tuple[OrderQuestion, ...] = ()
 
 
 def _suggestion(pdf: pikepdf.Pdf, ctx: Context) -> str | None:
@@ -176,6 +180,33 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
     return questions, notes
 
 
+def _order_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[OrderQuestion, ...]:
+    """The reading-order questions ``tag-basic`` left, each with a picture of its page."""
+    asked = ctx.cache.get(ORDER_QUESTIONS)
+    if not isinstance(asked, tuple) or not asked:
+        return ()
+    questions = [q for q in asked if isinstance(q, OrderQuestion)]
+    try:
+        renderer = Renderer(pdf, bounds_of(pdf, ctx)) if ctx.options.pictures else None
+    except Exception:
+        renderer = None
+    out: list[OrderQuestion] = []
+    try:
+        for q in questions:
+            made = replace(q, missing="The page could not be drawn.")
+            if renderer is not None and renderer.safe(q.page - 1):
+                try:
+                    shot = renderer.shot(q.page - 1, None, ORDER_SIDE)
+                    made = replace(q, png=shot.png)
+                except Exception:
+                    made = replace(q, missing="The page could not be drawn.")
+            out.append(made)
+    finally:
+        if renderer is not None:
+            renderer.close()
+    return tuple(out)
+
+
 class CollectPass:
     """Collect the questions for a person. Changes nothing."""
 
@@ -190,5 +221,6 @@ class CollectPass:
                 _suggestion(pdf, ctx),
                 tuple(figures),
                 tuple(notes),
+                _order_questions(pdf, ctx),
             )
         )

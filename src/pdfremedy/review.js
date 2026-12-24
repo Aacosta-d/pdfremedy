@@ -44,8 +44,135 @@
     return { value: bad ? "" : value, bad: bad };
   }
 
+  function itemsOf(q) {
+    return Array.from(q.querySelectorAll("ol.order > li"));
+  }
+
+  function orderOf(q) {
+    return itemsOf(q).map(function (li) {
+      return Number(li.dataset.n);
+    });
+  }
+
+  // True when "order" holds each block number of the question once.
+  function fits(q, order) {
+    if (!Array.isArray(order) || order.length !== itemsOf(q).length) return false;
+    const sorted = order.slice().sort((a, b) => a - b);
+    return sorted.every((n, i) => n === i + 1);
+  }
+
+  // Write the positions into the list and onto the picture.
+  function number(q) {
+    itemsOf(q).forEach(function (li, i) {
+      const at = String(i + 1);
+      li.querySelector(".pos").textContent = at + ".";
+      const text = li.querySelector(".moves").dataset.name;
+      const name = ", block " + at + ": " + text;
+      li.querySelector(".up").setAttribute("aria-label", "Move up" + name);
+      li.querySelector(".down").setAttribute("aria-label", "Move down" + name);
+      const field = li.querySelector("input.to");
+      if (field) {
+        field.setAttribute("aria-label", "Move to position" + name);
+        li.querySelector(".go").setAttribute("aria-label", "Move block " + at + ": " + text);
+      }
+      for (const label of q.querySelectorAll('g.badge[data-n="' + li.dataset.n + '"] text')) {
+        label.textContent = String(i + 1);
+      }
+      li.querySelector(".up").setAttribute("aria-disabled", String(i === 0));
+      const last = i === itemsOf(q).length - 1;
+      li.querySelector(".down").setAttribute("aria-disabled", String(last));
+    });
+  }
+
+  function arrange(q, order) {
+    const list = q.querySelector("ol.order");
+    for (const n of order) list.appendChild(list.querySelector(':scope > li[data-n="' + n + '"]'));
+    number(q);
+  }
+
+  // Move one block to the position "to" (from 0), keep the focus on it and say where it is.
+  function move(q, li, to, focus) {
+    const items = itemsOf(q);
+    const from = items.indexOf(li);
+    const target = Math.max(0, Math.min(items.length - 1, to));
+    if (target === from) {
+      focus.focus();
+      say("The block is already at position " + (from + 1) + " of " + items.length + ".");
+      return;
+    }
+    // the others move around this one, so it stays in the page and keeps the focus
+    const list = li.parentNode;
+    const others = items.filter((x) => x !== li);
+    others.slice(0, target).forEach((x) => list.insertBefore(x, li));
+    others.slice(target).forEach((x) => list.appendChild(x));
+    const tick = q.querySelector("input.confirm");
+    const was = tick.checked;
+    tick.checked = false; // the confirmation was about the order before
+    number(q);
+    focus.focus();
+    focus.scrollIntoView({ block: "nearest" });
+    clearTimeout(timer);
+    progress();
+    saveDraft();
+    say(
+      "Block moved to position " + (target + 1) + " of " + items.length + "." +
+        (was ? " Tick the box again when the order is right." : "")
+    );
+  }
+
+  function point(q, n) {
+    for (const shape of q.querySelectorAll("svg [data-n]")) {
+      shape.classList.toggle("current", shape.dataset.n === n);
+    }
+  }
+
+  for (const q of questions.filter((x) => x.dataset.type === "order")) {
+    number(q);
+    q.addEventListener("click", function (e) {
+      const button = e.target.closest("button");
+      if (!button) return;
+      if (button.classList.contains("zoom")) {
+        const big = q.querySelector(".sheet").classList.toggle("zoomed");
+        button.setAttribute("aria-pressed", String(big));
+        return;
+      }
+      const li = button.closest("li");
+      const at = itemsOf(q).indexOf(li);
+      if (button.classList.contains("up")) move(q, li, at - 1, button);
+      if (button.classList.contains("down")) move(q, li, at + 1, button);
+      if (button.classList.contains("go")) jump(q, li);
+    });
+    q.addEventListener("keydown", function (e) {
+      if (e.key !== "Enter" || !e.target.classList.contains("to")) return;
+      e.preventDefault();
+      jump(q, e.target.closest("li"));
+    });
+    q.addEventListener("focusin", function (e) {
+      const li = e.target.closest("li");
+      point(q, li ? li.dataset.n : "");
+    });
+  }
+
+  function jump(q, li) {
+    const field = li.querySelector("input.to");
+    const value = Number(field.value);
+    if (!Number.isInteger(value) || value < 1 || value > itemsOf(q).length) {
+      field.focus();
+      say("Type a position from 1 to " + itemsOf(q).length + ".");
+      return;
+    }
+    field.value = "";
+    move(q, li, value - 1, field);
+  }
+
   // What the person answered in one fieldset: {answer}, {bad: field} or {}.
   function read(q) {
+    if (q.dataset.type === "order") {
+      if (!q.querySelector("input.confirm").checked) return {};
+      return {
+        answer: { page: Number(q.dataset.page), id: q.dataset.id, order: orderOf(q) },
+      };
+    }
     if (q.dataset.type === "lang") {
       const lang = langOf(q);
       if (lang.bad) return { bad: textField(q) };
@@ -62,6 +189,7 @@
 
   // Show what the fieldset's state means: hidden parts, disabled field, error message.
   function refresh(q) {
+    if (q.dataset.type === "order") return read(q);
     if (q.dataset.type === "lang") {
       q.querySelector(".other").hidden = q.querySelector("select").value !== "other";
     }
@@ -83,7 +211,10 @@
       const sha = section.dataset.sha;
       if (!files.has(sha)) files.set(sha, { sha256: sha, name: section.dataset.name });
       const file = files.get(sha);
-      if (q.dataset.type === "figure") {
+      if (q.dataset.type === "order") {
+        file.orders = file.orders || [];
+        file.orders.push(answer);
+      } else if (q.dataset.type === "figure") {
         file.figures = file.figures || [];
         file.figures.push(Object.assign({ ids: q.dataset.ids.split(" ") }, answer));
       } else {
@@ -107,7 +238,8 @@
 
   // A draft holds every field, empty and unchecked ones too.
   function keyOf(q) {
-    return [q.closest("section.file").dataset.sha, q.dataset.type, q.dataset.ids || ""].join("|");
+    const which = q.dataset.ids || q.dataset.id || "";
+    return [q.closest("section.file").dataset.sha, q.dataset.type, which].join("|");
   }
 
   function fieldsOf(q) {
@@ -125,6 +257,11 @@
     }
     const draft = {};
     for (const q of questions) {
+      if (q.dataset.type === "order") {
+        const tick = q.querySelector("input.confirm").checked;
+        draft[keyOf(q)] = { order: orderOf(q), confirmed: tick };
+        continue;
+      }
       draft[keyOf(q)] = fieldsOf(q).map(function (field) {
         return field.type === "checkbox" ? field.checked : field.value;
       });
@@ -143,6 +280,13 @@
     if (!draft) return false;
     for (const q of questions) {
       const values = draft[keyOf(q)];
+      if (q.dataset.type === "order") {
+        if (values && fits(q, values.order)) {
+          arrange(q, values.order);
+          q.querySelector("input.confirm").checked = values.confirmed === true;
+        }
+        continue;
+      }
       if (!Array.isArray(values)) continue;
       fieldsOf(q).forEach(function (field, i) {
         if (field.type === "checkbox") field.checked = values[i] === true;
@@ -183,6 +327,9 @@
       for (const figure of Array.isArray(file.figures) ? file.figures : []) {
         if (figure && Array.isArray(figure.ids)) parts.push(["figure", figure]);
       }
+      for (const order of Array.isArray(file.orders) ? file.orders : []) {
+        if (order && typeof order === "object") parts.push(["order", order]);
+      }
       for (const [type, value] of parts) {
         const found = section ? find(section, type, value) : [];
         if (!found.length) missed += 1;
@@ -192,6 +339,9 @@
             textField(q).value = value;
           } else if (type === "lang") {
             setLang(q, value);
+          } else if (type === "order") {
+            arrange(q, value.order);
+            q.querySelector("input.confirm").checked = true; // a saved answer was confirmed
           } else {
             q.querySelector("input[type=checkbox]").checked = value.decorative === true;
             textField(q).value = typeof value.alt === "string" ? value.alt : "";
@@ -205,6 +355,7 @@
   function find(section, type, value) {
     return Array.from(section.querySelectorAll("fieldset.question")).filter(function (q) {
       if (q.dataset.type !== type) return false;
+      if (type === "order") return q.dataset.id === value.id && fits(q, value.order);
       if (type !== "figure") return true;
       return q.dataset.ids.split(" ").some(function (id) {
         return value.ids.includes(id);
@@ -232,11 +383,16 @@
     return data;
   }
 
+  // typing a position to move to is not an answer yet
+  function isAnswer(field) {
+    return field.id !== "load" && !field.classList.contains("to");
+  }
+
   document.addEventListener("input", function (e) {
-    if (e.target.id !== "load") changed();
+    if (isAnswer(e.target)) changed();
   });
   document.addEventListener("change", function (e) {
-    if (e.target.id !== "load") changed();
+    if (isAnswer(e.target)) changed();
   });
 
   for (const button of document.querySelectorAll("button.use")) {

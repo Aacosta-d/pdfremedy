@@ -36,7 +36,7 @@ from pdfremedy import (
 )
 from pdfremedy.core.model import Context, Note, Pass, PassResult
 from pdfremedy.core.pipeline import PipelineResult
-from pdfremedy.fixes.answers import AnswersPass
+from pdfremedy.fixes.answers import STALE, AnswersPass
 from pdfremedy.fixes.lang import is_valid_lang
 from pdfremedy.fixes.pdfua_id import PdfUaIdPass
 from pdfremedy.questions import CollectPass, Questions
@@ -267,10 +267,39 @@ def _sentences(notes: Sequence[Note]) -> list[str]:
     return [f"{where}: {text}" if where else text for where, text in html_report.grouped(notes)]
 
 
+# The notes are written for the terminal; in the app the language is a field and the answers
+# come from its form.
+_APP_WORDS = (
+    ("(use --lang or the lang pass)", "(choose the document language)"),
+    ("Use --lang.", "Choose the document language."),
+    ("use --lang.", "choose the document language."),
+    (
+        "run `pdfremedy review`, confirm every one of them, then fix with --answers.",
+        "answer its questions and confirm every one of them.",
+    ),
+    (
+        "Run `pdfremedy review` on the original with --answers to describe them.",
+        "Answer the questions to describe them.",
+    ),
+    (
+        "tag-basic did not plan this file (it is already tagged, has no language, or the pass "
+        "was skipped).",
+        "the file is already tagged or has no language.",
+    ),
+    (
+        STALE,
+        "These answers do not match the file as it is now; nothing from them was applied. "
+        "Answer the questions again.",
+    ),
+    ("Run review again.", "Answer the questions again."),
+    ("in answers.json", "you gave"),
+)
+
+
 def _no_options(line: str) -> str:
-    """The notes are written for the terminal; in the app the language is a field."""
-    line = line.replace("(use --lang or the lang pass)", "(choose the document language)")
-    return line.replace("Use --lang.", "Choose the document language.")
+    for terminal, app in _APP_WORDS:
+        line = line.replace(terminal, app)
+    return line
 
 
 def _left(o: folder.FileOutcome) -> list[str]:
@@ -312,7 +341,12 @@ def _needs_answers(o: folder.FileOutcome) -> bool:
     if AskPass.name not in results:  # not known: the form will tell
         return True
     asked = results[AskPass.name].data
-    return isinstance(asked, Questions) and (not asked.has_lang or bool(asked.figures))
+    if not isinstance(asked, Questions):
+        return False
+    # a file tagged in this run has the order it was given; its questions are not open
+    tags = results.get("tag-basic")
+    orders = bool(asked.orders) and (tags is None or not tags.changed)
+    return orders or not asked.has_lang or bool(asked.figures)
 
 
 class _TwoTries(isolated.Worker):
@@ -442,6 +476,7 @@ def _review(job: Job, events: _Events) -> None:
                 )
             except Exception as e:
                 made = review_html.ReviewFile(name, error=cli._classify(e, Path(name))[0])
+            made.orders, left = review_html.within_budget_orders(made.orders, left)
             made.figures, left = review_html.within_budget(made.figures, left)
             files.append(made)
             events.send(
