@@ -50,8 +50,9 @@ _NEEDS_OPERANDS = _BUILD | _FILL_COLOUR | {"cs", "sc", "scn", "w", "gs", "cm", "
 _NO_OPERANDS: list[Any] = []
 
 
-# what decides the fill colour: colour space, colour, and the last ExtGState (transparency)
-Fill = tuple[str, str, str]
+# what decides how a fill looks: colour space, colour, and the names of the ExtGStates set so
+# far (transparency), each at its last use
+Fill = tuple[str, str, tuple[str, ...]]
 
 
 def _words(ops: Sequence[Any]) -> str:
@@ -138,7 +139,7 @@ class PageScan:
     boxes: list[Span] = field(default_factory=lambda: [])
     """Filled rectangles thicker than 2 pt: decorative if only tagged text is in them."""
     fills: dict[int, Fill] = field(default_factory=lambda: {})
-    """For each of ``boxes``, by its ``start``: its fill colour."""
+    """For each of ``boxes`` that is only filled, with no outline, by its ``start``: how."""
     counts: Counts = field(default_factory=Counts)
     left: list[Rect] = field(default_factory=lambda: [])
     """Boxes of the paths counted in ``counts`` (curves, other paths); for the review tool."""
@@ -325,7 +326,8 @@ def _classify(
                 leave("other_paths", "short" if long >= LINE_RATIO * short - _EPS else "sliver")
         elif _is_rectangle(pts):
             scan.boxes.append(span)  # rule 3 needs the text on the page
-            scan.fills[span.start] = fill
+            if op in _FILL:
+                scan.fills[span.start] = fill
         else:
             leave("other_paths")  # a re under a rotation or shear
         return
@@ -409,7 +411,7 @@ def scan_page(
     ctm = IDENTITY
     stack: list[tuple[Matrix, float, Fill]] = []
     width = 1.0  # line width, in the units of the matrix at the time of painting
-    fill: Fill = ("", "", "")
+    fill: Fill = ("", "", ())
     mc = 0
     in_text = False
     path: _Path | None = None
@@ -461,7 +463,8 @@ def scan_page(
         elif op in ("sc", "scn"):
             fill = (fill[0], _words(ops), fill[2])
         elif op == "gs":
-            fill = (fill[0], fill[1], _words(ops))  # it can set transparency
+            name = _words(ops)
+            fill = (fill[0], fill[1], (*(x for x in fill[2] if x != name), name))
             lw = _ext_line_width(resources, ops)
             if lw is not None:
                 width = lw

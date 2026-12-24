@@ -136,28 +136,74 @@ def test_cell_with_a_mix_of_tagged_and_untagged_text_is_left(tmp_path: Path) -> 
     assert res.changes == ()
 
 
+def _row(y: int, *empty: str, text: bool = True) -> str:
+    """A shaded cell 200 pt wide with tagged text at height ``y``, and what follows it."""
+    run_ = tagged_run("Cell", 50, y + 10) if text else ""
+    return "\n".join(["q 0.9 g", f"40 {y} 200 30 re f", *empty, "Q", run_])
+
+
+TWIN = _row(500, "240 500 40 30 re f")  # another row that ends at 280
+
+
 @pytest.mark.parametrize(
     ("empty", "marked"),
     [
-        ("240 680 40 30 re f", 2),  # the empty cell of a shaded row
-        ("240 680 40 30 re f 280 680 40 30 re f", 3),  # two of them
-        ("10 680 30 30 re f", 2),  # before the text
-        ("q 0.9 g 240.8 680 40 30 re f Q", 2),
-        ("242 680 40 30 re f", 1),  # not touching
-        ("240 680 40 29 re f", 1),  # another height
-        ("240 650 40 30 re f", 1),  # another row
-        ("40 650 200 30 re f", 1),  # below, not beside
-        ("0.8 g 240 680 40 30 re f", 1),  # another colour
-        ("0.9 0.9 0.9 rg 240 680 40 30 re f", 1),  # cannot tell that it is the same colour
-        ("/GS0 gs 240 680 40 30 re f", 1),  # maybe transparent
-        ("0.8 g 240 680 40 30 re f 0.9 g 280 680 40 30 re f", 1),  # the chain is broken
+        ("240 680 40 30 re f", True),
+        ("240 680 20 30 re f 260 680 20 30 re f", True),  # two empty cells
+        ("240.05 680 40 30 re f", True),
+        ("0.9 g 240 680 40 30 re f", True),
+        ("240.5 680 39.5 30 re f", False),  # a gap
+        ("240 680 40 29 re f", False),  # another height
+        ("240 650 40 30 re f", False),  # another row
+        ("240 680 60 30 re f", False),  # no other row ends there: a bar
+        ("0.8 g 240 680 40 30 re f", False),  # another colour
+        ("0.9 0.9 0.9 rg 240 680 40 30 re f", False),  # cannot tell that it is the same
+        ("/GS0 gs 240 680 40 30 re f", False),  # maybe transparent
+        ("240 680 40 30 re B", False),  # outlined: a box to fill in
+        ("0.8 g 240 680 20 30 re f 0.9 g 260 680 20 30 re f", False),  # a break in the row
     ],
 )
-def test_empty_cells_of_a_shaded_row(tmp_path: Path, empty: str, marked: int) -> None:
+def test_empty_cells_of_a_shaded_row(tmp_path: Path, empty: str, marked: bool) -> None:
     pytest.importorskip("pdfminer")
-    res, _ = run(make(tmp_path, [f"{CELL}\n{empty}\n{CELL_TEXT}"]))
-    assert [n.message for n in res.changes] == [f"Marked {marked} decorative path(s) as artifacts."]
-    assert bool(res.pending) == (marked == 1)
+    res, _ = run(make(tmp_path, [f"{_row(680, empty)}\n{TWIN}"]))
+    assert ("Left untagged" in " ".join(n.message for n in res.pending)) != marked
+
+
+def test_a_shaded_row_with_no_twin_is_left(tmp_path: Path) -> None:
+    pytest.importorskip("pdfminer")
+    res, _ = run(make(tmp_path, [_row(680, "240 680 40 30 re f")]))
+    assert "1 rectangle with no text" in res.pending[-1].message
+
+
+def test_labelled_bars_of_a_schedule_are_left(tmp_path: Path) -> None:
+    pytest.importorskip("pdfminer")
+    bars = [_row(680 - 50 * i, f"240 {680 - 50 * i} {40 + 30 * i} 30 re f") for i in range(3)]
+    res, _ = run(make(tmp_path, ["\n".join(bars)]))
+    assert "3 rectangles with no text" in res.pending[-1].message
+
+
+@pytest.mark.parametrize(("states", "same"), [("/L gs", True), ("/A gs /L gs", False)])
+def test_every_graphics_state_counts_for_the_colour(
+    tmp_path: Path, states: str, same: bool
+) -> None:
+    """/L comes last in both, but what /A set before it stays."""
+    pytest.importorskip("pdfminer")
+    rows = [
+        f"0.9 g q /L gs 40 {y} 200 30 re f Q q {states} 240 {y} 40 30 re f Q\n"
+        + tagged_run("Cell", 50, y + 10)
+        for y in (680, 500)
+    ]
+    res, _ = run(make(tmp_path, ["\n".join(rows)]))
+    assert bool(res.pending) != same
+
+
+def test_empty_cells_go_with_the_cell_that_has_text(tmp_path: Path) -> None:
+    """Beside a graphic the cell with text is left alone, so the rest of its row is too."""
+    pytest.importorskip("pdfminer")
+    icon = "0 0 1 rg " + " ".join(f"{x} 712 8 8 re f" for x in (50, 60, 70, 80))
+    row = _row(680, "240 680 40 30 re f")
+    res, _ = run(make(tmp_path, [f"{row}\n{TWIN}\n{icon}"]))
+    assert "5 rectangles with no text" in res.pending[-1].message
 
 
 def test_an_empty_cell_beside_untagged_text_is_left(tmp_path: Path) -> None:

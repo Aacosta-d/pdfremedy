@@ -8,8 +8,7 @@ marked content becomes ``/Artifact`` marked content only when it is
 2. a filled rectangle at most 2 pt across, at least 6 pt long and at least 5 times longer
    than it is thick (squares and dots are not rules);
 3. a filled rectangle (axis-aligned, thicker than 2 pt) with text inside, all of it tagged, or
-   one with no text that continues such a rectangle sideways with the same top, bottom and
-   colour (the empty cells of a shaded table row).
+   one with no text that is an empty cell of a shaded table row (see ``_continue_rows``).
 
 "Across" is measured after the current matrix, in default user space. The line width comes
 from ``w`` or an ExtGState ``/LW`` (restored by ``Q``, 1 by default) and is scaled by the
@@ -34,6 +33,7 @@ Everything else is left as it is and counted in the report.
 from __future__ import annotations
 
 import zlib
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -69,7 +69,7 @@ _NEAR_CAPPED = "Too many marks to compare on this page: every line and rectangle
 _TOO_MUCH = "Page left alone: too much content to read safely."
 
 ROW_TOL = 0.1  # points: how much the top and bottom of two cells of a row may differ
-ROW_GAP = 1.0  # points: how far apart, or how much over each other, their sides may be
+ROW_GAP = 0.1  # points: how far apart, or how much over each other, their sides may be
 
 
 @dataclass
@@ -77,6 +77,7 @@ class PageAnalysis:
     index: int
     scan: PageScan
     decorative: list[Span]
+    row_cells: dict[int, frozenset[int]] = field(default_factory=lambda: {})
     rects_no_text: int = 0
     rects_untagged_text: int = 0
     left: list[Rect] = field(default_factory=lambda: [])
@@ -260,6 +261,7 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
     for page_analysis in pages:
         _drop_near_graphics(page_analysis)
         _drop_patterns(page_analysis)
+        _drop_orphan_cells(page_analysis)
     return pages, skipped
 
 
@@ -376,8 +378,10 @@ def _check_page(pdf: pikepdf.Pdf, p: PageAnalysis, chars: PageChars | None) -> s
             p.rects_untagged_text += 1
         else:
             empty.append(span)
-    more, alone = _continue_rows(held, empty, p.scan.fills)
-    p.decorative.extend(sorted(held + more, key=lambda s: s.start))
+    p.row_cells = _continue_rows(held, empty, p.scan.fills)
+    alone = [s for s in empty if s.start not in p.row_cells]
+    cells = [s for s in empty if s.start in p.row_cells]
+    p.decorative.extend(sorted(held + cells, key=lambda s: s.start))
     p.left.extend(s.bbox for s in alone)
     p.rects_no_text += len(alone)
     return None
@@ -385,32 +389,50 @@ def _check_page(pdf: pikepdf.Pdf, p: PageAnalysis, chars: PageChars | None) -> s
 
 def _continue_rows(
     held: list[Span], empty: list[Span], fills: dict[int, Fill]
-) -> tuple[list[Span], list[Span]]:
-    """Split the rectangles with no text into those that continue one that holds tagged text,
-    side by side, with the same top, bottom and colour (the empty cells of a shaded table row,
-    which look like one rectangle with the rest), and the others. An empty one that continues
-    another counts too."""
-    rows: dict[Fill, list[tuple[Span, bool]]] = {}
+) -> dict[int, frozenset[int]]:
+    """The rectangles with no text that are empty cells of a shaded table row, by ``start``,
+    each with the rectangles of its row that hold tagged text.
+
+    A row is a run of plain fills side by side with the same top, bottom and colour. On the page
+    it looks like one rectangle, and one that holds text is decoration. It must also have a
+    twin: another row of that colour with the same left and right ends, as in a table with
+    alternate rows shaded. Bars of a chart or a schedule end where their value says."""
+    colours: dict[Fill, list[tuple[Span, bool]]] = {}
     for span, holds in [(s, True) for s in held] + [(s, False) for s in empty]:
-        rows.setdefault(fills[span.start], []).append((span, holds))
-    joined: set[int] = set()
-    for same_colour in rows.values():
-        # rectangles of one row sort together; the chain breaks at the first difference
+        if span.start in fills:
+            colours.setdefault(fills[span.start], []).append((span, holds))
+    out: dict[int, frozenset[int]] = {}
+    for same_colour in colours.values():
+        # rectangles of one row sort together
         same_colour.sort(key=lambda x: (round(x[0].bbox[1]), round(x[0].bbox[3]), x[0].bbox[0]))
-        for step in (same_colour, same_colour[::-1]):
-            last: Span | None = None  # part of a row with text
-            for span, holds in step:
-                if holds or (last is not None and _side_by_side(last.bbox, span.bbox)):
-                    last = span
-                    if not holds:
-                        joined.add(span.start)
-                else:
-                    last = None
-    return [s for s in empty if s.start in joined], [s for s in empty if s.start not in joined]
+        rows: list[list[tuple[Span, bool]]] = []
+        for item in same_colour:
+            if rows and _side_by_side(rows[-1][-1][0].bbox, item[0].bbox):
+                rows[-1].append(item)
+            else:
+                rows.append([item])
+        rows = [r for r in rows if any(holds for _, holds in r)]
+        ends = Counter((round(r[0][0].bbox[0]), round(r[-1][0].bbox[2])) for r in rows)
+        for r in rows:
+            if ends[round(r[0][0].bbox[0]), round(r[-1][0].bbox[2])] < 2:
+                continue
+            anchors = frozenset(s.start for s, holds in r if holds)
+            out.update({s.start: anchors for s, holds in r if not holds})
+    return out
+
+
+def _drop_orphan_cells(p: PageAnalysis) -> None:
+    """An empty cell is decoration only while a cell with text of its row is."""
+    kept = {s.start for s in p.decorative}
+    lost = [s for s in p.decorative if s.start in p.row_cells and not p.row_cells[s.start] & kept]
+    if lost:
+        gone = {s.start for s in lost}
+        p.decorative = [s for s in p.decorative if s.start not in gone]
+        p.left.extend(s.bbox for s in lost)
+        p.rects_no_text += len(lost)
 
 
 def _side_by_side(a: Rect, b: Rect) -> bool:
-    if a[0] > b[0]:
-        a, b = b, a
+    """``b`` starts where ``a`` ends."""
     level = abs(a[1] - b[1]) <= ROW_TOL and abs(a[3] - b[3]) <= ROW_TOL
     return level and abs(b[0] - a[2]) <= ROW_GAP

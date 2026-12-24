@@ -104,4 +104,11 @@ No regression of any kind (visual, text, structure including `broken_annot_refs`
 
 ## Empty cells of shaded rows (2026-12-23)
 
-Rule 3 marks a filled rectangle that holds tagged text. In tables with shaded rows, the empty cells of those rows are rectangles of their own with no text, so they were left alone. In nine catalogs they were the last thing that failed besides the identifier. A rectangle with no text is now an artifact too when it continues one that rule 3 marks: beside it (at most 1 pt apart or over it), with the same top and bottom within 0.1 pt, and the same colour space, colour and ExtGState. It may do so through other empty ones. On the page they look like one rectangle with text in it. Bars of a chart, cells of another colour, and rectangles above or below are still left alone.
+Rule 3 marks a filled rectangle that holds tagged text. In tables with shaded rows, the empty cells of those rows are rectangles of their own with no text, so they were left alone. In nine catalogs they were the last thing that failed besides the identifier. A rectangle with no text is now an artifact too when all of this holds:
+
+- it belongs to a run of rectangles side by side (at most 0.1 pt apart), with the same top and bottom within 0.1 pt and the same colour space, colour and ExtGStates;
+- every one of them is only filled. An outlined empty box can be a field to fill in or a checkbox;
+- at least one of them holds tagged text and is an artifact by rule 3, after the other rules had their say;
+- another such run of the same colour on the page has the same left and right ends, to the point. Tables with alternate rows shaded have this. Labelled bars of a schedule or a chart end where their value says.
+
+The rule applies to 140 rectangles, all in those nine files. Drawn on their pages, the ones looked at were empty cells of a "Hours" column. Known limit: a schedule in which two labelled bars of the same colour have equal ends is taken for a table.
