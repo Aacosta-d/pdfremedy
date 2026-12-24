@@ -12,6 +12,7 @@ import hashlib
 import html
 import os
 import shlex
+import struct
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -20,12 +21,14 @@ from importlib import resources
 from pdfremedy import html_report, report
 from pdfremedy.answers import MAX_ALT, MAX_NAME
 from pdfremedy.core.model import FileAnswers
+from pdfremedy.fixes._tagplan_ask import OrderQuestion
 from pdfremedy.fixes._title import MAX_LENGTH as MAX_TITLE
 from pdfremedy.fixes.lang import LANG_PATTERN
 from pdfremedy.questions import FigureQuestion
 
 MAX_HTML_IMAGE_BYTES = 40 * 1024 * 1024  # of PNG in the whole page
 SHOWN_PAGES = 30
+JUMP_FROM = 7  # blocks: a list this long also gets a "move to" field
 
 LANGUAGES = (
     ("en", "English"),
@@ -51,6 +54,7 @@ class ReviewFile:
     suggestion: str | None = None
     ask_lang: bool = False
     figures: tuple[FigureQuestion, ...] = ()
+    orders: tuple[OrderQuestion, ...] = ()
     notes: tuple[str, ...] = ()
     previous: FileAnswers = field(default_factory=FileAnswers)
     error: str | None = None
@@ -58,7 +62,7 @@ class ReviewFile:
 
     @property
     def questions(self) -> int:
-        return self.ask_title + self.ask_lang + len(self.figures)
+        return self.ask_title + self.ask_lang + len(self.figures) + len(self.orders)
 
 
 def _e(text: object, limit: int = report.MAX_LINE, keep: str = "") -> str:
@@ -212,6 +216,120 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion) -> str:
     )
 
 
+def _order_picture(q: OrderQuestion) -> str:
+    """The page with each block outlined and numbered. The script rewrites the numbers when
+    the person moves a block; the list beside it says the same in text."""
+    if q.png is None:
+        why = q.missing or "Open the PDF to see it."
+        return f'<p class="hint">No picture here. {_e(why)} Check the order against the PDF.</p>'
+    data = base64.b64encode(q.png).decode()
+    width, height = struct.unpack(">II", q.png[16:24])
+    size = max(width, height) / 45
+    shapes: list[str] = []
+    labels: list[str] = []
+    for n, rects in enumerate(q.boxes, 1):
+        for x0, y0, x1, y1 in rects:
+            left, top = x0 * width, y0 * height
+            shapes.append(
+                f'<rect class="box" data-n="{n}" x="{left:.1f}" y="{top:.1f}" '
+                f'width="{(x1 - x0) * width:.1f}" height="{(y1 - y0) * height:.1f}"/>'
+            )
+            wide = size * 1.7
+            at_x, at_y = max(0.0, left - wide * 0.8), max(0.0, top - size * 0.3)
+            labels.append(
+                f'<g class="badge" data-n="{n}"><rect x="{at_x:.1f}" y="{at_y:.1f}" '
+                f'width="{wide:.1f}" height="{size * 1.25:.1f}" rx="{size / 5:.1f}"/>'
+                f'<text x="{at_x + wide / 2:.1f}" y="{at_y + size * 0.97:.1f}" '
+                f'font-size="{size:.1f}" text-anchor="middle">{n}</text></g>'
+            )
+    return (
+        '<button type="button" class="zoom" aria-pressed="false">Larger picture</button>'
+        f'<div class="sheet" tabindex="0" role="group" aria-label="Picture of page {q.page}">'
+        '<div class="page">'
+        f'<img src="data:image/png;base64,{data}" alt="Page {q.page} with each block of text '
+        'outlined and numbered" loading="lazy">'
+        f'<svg viewBox="0 0 {width} {height}" aria-hidden="true">'
+        f"{''.join(shapes)}{''.join(labels)}</svg></div></div>"
+    )
+
+
+def _order_item(i: int, page: int, n: int, total: int, text: str) -> str:
+    name = _e(text, 60)
+    jump = ""
+    if total >= JUMP_FROM:
+        field_id = f"f{i}-o{page}-{n}"
+        jump = (
+            f'<span class="jump"><label for="{field_id}">Move to position</label>'
+            f'<input type="number" id="{field_id}" class="to" min="1" max="{total}" '
+            f'inputmode="numeric"><button type="button" class="go" '
+            f'aria-label="Move to that position: {name}">Move</button></span>'
+        )
+    return (
+        f'<li data-n="{n}"><p class="what"><span class="pos" aria-hidden="true"></span> '
+        f'<span class="text">{_e(text, 200)}</span></p><div class="moves">'
+        f'<button type="button" class="up" aria-label="Move up: {name}">Move up</button>'
+        f'<button type="button" class="down" aria-label="Move down: {name}">Move down</button>'
+        f"{jump}</div></li>"
+    )
+
+
+def _order_question(i: int, f: ReviewFile, q: OrderQuestion) -> str:
+    total = len(q.texts)
+    order = list(range(1, total + 1))
+    checked = ""
+    before = next((a for a in f.previous.orders if a.page == q.page), None)
+    hint = ""
+    if before is not None:
+        if before.id == q.id and sorted(before.order) == order:
+            order, checked = list(before.order), " checked"
+        else:
+            hint = (
+                '<p class="hint">This page changed since you answered, so your earlier order '
+                "is not shown.</p>"
+            )
+    items = "".join(_order_item(i, q.page, n, total, q.texts[n - 1]) for n in order)
+    return (
+        f'<fieldset class="question" data-type="order" data-page="{q.page}" '
+        f'data-id="{_e(q.id, 64)}"><legend>Reading order, page {q.page}</legend>'
+        f"{_order_picture(q)}{hint}"
+        f'<ol class="order" aria-label="Blocks of page {q.page} in reading order">{items}</ol>'
+        f'<label class="check"><input type="checkbox" class="confirm"{checked}> '
+        "I checked this order against the page</label></fieldset>"
+    )
+
+
+def _order_intro(f: ReviewFile) -> str:
+    if not f.orders:
+        return ""
+    pages = _pages([q.page for q in f.orders])
+    every = (
+        f"all {len(f.orders)} of its order questions ({pages})"
+        if len(f.orders) > 1
+        else f"the order question for {pages}"
+    )
+    return (
+        '<p class="note">Reading order is the order in which a screen reader reads out the '
+        "blocks of text on a page. pdfremedy could not tell whether the order in this file is "
+        "right. Put each list in the order you would read the page aloud, then tick the box. "
+        f"The document is only tagged if you confirm {every}.</p>"
+    )
+
+
+def within_budget_orders(
+    orders: Sequence[OrderQuestion], left: int
+) -> tuple[tuple[OrderQuestion, ...], int]:
+    """Like :func:`within_budget`, for the page pictures of the order questions."""
+    out: list[OrderQuestion] = []
+    for q in orders:
+        if q.png is not None:
+            if len(q.png) > left:
+                q = replace(q, png=None, missing="Picture left out to keep this page small.")
+            else:
+                left -= len(q.png)
+        out.append(q)
+    return tuple(out), left
+
+
 def within_budget(
     figures: Sequence[FigureQuestion], left: int
 ) -> tuple[tuple[FigureQuestion, ...], int]:
@@ -243,6 +361,8 @@ def _sections(files: Sequence[ReviewFile]) -> str:
             body.append(_title_question(i, f))
         if f.ask_lang:
             body.append(_lang_question(i, f))
+        body.append(_order_intro(f))
+        body += [_order_question(i, f, q) for q in f.orders]
         body += [_figure_question(i, n, f, q) for n, q in enumerate(f.figures, 1)]
         out.append(
             f'<section class="file" data-sha="{_e(f.sha, 64)}" '
@@ -280,7 +400,9 @@ def render(
     )
     total = sum(f.questions for f in files)
     ids = "".join(
-        f"{f.sha}:{f.ask_title}{f.ask_lang}{[q.ids for q in f.figures]}{f.previous};" for f in files
+        f"{f.sha}:{f.ask_title}{f.ask_lang}{[q.ids for q in f.figures]}"
+        f"{[q.id for q in f.orders]}{f.previous};"
+        for f in files
     )
     key = hashlib.sha256(ids.encode()).hexdigest()[:32]
     path = f"./{source}" if source.startswith("-") else source

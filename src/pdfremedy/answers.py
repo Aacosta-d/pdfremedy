@@ -15,7 +15,13 @@ from pathlib import Path
 from typing import Any
 
 from pdfremedy import report
-from pdfremedy.core.model import FigureAnswer, FileAnswers
+from pdfremedy.core.model import (
+    MAX_ORDER_BLOCKS,
+    MAX_ORDER_PAGES,
+    FigureAnswer,
+    FileAnswers,
+    OrderAnswer,
+)
 from pdfremedy.fixes._title import validate_title
 from pdfremedy.fixes.lang import is_valid_lang
 
@@ -140,8 +146,33 @@ def _figures(value: Any, where: str) -> tuple[FigureAnswer, ...]:
     return tuple(out)
 
 
+def _whole(value: Any, where: str, most: int) -> int:
+    if type(value) is not int or not 1 <= value <= most:
+        raise _fail(where, f"must be a whole number from 1 to {most}")
+    return value
+
+
+def _orders(value: Any, where: str) -> tuple[OrderAnswer, ...]:
+    out: list[OrderAnswer] = []
+    seen: set[int] = set()
+    for i, item in enumerate(_list(value, where, MAX_ORDER_PAGES)):
+        here = f"{where}[{i}]"
+        entry = _object(item, here, {"page", "id", "order"}, set())
+        page = _whole(entry["page"], f"{here}.page", 1_000_000)
+        ident = _hex(entry["id"], f"{here}.id")
+        numbers = _list(entry["order"], f"{here}.order", MAX_ORDER_BLOCKS)
+        order = tuple(_whole(n, f"{here}.order", MAX_ORDER_BLOCKS) for n in numbers)
+        if len(order) < 2 or sorted(order) != list(range(1, len(order) + 1)):
+            raise _fail(f"{here}.order", "must hold each block number of the page once")
+        if page in seen:
+            raise _fail(where, "answers the same page twice")
+        seen.add(page)
+        out.append(OrderAnswer(page, ident, order))
+    return tuple(out)
+
+
 def _file(value: Any, where: str) -> tuple[str, FileAnswers]:
-    entry = _object(value, where, {"sha256", "name"}, {"title", "lang", "figures"})
+    entry = _object(value, where, {"sha256", "name"}, {"title", "lang", "figures", "orders"})
     sha = _hex(entry["sha256"], f"{where}.sha256")
     name = report.clean(_string(entry["name"], f"{where}.name", MAX_NAME), MAX_NAME)
     title = None
@@ -161,7 +192,8 @@ def _file(value: Any, where: str) -> tuple[str, FileAnswers]:
         if not is_valid_lang(lang):
             raise _fail(f"{where}.lang", "is not a valid language tag")
     figures = _figures(entry.get("figures", []), f"{where}.figures")
-    return sha, FileAnswers(name, title, lang, figures)
+    orders = _orders(entry.get("orders", []), f"{where}.orders")
+    return sha, FileAnswers(name, title, lang, figures, orders=orders)
 
 
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

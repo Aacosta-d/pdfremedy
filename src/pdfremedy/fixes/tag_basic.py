@@ -16,14 +16,17 @@ from typing import Any, ClassVar
 import pikepdf
 from pikepdf import Array, Dictionary, Name
 
-from pdfremedy.core.model import Context, Note, PassResult
+from pdfremedy.core.model import MAX_ORDER_PAGES, Context, Note, PassResult
 from pdfremedy.fixes import _tagwrite as tw
 from pdfremedy.fixes._tagplan import DocumentPlan, PagePlan, plan_document
-from pdfremedy.fixes._tagplan_struct import plain
+from pdfremedy.fixes._tagplan_ask import OrderQuestion, shown
+from pdfremedy.fixes._tagplan_struct import find_lists, plain
 from pdfremedy.fixes._util import MACHINE_TAGS, get, is_dict, struct_root
 from pdfremedy.fixes.lang import existing_lang
 
 MAX_NOTES = 200  # refusal notes listed one by one; the rest is counted in the summary
+ORDER_QUESTIONS = "tag-basic.order-questions"  # in Context.cache: for ``review``
+ORDER_SEEN = "tag-basic.orders"  # in Context.cache: the answered orders were looked at
 
 
 @dataclass
@@ -80,6 +83,67 @@ def _stage(pdf: pikepdf.Pdf, plan: PagePlan) -> _Staged | str:
     return _Staged(plan.index, zlib.compress(data, 9), elements)
 
 
+def _writable(pdf: pikepdf.Pdf, page: PagePlan) -> bool:
+    """True if the page can be written in the proposed order. Leaves the plan as it was."""
+    refused = page.refused
+    page.order, page.refused = shown(page), None
+    find_lists(page)
+    got = _stage(pdf, page)
+    plain(page)
+    page.order, page.refused = None, refused
+    return not isinstance(got, str)
+
+
+def _questions(pdf: pikepdf.Pdf, plan: DocumentPlan) -> tuple[tuple[OrderQuestion, ...], str]:
+    """The questions to put to a person, or why none are: tagging is all or nothing, so they
+    are worth asking only if answering them all would tag the file."""
+    if not plan.questions:
+        return (), ""
+    asked = {q.page for q in plan.questions}
+    for page in plan.refused_pages:
+        if page.index + 1 not in asked:
+            why = f" ({page.unaskable})" if page.unaskable else ""
+            return (), (
+                f"The reading order cannot be settled by a person for this file: page "
+                f"{page.index + 1} cannot be asked{why}."
+            )
+    if len(plan.questions) > MAX_ORDER_PAGES:
+        return (), (
+            f"The reading order cannot be settled by a person for this file: more than "
+            f"{MAX_ORDER_PAGES} pages are in doubt."
+        )
+    for page in plan.refused_pages:
+        if not _writable(pdf, page):
+            return (), (
+                f"The reading order cannot be settled by a person for this file: page "
+                f"{page.index + 1} cannot be written safely."
+            )
+    return tuple(plan.questions), ""
+
+
+def _order_notes(plan: DocumentPlan, asked: tuple[OrderQuestion, ...], why: str) -> list[Note]:
+    notes = [
+        Note(
+            "The reading order in answers.json does not match this page as it is now; it was "
+            "not applied. Run review again.",
+            page,
+        )
+        for page in plan.stale_orders
+    ]
+    if why:
+        notes.append(Note(why))
+    left = [q.page for q in asked if plan.pages[q.page - 1].refused is not None]
+    if left:
+        notes.append(
+            Note(
+                f"A person can settle the reading order of {len(left)} page(s): run "
+                "`pdfremedy review`, confirm every one of them, then fix with --answers.",
+                left[0],
+            )
+        )
+    return notes
+
+
 def _annotations(pdf: pikepdf.Pdf) -> int:
     total = 0
     for page in pdf.pages:
@@ -119,6 +183,8 @@ class TagBasicPass:
         if struct_root(pdf) is not None or get(pdf.Root, "/StructTreeRoot") is not None:
             return PassResult()
         if existing_lang(pdf) is None:
+            if ctx.options.ask_order:
+                _collect(pdf, ctx)
             return _pending(
                 Note("Not tagged: the document has no valid /Lang (use --lang or the lang pass).")
             )
@@ -130,8 +196,11 @@ class TagBasicPass:
             return _pending(Note("Not tagged: a page object appears twice in the page tree."))
         try:
             plan = plan_document(pdf, ctx)
+            asked, why = _questions(pdf, plan)
+            ctx.cache[ORDER_QUESTIONS] = asked
+            ctx.cache[ORDER_SEEN] = True
             if not plan.accepted:
-                return _refused(plan)
+                return _refused(plan, _order_notes(plan, asked, why))
             staged: list[_Staged] = []
             for page in plan.pages:
                 got = _stage(pdf, page)
@@ -140,10 +209,23 @@ class TagBasicPass:
                 staged.append(got)
         except Exception as e:  # nothing has been changed yet: leave the document as it is
             return _pending(Note(f"Not tagged: unexpected {type(e).__name__} while planning."))
-        return _commit(pdf, staged, plan.clamps)
+        done = _commit(pdf, staged, plan.clamps)
+        extra = _order_notes(plan, (), "")
+        confirmed = sum(1 for p in plan.pages if p.order is not None)
+        if confirmed:
+            extra.append(Note(f"{confirmed} page(s) follow the reading order a person confirmed."))
+        return PassResult(done.changes, (*done.pending, *extra))
 
 
-def _refused(plan: DocumentPlan) -> PassResult:
+def _collect(pdf: pikepdf.Pdf, ctx: Context) -> None:
+    """The order questions of a file that has no language yet, for ``review`` to ask with it."""
+    try:
+        ctx.cache[ORDER_QUESTIONS] = _questions(pdf, plan_document(pdf, ctx))[0]
+    except Exception:
+        ctx.cache[ORDER_QUESTIONS] = ()
+
+
+def _refused(plan: DocumentPlan, extra: list[Note]) -> PassResult:
     pages = plan.refused_pages
     notes = [Note(f"Not tagged: {p.refused}.", p.index + 1) for p in pages[:MAX_NOTES]]
     if len(pages) > MAX_NOTES:
@@ -157,7 +239,7 @@ def _refused(plan: DocumentPlan) -> PassResult:
         if pages
         else f"Not tagged: {why}."
     )
-    return _pending(Note(summary), *notes)
+    return _pending(Note(summary), *extra, *notes)
 
 
 def _node(

@@ -69,6 +69,8 @@ Cand = tuple[Style, int | None]
 def reading_parts(plan: Any) -> tuple[list[Block], list[Block], list[Block], list[Block]]:
     """The blocks of a page that are tagged, as (top margin, body, bottom margin, rotated):
     the order the tree lists them in, apart from figures."""
+    if plan.order is not None:  # a person confirmed it: one sequence, as they put it
+        return [], list(plan.order), [], []
     height = plan.size[1]
     body: list[Block] = []
     top: list[Block] = []

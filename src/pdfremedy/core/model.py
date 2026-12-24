@@ -18,6 +18,20 @@ class FigureAnswer:
     alt: str | None = None
 
 
+MAX_ORDER_PAGES = 10  # reading-order questions per file
+MAX_ORDER_BLOCKS = 40  # blocks of a page a person is asked to put in order
+
+
+@dataclass(frozen=True)
+class OrderAnswer:
+    """The reading order a person confirmed for one page (docs/decisions/0013). ``id`` is the
+    fingerprint of the question; ``order`` holds its block numbers in reading order."""
+
+    page: int
+    id: str
+    order: tuple[int, ...]
+
+
 @dataclass(frozen=True)
 class FileAnswers:
     """What a person answered about one file (docs/decisions/0010). ``stale`` means answers.json
@@ -28,6 +42,7 @@ class FileAnswers:
     lang: str | None = None
     figures: tuple[FigureAnswer, ...] = ()
     stale: bool = False
+    orders: tuple[OrderAnswer, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -39,6 +54,8 @@ class Options:
     answers: FileAnswers | None = None
     pictures: bool = True
     """``review`` only: draw the pictures. Off after the renderer crashed on a file."""
+    ask_order: bool = False
+    """``review`` only: collect the reading-order questions even before there is a language."""
 
 
 @dataclass(frozen=True)

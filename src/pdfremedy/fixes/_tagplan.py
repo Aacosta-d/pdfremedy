@@ -43,6 +43,7 @@ from pdfremedy.fixes._bounds import (
 )
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
+from pdfremedy.fixes._tagplan_ask import OrderQuestion, ask_problem, question, shown
 from pdfremedy.fixes._tagplan_blocks import (
     BLOCK_GAP,
     Block,
@@ -151,6 +152,14 @@ class PagePlan:
     existing: Existing = field(default_factory=Existing)
     """The marked content the page had before tagging."""
     refused: str | None = None
+    view: Rect = (0.0, 0.0, 0.0, 0.0)
+    """The visible part of the page (/CropBox) in the space of the blocks."""
+    order_doubt: bool = False
+    """Refused only because the order of its blocks cannot be shown to be right."""
+    unaskable: str | None = None
+    """Why a person cannot settle that order either."""
+    order: list[Block] | None = None
+    """The blocks in the reading order a person confirmed."""
 
 
 @dataclass
@@ -163,6 +172,10 @@ class DocumentPlan:
     """Blocks taken as running headers, footers or page numbers."""
     clamps: int = 0
     """Headings given a lower level than their size says, so that no level is skipped."""
+    questions: list[OrderQuestion] = field(default_factory=lambda: [])
+    """The pages whose reading order a person can settle."""
+    stale_orders: list[int] = field(default_factory=lambda: [])
+    """Pages (1-based) with an answered order that does not match the page."""
 
     @property
     def refused_pages(self) -> list[PagePlan]:
@@ -409,6 +422,16 @@ def _members(scan_thin: list[Span], scan: Any, dec: list[set[Span]]) -> list[Mem
     return out
 
 
+def _view(page: pikepdf.Page, read: PageRead) -> Rect:
+    nums = [number(v) for v in page.cropbox]
+    values = [float(n) for n in nums if n is not None]
+    if len(values) != 4:
+        return to_layout_space(read.mediabox, read.mediabox, read.rotate)
+    x0, y0, x1, y1 = values
+    crop = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+    return to_layout_space(crop, read.mediabox, read.rotate)
+
+
 def _plan_page(
     pdf: pikepdf.Pdf,
     plan: PagePlan,
@@ -418,6 +441,7 @@ def _plan_page(
 ) -> None:
     page = pdf.pages[plan.index]
     plan.size = _page_size(read.mediabox, read.rotate)
+    plan.view = _view(page, read)
     plan.has_text = any(not c.blank for c in read.chars)
     try:
         instructions = list(pikepdf.parse_content_stream(page))
@@ -585,6 +609,32 @@ def _gate(plan: PagePlan) -> None:
     inner = [b for b in body if not in_margin(b, height)]
     if len(inner) < len(body) and check_order(inner).reason is None:
         plan.refused = MARGIN_ORDER
+    # no bands means the gate stopped at text on top of text, before it looked at the order
+    plan.order_doubt = bool(order.bands)
+
+
+def _settle_orders(doc: DocumentPlan, pdf: pikepdf.Pdf, ctx: Context) -> None:
+    """Make the question of each page a person can settle, and apply the answers that match."""
+    given = ctx.options.answers.orders if ctx.options.answers is not None else ()
+    answers = {a.page: a for a in given}
+    for plan in doc.pages:
+        if not plan.order_doubt:
+            continue
+        plan.unaskable = ask_problem(plan)
+        if plan.unaskable is not None:
+            continue
+        asked = question(pdf, plan)
+        doc.questions.append(asked)
+        answer = answers.get(asked.page)
+        if answer is None or answer.id != asked.id:
+            continue
+        blocks = shown(plan)
+        if sorted(answer.order) != list(range(1, len(blocks) + 1)):
+            continue
+        del answers[asked.page]
+        plan.order = [blocks[n - 1] for n in answer.order]
+        plan.refused = None
+    doc.stale_orders = sorted(answers)
 
 
 def _apart(movable: list[Block], body: list[Block], ids: set[int]) -> bool:
@@ -655,6 +705,7 @@ def plan_document(pdf: pikepdf.Pdf, ctx: Context) -> DocumentPlan:
     for plan in doc.pages:
         if plan.refused is None:
             _gate(plan)
+    _settle_orders(doc, pdf, ctx)
     for plan in doc.pages:
         if plan.refused is None:
             find_lists(plan)

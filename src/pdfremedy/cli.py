@@ -711,7 +711,12 @@ def _review_one(
     timeout: float | None,
 ) -> review_html.ReviewFile:
     """The questions for one file, after the passes. Nothing is written."""
-    options = Options(lang=lang or previous.lang, title=previous.title)
+    options = Options(
+        lang=lang or previous.lang,
+        title=previous.title,
+        answers=previous if previous.orders else None,  # so that tag-basic follows them
+        ask_order=True,
+    )
     crashed = False
     try:
         result = worker.run(path, None, options=options, limits=limits, timeout=timeout)
@@ -740,6 +745,7 @@ def _review_one(
         suggestion=found.suggestion,
         ask_lang=not found.has_lang or previous.lang is not None,
         figures=found.figures,
+        orders=found.orders,
         notes=notes,
         previous=previous,
     )
@@ -811,8 +817,8 @@ def review(
                     _fail(message, error_code)
                 made = review_html.ReviewFile(name, error=message)
                 code = max(code, error_code)
-            figures, left = review_html.within_budget(made.figures, left)
-            made.figures = figures
+            made.orders, left = review_html.within_budget_orders(made.orders, left)
+            made.figures, left = review_html.within_budget(made.figures, left)
             files.append(made)
             if made.questions or made.notes:
                 code = max(code, EXIT_REMAINS)
