@@ -7,9 +7,12 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Angel Guerra", email = "aguerraacosta.dev@gmail.com" }]
 requires-python = ">=3.11"
+keywords = ["accessibility", "pdf", "pdf-ua", "a11y", "tagged-pdf", "remediation"]
 classifiers = [
+    "Environment :: Console",
     "Development Status :: 2 - Pre-Alpha",
     "Programming Language :: Python :: 3",
+    "Topic :: Text Processing",
     "Typing :: Typed",
 ]
 dependencies = [
@@ -19,6 +22,10 @@ dependencies = [
     "py3langid>=0.4.0",
     "typer>=0.12",
 ]
+
+[project.urls]
+Repository = "https://github.com/Aacosta-d/pdfremedy"
+Issues = "https://github.com/Aacosta-d/pdfremedy/issues"
 
 [project.scripts]
 pdfremedy = "pdfremedy.cli:app"

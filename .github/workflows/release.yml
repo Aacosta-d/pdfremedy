@@ -1,0 +1,53 @@
+# Publishes to PyPI when a tag like v0.1.0 is pushed. It uses trusted publishing (OIDC), so no
+# token is stored. It fails until PyPI has a trusted publisher for this repository, workflow
+# and the "pypi" environment.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: The tag must match the version of the package
+        run: test "v$(uv version --short)" = "$GITHUB_REF_NAME"
+      - run: uv sync --locked
+      - run: uv run pytest
+      - run: uv build
+      - name: Install the wheel somewhere else and run it
+        run: |
+          uv venv "$RUNNER_TEMP/try"
+          uv pip install --python "$RUNNER_TEMP/try" dist/*.whl
+          cd "$RUNNER_TEMP"
+          try/bin/python -c "import pikepdf; p = pikepdf.new(); p.add_blank_page(); p.save('smoke.pdf')"
+          try/bin/pdfremedy fix smoke.pdf -o out.pdf --no-verify || test "$?" -eq 1
+          test -f out.pdf
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
