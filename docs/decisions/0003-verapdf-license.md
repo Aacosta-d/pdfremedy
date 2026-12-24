@@ -16,7 +16,7 @@ What license does veraPDF have, and does it affect `pdfremedy` (Apache-2.0)?
 
 ## Decision
 
-- `pdfremedy` never bundles, vendors or redistributes veraPDF. It runs the user's own installed `verapdf` as an external process and reads its JSON output. It does not link against veraPDF.
+- (Changed for the desktop app by ADR 0012.) `pdfremedy` never bundles, vendors or redistributes veraPDF. It runs the user's own installed `verapdf` as an external process and reads its JSON output. It does not link against veraPDF.
 - veraPDF is optional at runtime: `check` uses it when it is installed. The bench and CI need it; CI downloads the official installer and verifies its sha256.
 - If veraPDF were ever bundled (for example in a Docker image), we would take it under MPL 2.0, which is file-level copyleft and compatible with shipping alongside Apache-2.0 code, and keep its notices.
 

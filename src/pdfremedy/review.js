@@ -4,6 +4,9 @@
   const status = document.getElementById("status");
   const count = document.getElementById("count");
   const storeKey = "pdfremedy-answers-" + document.body.dataset.key;
+  // Inside the desktop app the page is in a sandboxed frame: no downloads and no storage. The
+  // answers and the draft go to the window around it.
+  const embedded = "embedded" in document.body.dataset;
   let timer = 0;
   let announced = "";
 
@@ -111,7 +114,15 @@
     return Array.from(q.querySelectorAll("input, textarea, select"));
   }
 
+  function tell(type) {
+    window.parent.postMessage({ type: type, answers: build() }, "*");
+  }
+
   function saveDraft() {
+    if (embedded) {
+      tell("pdfremedy-draft");
+      return true;
+    }
     const draft = {};
     for (const q of questions) {
       draft[keyOf(q)] = fieldsOf(q).map(function (field) {
@@ -127,6 +138,7 @@
   }
 
   function restoreDraft() {
+    if (embedded) return false;
     const draft = JSON.parse(localStorage.getItem(storeKey) || "null");
     if (!draft) return false;
     for (const q of questions) {
@@ -146,7 +158,7 @@
     clearTimeout(timer);
     timer = setTimeout(function () {
       const note = kept
-        ? "Draft kept in this browser."
+        ? embedded ? "Draft kept." : "Draft kept in this browser."
         : "This browser cannot keep a draft. Press Save answers before you close the page.";
       if (text + note !== announced) {
         announced = text + note;
@@ -236,8 +248,7 @@
     });
   }
 
-  document.getElementById("save").addEventListener("click", function () {
-    const data = build();
+  function download(data) {
     const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
@@ -248,10 +259,23 @@
     setTimeout(function () {
       URL.revokeObjectURL(link.href);
     }, 1000);
+  }
+
+  document.getElementById("save").addEventListener("click", function () {
     clearTimeout(timer);
     saveDraft();
     progress();
     const bad = questions.map((q) => read(q).bad).filter(Boolean);
+    if (embedded) {
+      if (!bad.length) {
+        tell("pdfremedy-answers");
+        return;
+      }
+      bad[0].focus();
+      say(bad.length + " answer(s) are not valid. You are now at the first one.");
+      return;
+    }
+    download(build());
     let message = "Saved answers.json. Look for it in your Downloads folder.";
     if (bad.length) {
       message +=
@@ -262,7 +286,21 @@
     say(message);
   });
 
-  document.getElementById("load").addEventListener("change", function (e) {
+  if (embedded) {
+    window.addEventListener("message", function (e) {
+      if (e.source !== window.parent || !e.data || e.data.type !== "pdfremedy-fill") return;
+      try {
+        fill(parse(JSON.stringify(e.data.answers)));
+      } catch (err) {
+        return;
+      }
+      progress();
+    });
+    tell("pdfremedy-ready");
+  }
+
+  const load = document.getElementById("load");
+  if (load) load.addEventListener("change", function (e) {
     const file = e.target.files[0];
     if (!file) return;
     const reader = new FileReader();

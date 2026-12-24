@@ -193,3 +193,37 @@ def test_every_control_works_from_the_keyboard(page: Any) -> None:
     (entry,) = data["files"]
     assert entry["title"] == "Transit Plan" and entry["lang"] == "haw"
     assert [set(f) - {"ids"} for f in entry["figures"]] == [{"alt"}, {"decorative"}]
+
+
+def test_inside_the_app_the_answers_go_to_the_window_around_it(tmp_path: Path) -> None:
+    from pdfremedy import review_html
+
+    file = review_html.ReviewFile("a.pdf", "0" * 64, ask_title=True)
+    html = review_html.render([file], "a.pdf", False, embedded=True)
+    assert 'id="load"' not in html
+    assert "<pre>" not in html
+    (tmp_path / "form.html").write_text(html, encoding="utf-8")
+    (tmp_path / "app.html").write_text(
+        "<script>window.got = []; addEventListener('message', e => got.push(e.data));</script>"
+        '<iframe width="900" height="700" sandbox="allow-scripts" src="form.html"></iframe>',
+        encoding="utf-8",
+    )
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch()
+        app = browser.new_page()
+        app.goto((tmp_path / "app.html").as_uri())
+        app.wait_for_function("got.length > 0")
+        assert app.evaluate("got[0].type") == "pdfremedy-ready"
+        answers = {"schema_version": 1, "files": [{"sha256": "0" * 64, "title": "Bus times"}]}
+        app.evaluate(
+            "a => frames[0].postMessage({type: 'pdfremedy-fill', answers: a}, '*')", answers
+        )
+        form = app.frames[1]
+        form.wait_for_function("document.getElementById('count').textContent.startsWith('1')")
+        form.fill("input[type=text]", "Bus timetable")
+        form.click("#save")
+        app.wait_for_function("got.some(m => m.type === 'pdfremedy-answers')")
+        sent = app.evaluate("got.find(m => m.type === 'pdfremedy-answers').answers")
+        assert sent["files"][0]["title"] == "Bus timetable"
+        assert app.evaluate("got.some(m => m.type === 'pdfremedy-draft')")
+        browser.close()

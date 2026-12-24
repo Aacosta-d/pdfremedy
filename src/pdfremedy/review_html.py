@@ -265,10 +265,13 @@ def render(
     recursive: bool = False,
     lang: str | None = None,
     second: bool = False,
+    embedded: bool = False,
 ) -> str:
     """The review page for ``files``. ``source`` is the input as the person typed it;
     ``recursive`` and ``lang`` go back into the commands it shows. ``second`` says the page was
-    made with answers, so the fixed copies of the first round are there to be replaced."""
+    made with answers, so the fixed copies of the first round are there to be replaced.
+    ``embedded`` is the page inside the desktop app: it hands the answers to the window around
+    it, so it has no files to load or save and no commands to show."""
     css = html_report.CSS + stylesheet()
     js = _asset("review.js")
     policy = (
@@ -303,15 +306,27 @@ def render(
         for f in files
         if f.same_as is not None
     ]
-    if total:
+    load = (
+        '<label class="filebutton">Load answers'
+        '<input type="file" id="load" accept=".json,application/json"></label>'
+    )
+    if total and embedded:
+        intro = (
+            "<p>Answer the questions you can and leave the rest empty.</p>"
+            '<div class="toolbar"><p class="count" id="count">'
+            f"0 of {total} answered</p>"
+            '<button type="button" class="primary" id="save">Apply answers</button>'
+            '<p id="status" role="status"></p></div>'
+        )
+        after = ""
+    elif total:
         intro = (
             "<p>pdfremedy can fix a lot on its own. The questions below need a person. "
             "Answer the ones you can and leave the rest empty. This page does not change your "
             "PDF files and sends nothing over the internet.</p>"
             '<div class="toolbar"><p class="count" id="count">'
             f"0 of {total} answered</p>"
-            '<label class="filebutton">Load answers'
-            '<input type="file" id="load" accept=".json,application/json"></label>'
+            f"{load}"
             '<button type="button" class="primary" id="save">Save answers</button>'
             '<p id="status" role="status"></p></div>'
         )
@@ -347,7 +362,7 @@ def render(
 <title>pdfremedy: questions about your documents</title>
 <style>{css}</style>
 </head>
-<body data-key="{key}">
+<body data-key="{key}"{" data-embedded" if embedded else ""}>
 <main>
 {body}
 </main>
