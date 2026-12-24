@@ -34,6 +34,8 @@ FIXED = {
     "link-struct": "Placed links in the document structure",
     "artifacts-graphics": "Marked lines and shapes as decoration",
     "tag-basic": "Added basic tags (headings, paragraphs, lists) to an untagged document",
+    "table-scope": "Said which table headers are for columns and which for rows",
+    "layer-names": "Named the layer settings",
     declare.NAME: declare.MESSAGE,
     "answers": "Applied your answers about pictures",
 }
@@ -47,6 +49,8 @@ PERSON = {
     "link-struct": "Links outside the document structure",
     "artifacts-graphics": "Graphics that were left alone",
     "tag-basic": "Tags that still need checking",
+    "table-scope": "Table headers",
+    "layer-names": "Layer settings",
     "answers": "Pictures and answers",
 }
 
