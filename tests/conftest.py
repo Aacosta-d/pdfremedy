@@ -8,6 +8,16 @@ from pathlib import Path
 import pikepdf
 import pytest
 
+from pdfremedy import verapdf
+
+
+@pytest.fixture(autouse=True)
+def own_data_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test sees what ``setup-verapdf`` put in this person's data folder."""
+    base = tmp_path_factory.mktemp("data")
+    monkeypatch.setattr(verapdf, "data_dir", lambda: base / "pdfremedy")
+    monkeypatch.delenv(verapdf.HOME_ENV_VAR, raising=False)
+
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     del config

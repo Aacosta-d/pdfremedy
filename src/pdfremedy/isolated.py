@@ -32,6 +32,7 @@ from typing import Any
 
 import pikepdf
 
+from pdfremedy import cancel
 from pdfremedy.core.guards import Limits, check_size
 from pdfremedy.core.model import Options, Pass, Rejected
 from pdfremedy.core.pipeline import PipelineResult, run_pipeline
@@ -45,6 +46,10 @@ AUTO = math.nan  # timeout value meaning "120 s plus 5 s per page"
 
 class WorkerStopped(RuntimeError):
     """The child ended without an answer (for example, killed for lack of memory)."""
+
+
+class TimedOut(Rejected):
+    """The child took longer than the time allowed for one file, and was stopped."""
 
 
 class WorkerError(Exception):
@@ -263,31 +268,39 @@ class Worker:
             clean = False
             code: int | None = None
             try:
+                cancel.check()
                 tx, conn = self._ensure()
                 start = time.monotonic()
-                try:
-                    tx.send((src, out, options, limits, auto))
-                    while answer is None:
-                        left = None if limit is None else max(0.0, start + limit - time.monotonic())
-                        if not conn.poll(left):
-                            timed_out = True
-                            break
-                        message = conn.recv()
-                        if message[0] == "pages":
-                            pages = message[1]
-                            limit = BASE_SECONDS + SECONDS_PER_PAGE * (
-                                pages if isinstance(pages, int) else 0
+                proc = self._proc
+                assert proc is not None  # noqa: S101  (_ensure made it)
+                with cancel.killing(proc.kill):
+                    try:
+                        tx.send((src, out, options, limits, auto))
+                        while answer is None:
+                            left = (
+                                None
+                                if limit is None
+                                else max(0.0, start + limit - time.monotonic())
                             )
-                        else:
-                            answer = message
-                except (EOFError, OSError):
-                    answer = None
+                            if not conn.poll(left):
+                                timed_out = True
+                                break
+                            message = conn.recv()
+                            if message[0] == "pages":
+                                pages = message[1]
+                                limit = BASE_SECONDS + SECONDS_PER_PAGE * (
+                                    pages if isinstance(pages, int) else 0
+                                )
+                            else:
+                                answer = message
+                    except (EOFError, OSError):
+                        answer = None
                 clean = answer is not None
             finally:
                 if not clean:  # timeout, death, or an exit while the child is busy
                     code = self._discard()
             if timed_out:
-                raise Rejected(f"processing took longer than {_seconds(limit or 0)} s (--timeout)")
+                raise TimedOut(f"processing took longer than {_seconds(limit or 0)} s (--timeout)")
             if answer is None:
                 raise WorkerStopped(f"the worker process stopped (exit {code})")
             self._tasks += 1

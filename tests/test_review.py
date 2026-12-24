@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,7 @@ from typer.testing import CliRunner
 
 from pdfremedy import answers, review_html, verapdf
 from pdfremedy.cli import app
-from pdfremedy.core.model import Context, FigureAnswer, FileAnswers, Options
+from pdfremedy.core.model import Context, FigureAnswer, FileAnswers, Options, PassResult
 from pdfremedy.fixes.answers import AnswersPass
 from pdfremedy.questions import CollectPass, FigureQuestion, Questions
 
@@ -593,3 +594,23 @@ def test_identifier_is_added_once_a_person_answered_everything(tmp_path: Path) -
     data = json.loads(r.stdout)
     assert r.exit_code == 0, data["verapdf"]
     assert "pdfua-id" in data["passes"] and not data["verapdf"]["after"]["rules"]
+
+
+# Pickled into the child, so it lives at module level.
+class NeverDraws(CollectPass):
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
+        if ctx.options.pictures:
+            time.sleep(120)
+        return super().apply(pdf, ctx)
+
+
+def test_drawing_that_never_ends_still_gives_the_questions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("pdfremedy.cli.CollectPass", NeverDraws)
+    src = figure_doc().save(tmp_path / "in.pdf")
+    r = invoke("review", src, "-o", tmp_path / "r.html", "--timeout", "15")
+    assert r.exit_code == 1, r.output
+    page = (tmp_path / "r.html").read_text(encoding="utf-8")
+    assert len(ids_of(page)) == 1 and "data:image/png" not in page
+    assert "Pictures could not be drawn for this file." in page
