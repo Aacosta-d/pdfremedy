@@ -110,6 +110,7 @@ def test_batch_launcher_never_gets_a_path_cmd_would_parse(
         raise AssertionError("must not run")
 
     monkeypatch.setattr("pdfremedy.verapdf.subprocess.run", fail)
+    monkeypatch.setattr("pdfremedy.verapdf.subprocess.Popen", fail)
     with pytest.raises(verapdf.VeraError, match="not safe"):
         verapdf.validate(name, launcher="C:/verapdf/verapdf.BAT")
 

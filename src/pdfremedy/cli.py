@@ -505,10 +505,12 @@ def _fix_one(
         dst.parent.mkdir(parents=True, exist_ok=True)
         options = _options(lang, None, found)
         result = settle(worker.run(src, dst, options=options, limits=limits, timeout=timeout))
-    except Exception as e:
+    except BaseException as e:
         for d in made:  # deepest first; leave no empty folders behind
             with contextlib.suppress(OSError):
                 d.rmdir()
+        if not isinstance(e, Exception):
+            raise
         message, code = _classify(e, Path(rel))
         return folder.FileOutcome(rel, code, error=message)
     v = _verify(src, dst, result.changed) if verify else report.Verification(False)
@@ -539,6 +541,19 @@ def _write_report(page: Path, text: str) -> None:
         with contextlib.suppress(OSError):
             tmp.unlink()
         raise
+
+
+def _vera_mode(
+    outcomes: list[folder.FileOutcome], verify: bool
+) -> tuple[html_report.VeraMode, str | None]:
+    """What the report says about veraPDF, and its version."""
+    if not verify:
+        return "off", None
+    checked = [o for o in outcomes if o.verification.after is not None]
+    version = next((o.verification.version for o in checked), None)
+    if checked:
+        return "ran", version
+    return ("none" if verapdf.find() is not None else "missing"), version
 
 
 def _check_folders(src: Path, output: Path | None) -> Path:
@@ -638,15 +653,7 @@ def _fix_folder(
             why = f": {report.clean(o.error, 200)}" if o.error else ""
             typer.echo(f"[{i}/{len(names)}] {report.clean(name)}: {status}{why}", err=True)
 
-    mode: html_report.VeraMode = "off" if no_verify else "missing"
-    version = None
-    if not no_verify:
-        checked = [o for o in outcomes if o.verification.after is not None]
-        version = next((o.verification.version for o in checked), None)
-        if checked:
-            mode = "ran"
-        elif verapdf.find() is not None:
-            mode = "none"
+    mode, version = _vera_mode(outcomes, not no_verify)
     unused: list[str] = []
     if answered is not None:
         unused = answered.unused((s for s in shas.values() if s), names)
@@ -745,6 +752,39 @@ def _review_one(
     )
 
 
+def _review_entry(
+    path: Path,
+    name: str,
+    match_name: str | None,
+    answered: answers.Answers | None,
+    seen: dict[str, str],
+    worker: isolated.Worker,
+    lang: str | None,
+    limits: Limits,
+    timeout: float | None,
+) -> review_html.ReviewFile:
+    """One file of a review. ``seen`` maps the hash of the files done so far to their names, so
+    the same file is asked about once. ``match_name`` is for :meth:`answers.Answers.for_file`."""
+    check_size(path, limits)
+    sha = answers.sha256_of(path)
+    if sha in seen:
+        return review_html.ReviewFile(name, sha, same_as=seen[sha])
+    previous = FileAnswers()
+    if answered is not None:
+        previous = answered.for_file(sha, match_name) or previous
+    made = _review_one(path, name, sha, previous, worker, lang, limits, timeout)
+    seen[sha] = name
+    return made
+
+
+@app.command(hidden=True)
+def engine() -> None:
+    """For the desktop app: run the job given as one line of JSON on standard input."""
+    from pdfremedy import engine as jobs  # it imports this module
+
+    raise typer.Exit(jobs.main())
+
+
 @app.command()
 def review(
     file: Path = typer.Argument(..., help="PDF file or folder of PDFs. Nothing in it is modified."),
@@ -794,17 +834,17 @@ def review(
     with isolated.Worker([*_passes([]), CollectPass()]) as worker:
         for i, (name, path) in enumerate(inputs, 1):
             try:
-                check_size(path, limits)
-                sha = answers.sha256_of(path)
-                if sha in seen:
-                    made = review_html.ReviewFile(name, sha, same_as=seen[sha])
-                else:
-                    previous = FileAnswers()
-                    if answered is not None:
-                        entry = answered.for_file(sha, name if folder_run else None)
-                        previous = entry or previous
-                    made = _review_one(path, name, sha, previous, worker, lang, limits, limit)
-                    seen[sha] = name
+                made = _review_entry(
+                    path,
+                    name,
+                    name if folder_run else None,
+                    answered,
+                    seen,
+                    worker,
+                    lang,
+                    limits,
+                    limit,
+                )
             except Exception as e:
                 message, error_code = _classify(e, Path(name))
                 if not folder_run:

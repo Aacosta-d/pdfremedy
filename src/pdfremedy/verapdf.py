@@ -17,11 +17,14 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
+
+from pdfremedy import cancel
 
 FLAVOUR = "ua1"
 DEFAULT_XMX = "2g"
@@ -36,6 +39,8 @@ _JAVA_FLAGS = (
     "--add-exports=java.base/sun.security.pkcs=ALL-UNNAMED",
 )
 _MAIN_CLASS = "org.verapdf.apps.GreenfieldCliWrapper"
+# Windows: no console window flashes up when the desktop app runs veraPDF
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Windows runs .bat and .cmd launchers through cmd.exe, which parses these characters again even
 # when the program is started with an argument list. A file name could then run a command.
 _CMD_SPECIAL = frozenset('&|<>^%!"\r\n')
@@ -154,19 +159,49 @@ def _command(exe: str, xmx: str | None) -> tuple[list[str], dict[str, str] | Non
     return [exe], env
 
 
+def _kill(proc: subprocess.Popen[bytes], group: bool) -> None:
+    """Stop veraPDF. ``group``: it leads its own process group, so the Java that a launcher
+    script started goes with it."""
+    if group and sys.platform != "win32":
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    elif group and proc.args and str(proc.args[0]).lower().endswith((".bat", ".cmd")):  # type: ignore[index]
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(  # noqa: S603
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],  # noqa: S607
+                capture_output=True,
+                timeout=10,
+                check=False,
+                creationflags=_NO_WINDOW,
+            )
+    with contextlib.suppress(OSError):
+        proc.kill()
+
+
 def _execute(
     args: list[str], timeout: float, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(  # noqa: S603
-        args,
-        capture_output=True,
-        timeout=timeout,
-        check=False,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        # Windows: no console window flashes up when the desktop app runs this
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    """Like ``subprocess.run`` with captured output, and the program can be cancelled."""
+    cancel.check()
+    group = cancel.armed  # only a job that can be cancelled changes how signals reach it
+    with (
+        subprocess.Popen(  # noqa: S603
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            creationflags=_NO_WINDOW,
+            start_new_session=group and os.name == "posix",
+        ) as proc,
+        cancel.killing(lambda: _kill(proc, group)),
+    ):
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except BaseException:
+            _kill(proc, group)
+            raise
+    return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
 
 
 def _run(launcher: str, path: Path, xmx: str, timeout: float) -> VeraResult:
