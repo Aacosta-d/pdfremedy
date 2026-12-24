@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pikepdf
 import pytest
-from builders import add_link, save, tagged_pdf, title_page
+from builders import add_link, save, tagged_at, tagged_pdf, title_page
 from pikepdf import Array, Dictionary, Name
 
 from pdfremedy.core.model import Options
@@ -106,3 +107,31 @@ def test_cidset(tmp_path: Path) -> None:
     out = tmp_path / "out.pdf"
     fix(src, ["cidset"], out)
     assert "7.21.4.2-2" not in failed_rules(out)
+
+
+def test_table_scope_and_layer_names(tmp_path: Path) -> None:
+    cells = [(40, 700, "Term", "TH"), (150, 700, "Days", "TH")]
+    cells += [(40, 680, "Fall", "TD"), (150, 680, "10", "TD")]
+    content = "".join(tagged_at(m, x, y, s, tag) for m, (x, y, s, tag) in enumerate(cells))
+    pdf = tagged_pdf([content])
+    doc = pdf.Root.StructTreeRoot.K[0]
+
+    def elem(tag: str, **extra: Any) -> pikepdf.Object:
+        return pdf.make_indirect(
+            Dictionary(Type=Name.StructElem, S=Name(f"/{tag}"), Pg=pdf.pages[0].obj, **extra)
+        )
+
+    table = elem("Table", P=doc)
+    rows = [elem("TR", P=table, K=Array()), elem("TR", P=table, K=Array())]
+    for m, tag in enumerate(["TH", "TH", "TD", "TD"]):
+        row = rows[m // 2]
+        cell = elem(tag, P=row, K=m)
+        row.K = Array([*row.K, cell])
+    table.K = Array(rows)
+    doc.K = Array([table])
+    pdf.Root.OCProperties = Dictionary(OCGs=Array(), D=Dictionary(Order=Array()))
+    src = save(pdf, tmp_path / "doc.pdf")
+    assert {"7.5-1", "7.10-1"} <= failed_rules(src)
+    out = tmp_path / "out.pdf"
+    fix(src, ["table-scope", "layer-names"], out)
+    assert not {"7.5-1", "7.10-1"} & failed_rules(out)
