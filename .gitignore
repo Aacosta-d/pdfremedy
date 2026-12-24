@@ -36,3 +36,6 @@ bench/results-ci/
 
 # Local agent worktrees
 /.claude/
+
+# Desktop app: what tools/build_bundle.py makes
+/desktop/bundle/
