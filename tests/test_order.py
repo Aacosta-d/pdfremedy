@@ -467,3 +467,15 @@ def test_the_position_is_in_the_text_and_the_names(tmp_path: Path) -> None:
     names = re.findall(r'aria-label="(Move[^"]*)"', page)
     assert len(names) == 32 and len(set(names)) == 32, names[:5]
     assert "Move up, block 1: Signature and date" in names
+
+
+def test_a_number_goes_where_it_hides_least_of_the_other_blocks() -> None:
+    from pdfremedy.review_html import _badge_places
+
+    above, block, below = (
+        (10.0, 50.0, 300.0, 78.0),
+        (10.0, 80.0, 200.0, 95.0),
+        (10.0, 98.0, 300.0, 200.0),
+    )
+    places = _badge_places([[above], [block], [below]], (30.0, 20.0), (400, 400))
+    assert places[1] == (202.0, 80.0)  # to the right, 2 points into the block below

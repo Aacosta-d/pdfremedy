@@ -219,15 +219,17 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion) -> str:
 Area = tuple[float, float, float, float]
 
 
-def _covered(a: Area, b: Area) -> bool:
-    return min(a[2], b[2]) > max(a[0], b[0]) and min(a[3], b[3]) > max(a[1], b[1])
+def _overlap(a: Area, b: Area) -> float:
+    """The area two rectangles share."""
+    wide, high = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    return wide * high if wide > 0 and high > 0 else 0.0
 
 
 def _badge_places(
     blocks: Sequence[Sequence[Area]], size: tuple[float, float], page: tuple[int, int]
 ) -> list[tuple[float, float]]:
     """Where the number of each block goes: left of it, else above, right or below, off its
-    own text and, when there is room, off the other blocks and numbers."""
+    own text and where it hides least of the other blocks and numbers."""
     (wide, high), (width, height) = size, page
     every = [r for rects in blocks for r in rects]
     taken: list[Area] = []
@@ -239,17 +241,14 @@ def _badge_places(
             (x, y) for x, y in places if 0 <= x <= width - wide and 0 <= y <= height - high
         ] or [(max(0.0, x0 - wide - 2), max(0.0, y0 - high - 2))]
 
-        def free(at: tuple[float, float], others: Sequence[Area]) -> bool:
+        def hidden(
+            at: tuple[float, float], own_rects: Sequence[Area] = rects
+        ) -> tuple[float, float]:
             area = (at[0], at[1], at[0] + wide, at[1] + high)
-            return not any(_covered(area, o) for o in others)
+            own = sum(_overlap(area, r) for r in own_rects)
+            return own, sum(_overlap(area, r) for r in [*every, *taken])
 
-        best = next(
-            (p for p in places if free(p, [*every, *taken])),
-            next(
-                (p for p in places if free(p, [*rects, *taken])),
-                next((p for p in places if free(p, rects)), places[0]),
-            ),
-        )
+        best = min(places, key=hidden)  # the first of equals
         taken.append((best[0], best[1], best[0] + wide, best[1] + high))
         out.append(best)
     return out
