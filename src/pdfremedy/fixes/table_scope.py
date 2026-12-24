@@ -37,6 +37,7 @@ class _Cell:
     group: int  # which THead/TBody/TFoot or bare run of rows it belongs to
     scopes: list[Any]
     headers: list[Any]
+    in_head: bool = False  # its row is in a THead
     row_span: int = 1
     col_span: int = 1
     row: int = 0
@@ -49,6 +50,17 @@ class _Cell:
 class _Table:
     elem: Any
     nested: bool  # inside another table, or holds one
+
+
+@dataclass
+class _Candidate:
+    """A table the tags allow changing; the text on its pages has the last word."""
+
+    page: int
+    rows: list[list[_Cell]]
+    width: int
+    wanted: list[tuple[_Cell, str]]
+    content: list[list[tuple[int, int]]]
 
 
 class _Tree:
@@ -217,12 +229,12 @@ class _Tree:
             for row in self.children(child):
                 if self.role(row) != "/TR":
                     raise _Held("a row group holds something other than rows")
-                rows.append(self.cells(row, group))
+                rows.append(self.cells(row, group, in_head=role == "/THead"))
         if "/THead" in kinds[1:] or "/TFoot" in kinds[:-1]:
             raise _Held("its header or footer rows are out of place")
         return rows
 
-    def cells(self, row: Any, group: int) -> list[_Cell]:
+    def cells(self, row: Any, group: int, *, in_head: bool = False) -> list[_Cell]:
         out: list[_Cell] = []
         for child in self.children(row):
             role = self.role(child)
@@ -235,6 +247,7 @@ class _Tree:
                     group,
                     self.attributes(child, "/Scope"),
                     self.attributes(child, "/Headers"),
+                    in_head,
                 )
             )
         return out
@@ -349,41 +362,45 @@ class _Pages:
         self.pdf = pdf
         self.ctx = ctx
         self.index = {page.obj.objgen: n for n, page in enumerate(pdf.pages)}
-        self.read: dict[int, dict[int, list[tuple[float, float, float, float]]] | None] = {}
+        self.read: dict[int, dict[int, list[tuple[float, float, float, float]]]] = {}
 
-    def boxes(self, wanted: set[int]) -> None:
-        new = sorted(wanted - self.read.keys())
-        if not new:
-            return
+    def load(self, wanted: set[int]) -> None:
+        """Read all the pages at once: every call to ``extract`` parses the file again."""
         bounds = bounds_of(self.pdf, self.ctx)
-        ask = {i: self.pdf.pages[i].obj.objgen[0] for i in new if bounds.problem([i]) is None}
+        ask = {
+            i: self.pdf.pages[i].obj.objgen[0]
+            for i in sorted(wanted)
+            if bounds.problem([i]) is None
+        }
         try:
             found = _mcidtext.extract(self.ctx.source, ask)
         except Exception:
             found = {}
-        for index in new:
-            page = found.get(index)
-            if page is None:
-                self.read[index] = None
-                continue
+        for index, page in found.items():
             per_mcid: dict[int, list[tuple[float, float, float, float]]] = {}
             for glyph in page.glyphs:
                 if glyph.mcid is not None and glyph.box is not None and not glyph.blank:
                     per_mcid.setdefault(glyph.mcid, []).append(glyph.box)
             self.read[index] = per_mcid
 
+    def content(self, tree: _Tree, rows: list[list[_Cell]]) -> list[list[tuple[int, int]]]:
+        """The (page index, MCID) pairs of every cell, row by row."""
+        return [
+            [(self.index[pg], m) for pg, m in tree.content(c.elem) if pg in self.index]
+            for row in rows
+            for c in row
+        ]
 
-def _locate(tree: _Tree, pages: _Pages, rows: list[list[_Cell]]) -> None:
-    """Give every cell the box of its text on each page."""
+
+def _locate(
+    tree: _Tree, pages: _Pages, rows: list[list[_Cell]], content: list[list[tuple[int, int]]]
+) -> None:
+    """Give every cell the box of its text on each page, once the pages are loaded."""
     cells = [c for row in rows for c in row]
-    content = [
-        [(pages.index[pg], m) for pg, m in tree.content(c.elem) if pg in pages.index] for c in cells
-    ]
-    pages.boxes({index for items in content for index, _ in items})
     for cell, items in zip(cells, content, strict=True):
         found: dict[int, list[tuple[float, float, float, float]]] = {}
         for index, mcid in items:
-            per_mcid = pages.read[index]
+            per_mcid = pages.read.get(index)
             if per_mcid is None:
                 raise _Held("the text of its page could not be read")
             boxes = per_mcid.get(mcid, [])
@@ -429,13 +446,30 @@ def _is_section(row: list[_Cell], width: int) -> bool:
         return False
     if len(row) == 1:
         return row[0].col_span == width
-    return row[0].header and not any(c.boxes for c in row[1:])
+    return not any(c.boxes for c in row[1:])
 
 
 def _doubts(rows: list[list[_Cell]], width: int, scopes: list[tuple[_Cell, str]]) -> None:
     """Signs, seen in real files, that the header tags do not mean what they say."""
     top = _header_rows(rows)
     body = rows[top:]
+    with_header = [r for r, row in enumerate(rows) if any(c.header for c in row)]
+    for cell, scope in scopes:
+        # "Item | Qty | Price" with only "Item" tagged TH: it heads the column under it
+        if scope == _ROW and (
+            with_header == [0]
+            or (
+                cell.in_head
+                and any(c.col == 0 and not c.header for row in rows[cell.row + 1 :] for c in row)
+            )
+        ):
+            raise _Held("a header in its first row may head a column, not the row")
+    if width > 1:
+        titles = 0  # rows across the table above the column headers
+        while titles < top and _is_section(rows[titles], width):
+            titles += 1
+        if any(_is_section(row, width) for row in rows[titles:top]):
+            raise _Held("it has section rows, so the top headers may not cover all of it")
     # "Subject | Personnel" over "Date | ..." is a list of labels and values
     pairs = top and width == 2 and any(scope == _ROW for _, scope in scopes)
     if pairs and any(c.boxes for c in rows[0] if c.col == 1):
@@ -491,36 +525,52 @@ class TableScopePass:
         plan: list[tuple[Any, str, int]] = []
         claimed: set[tuple[int, int]] = set()
         text = _Pages(pdf, ctx)
+        candidates: list[_Candidate] = []
+
+        def hold(page: int, exc: _Held) -> None:
+            held[(page, str(exc))] = held.get((page, str(exc)), 0) + 1
+
         try:
             for table in tree.tables(root):
                 page = 0
                 try:
                     if not tree.lacks_scope(table.elem):
                         continue
-                    if tree.role(table.elem) != "/Table" or tree.roles.keys() & _STANDARD:
+                    renamed = {name for name, to in tree.roles.items() if name != to}
+                    if tree.role(table.elem) != "/Table" or renamed & _STANDARD:
                         raise _Held("the /RoleMap changes what table tags mean")
                     rows = tree.rows(table.elem)
                     cells = [c for row in rows for c in row]
                     page = _page_of(pages, table.elem, cells)
-                    width = tree.place(rows)
+                    # Before the grid: a table that passes 7.5-1 must leave no note. An
+                    # irregular grid that fails here also fails veraPDF, either 7.2-15/41/42/43
+                    # or, for a span past the last row only, 7.5-1 itself.
                     if not _fails(tree, rows):
                         continue
+                    width = tree.place(rows)
                     if table.nested:
                         raise _Held("it is nested with another table")
                     wanted = _scopes(rows)
-                    _locate(tree, text, rows)
-                    _looks_like_a_grid(rows, width)
-                    _doubts(rows, width, wanted)
-                    for cell, _ in wanted:
-                        og = cell.elem.objgen
-                        if og == (0, 0) or og in claimed:
-                            raise _Held("a header cell is shared or not a separate object")
-                    for cell, scope in wanted:
-                        claimed.add(cell.elem.objgen)
-                        if not cell.scopes:
-                            plan.append((cell.elem, scope, page))
+                    headers = {c.elem.objgen for c, _ in wanted}
+                    if len(headers) != len(wanted) or (0, 0) in headers or headers & claimed:
+                        raise _Held("a header cell is shared or not a separate object")
+                    claimed |= headers
+                    content = text.content(tree, rows)
+                    candidates.append(_Candidate(page, rows, width, wanted, content))
                 except _Held as exc:
-                    held[(page, str(exc))] = held.get((page, str(exc)), 0) + 1
+                    hold(page, exc)
+            text.load({i for c in candidates for items in c.content for i, _ in items})
+            for found in candidates:
+                try:
+                    _locate(tree, text, found.rows, found.content)
+                    _looks_like_a_grid(found.rows, found.width)
+                    _doubts(found.rows, found.width, found.wanted)
+                except _Held as exc:
+                    hold(found.page, exc)
+                    continue
+                plan.extend(
+                    (c.elem, scope, found.page) for c, scope in found.wanted if not c.scopes
+                )
         except ScanLimit:
             return PassResult(
                 pending=(Note("The structure tree is too large; tables were left alone."),)

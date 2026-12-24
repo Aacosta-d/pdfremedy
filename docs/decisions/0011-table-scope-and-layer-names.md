@@ -29,6 +29,7 @@ A table is changed only if all of this holds:
 
 - it is a full grid once `/RowSpan` and `/ColSpan` are applied, with no overlap, no span across
   `THead`, `TBody` or `TFoot`, and no table inside or around it;
+- no header cell is used twice;
 - it has no `/Headers` and no cell `/ID`;
 - every `TH` is in the block of all-`TH` rows at the top (`/Column`), or is the first cell of a
   row whose other cells are all `TD` (`/Row`);
@@ -42,7 +43,8 @@ wrong on real files:
 | Pattern | Seen as |
 |---|---|
 | Two columns, a header row whose second cell has text, and row headers | A list of labels and values: "Subject / Personnel" over "Effective date / ..." |
-| Under a header block, a row with one cell across the table, or a first cell followed by nothing | "Fall" over the columns, with a "Spring" section further down |
+| A row with one cell across the table, or a first cell followed by nothing, under or inside the header block (titles above the column headers aside) | "Fall" over the columns, with a "Spring" section further down or right under them |
+| A row header in a first row with no other row holding a `TH`, or in `THead` over `TD` cells | "Item / Qty / Price" with only "Item" tagged `TH` |
 | One data row under the headers, starting with a `TH` | Weekdays over five dates, the first date tagged as a header |
 | A header block with an empty cell, and gaps in the row below that later rows fill | A second header row tagged as data |
 
@@ -62,18 +64,32 @@ page of a fact sheet, have a title tagged as the only header and the real header
 data; `/Column` on the title is true and the real headers stay untagged. The patterns were
 chosen after looking at these files, so 35 of 35 is not an estimate of accuracy on other files.
 
+A review then found cases the corpus does not contain: the lone header in a first row, a section
+row right under the headers or made of `TD` cells, and a header element used twice. Adding them
+changed no `/Scope` in the 21 files.
+
 10 files have fewer failed checks and 7 of them none; the count of 7.5-1 failures in the 21
 files goes from 82 to 47. Output renders and extracts the same text, no rule got worse, and a
 second run changes nothing.
 
 ### Left alone, and why
 
-- Irregular grids, mostly a title cell without `/ColSpan`.
+- Irregular grids, mostly a title cell without `/ColSpan`. A table that passes 7.5-1 gets no
+  note, because a note stops the PDF/UA identifier (ADR 0009). An irregular one that does not
+  pass gets the note: veraPDF rejects the file anyway, under 7.2-15, 7.2-41, 7.2-42 or 7.2-43,
+  or under 7.5-1 when the only fault is a span past the last row, which veraPDF cuts short. On
+  1500 random irregular grids, every one failed a 7.2 rule except 94 of the 994 with such a span.
 - Cell IDs or `/Headers`. Several generators put an ID on every cell and no `/Headers` anywhere.
   Allowing IDs alone would reach more tables in at least two files. It is not done yet: those
   tables have not been looked at.
 - A `TH` in the middle of the table, or a corner `TD` before the column headers.
 - Cells that are not `TH` or `TD`, and nested tables.
+
+### Time
+
+The text of all candidate tables is read in one pass over the file, because pdfminer parses the
+file again on each call. With one 2x2 table per page the pass takes 0.7 s for 250 pages, 2.9 s
+for 1000 and 6.5 s for 2000.
 
 ## `layer-names`
 

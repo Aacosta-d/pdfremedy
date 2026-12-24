@@ -12,6 +12,7 @@ from builders import add_page, new_pdf, save, tagged_at
 from pikepdf import Array, Dictionary, Name, String
 
 from pdfremedy.core.model import Context, PassResult
+from pdfremedy.fixes import _mcidtext
 from pdfremedy.fixes.table_scope import TableScopePass
 
 Cell = tuple[str, str, int, int]  # tag, text, row span, column span
@@ -361,3 +362,116 @@ def test_untagged_document(tmp_path: Path) -> None:
     path = save(pdf, tmp_path / "in.pdf")
     with pikepdf.open(path) as opened:
         assert TableScopePass().apply(opened, Context(path)) == PassResult()
+
+
+ITEMS = [["H:Item", "D:Qty", "D:Price"], ["D:Pen", "D:2", "D:1"], ["D:Ink", "D:1", "D:4"]]
+
+
+@pytest.mark.parametrize("head", [False, True])
+def test_a_lone_header_in_a_first_row_of_data_cells(tmp_path: Path, head: bool) -> None:
+    # "Item" heads the column under it, not the row beside it
+    doc = Doc(ITEMS)
+    if head:
+        thead = doc.elem("THead", doc.table)
+        thead.K = Array([doc.rows[0]])
+        doc.table.K = Array([thead, *doc.rows[1:]])
+    res, _, _ = doc.run(tmp_path)
+    assert not res.changes and "first row" in res.pending[0].message, res.pending
+
+
+def test_a_mixed_row_in_thead_over_a_data_column(tmp_path: Path) -> None:
+    doc = Doc([["D:a", "D:b"], ["H:Item", "D:Qty"], ["D:Pen", "D:2"], ["H:Total", "D:2"]])
+    thead = doc.elem("THead", doc.table)
+    thead.K = Array(doc.rows[:2])
+    doc.table.K = Array([thead, *doc.rows[2:]])
+    res, _, _ = doc.run(tmp_path)
+    assert not res.changes and "first row" in res.pending[0].message, res.pending
+
+
+def test_row_headers_from_the_first_row_down_are_still_written(tmp_path: Path) -> None:
+    res, pdf, _ = Doc([["H:Name", "D:Ann"], ["H:Term", "D:Fall"]]).run(tmp_path)
+    assert res.changed and scopes(pdf) == [["Row", None], ["Row", None]]
+
+
+@pytest.mark.parametrize(
+    "section",
+    [["H:Spring:1x3"], ["H:Spring", "H:", "H:"]],
+)
+def test_a_section_row_right_under_the_headers(tmp_path: Path, section: list[str]) -> None:
+    res, _, _ = Doc([["H:a", "H:b", "H:c"], section, ["D:d", "D:e", "D:f"]]).run(tmp_path)
+    assert not res.changes and "section rows" in res.pending[0].message, res.pending
+
+
+def test_a_title_above_the_column_headers_is_not_a_section(tmp_path: Path) -> None:
+    rows = [["H:Fees:1x3"], ["H:a", "H:b", "H:c"], ["D:d", "D:e", "D:f"]]
+    res, _, _ = Doc(rows).run(tmp_path)
+    assert res.changed and not res.pending
+
+
+def test_a_section_row_of_data_cells(tmp_path: Path) -> None:
+    rows = [["H:a", "H:b", "H:c"], SIMPLE[1], ["D:Spring", "D:", "D:"], SIMPLE[2]]
+    res, _, _ = Doc(rows).run(tmp_path)
+    assert not res.changes and "section rows" in res.pending[0].message, res.pending
+
+
+@pytest.mark.parametrize("text", ["a", ""])
+def test_a_header_used_twice_in_one_table(tmp_path: Path, text: str) -> None:
+    doc = Doc([[f"H:{text}", "D:b"], ["H:c", "D:d"]])
+    doc.rows[1].K = Array([doc.cells[0][0], doc.cells[1][1]])
+    res, pdf, _ = doc.run(tmp_path)
+    assert not res.changes and "shared" in res.pending[0].message, res.pending
+    assert "/A" not in pdf.Root.StructTreeRoot.K[0].K[0].K[0].K[0]
+
+
+def test_identity_role_map_entries_are_ignored(tmp_path: Path) -> None:
+    doc = Doc(MATRIX)
+    doc.root.RoleMap = Dictionary(Div=Name.Div, TH=Name.TH, Table=Name.Table)
+    res, _, _ = doc.run(tmp_path)
+    assert res.changed and not res.pending
+
+
+def test_text_of_all_pages_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = Doc(SIMPLE)
+    first = doc.page.obj
+    doc.page = add_page(doc.pdf, first.Contents.read_bytes())
+    other = doc.elem("Table", doc.doc)
+    rows = []
+    for source in doc.rows:
+        tr = doc.elem("TR", other)
+        tr.K = Array([doc.elem(str(c.S)[1:], tr) for c in source.K])
+        for cell, old in zip(tr.K, source.K, strict=True):
+            cell.K = old.K
+        rows.append(tr)
+    other.K = Array(rows)
+    doc.doc.K = Array([doc.table, other])
+    calls: list[int] = []
+    real = _mcidtext.extract
+
+    def extract(path: Path, pages: dict[int, int]) -> Any:
+        calls.append(len(pages))
+        return real(path, pages)
+
+    monkeypatch.setattr(_mcidtext, "extract", extract)
+    res, _, _ = doc.run(tmp_path)
+    assert len(res.changes) == 2 and calls == [2]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [["H:a", "H:b"], ["D:c:3x1", "D:d:3x1"]],  # past the end: veraPDF still tests it
+        [["H:a", "H:b"], ["D:c"]],  # irregular: fails 7.2-43 whatever we say
+    ],
+)
+def test_an_irregular_table_with_connected_headers_is_silent(
+    tmp_path: Path, rows: list[list[str]]
+) -> None:
+    doc = Doc(rows)
+    for i, th in enumerate(doc.cells[0]):
+        th.ID = String(f"h{i}")
+    for td in doc.cells[1]:
+        if "/A" not in td:
+            td.A = Dictionary(O=Name.Table)
+        td.A.Headers = Array([String("h0")])
+    res, _, _ = doc.run(tmp_path)
+    assert not res.changes and not res.pending, res.pending
