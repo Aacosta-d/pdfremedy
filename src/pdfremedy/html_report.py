@@ -123,22 +123,37 @@ def _fixed(results: Mapping[str, PassResult]) -> str:
     return "<ul>" + "".join(items) + "</ul>"
 
 
+WORSE = (
+    "After the fix, some veraPDF rules fail more often than before. "
+    "Check the new file before you use it."
+)
+
+
+def grouped(notes: Sequence[Note]) -> list[tuple[str, str]]:
+    """Each different message once, with the pages it is about ("Page 2", or "")."""
+    by_message: dict[str, list[int]] = {}
+    for n in notes:
+        pages = by_message.setdefault(report.clean(n.message, 300), [])
+        if n.page is not None:
+            pages.append(n.page)
+    out: list[tuple[str, str]] = []
+    for message, pages in by_message.items():
+        where = _pages([Note("", p) for p in pages])
+        out.append((where[:1].upper() + where[1:], message))
+    return out
+
+
 def _person(results: Mapping[str, PassResult], v: report.Verification) -> str:
     groups = []
     for name, res in results.items():
         if not res.pending:
             continue
-        by_message: dict[str, list[int]] = {}
-        for n in res.pending:
-            pages = by_message.setdefault(report.clean(n.message, 300), [])
-            if n.page is not None:
-                pages.append(n.page)
+        messages = grouped(res.pending)
         lines = []
-        for message, pages in list(by_message.items())[:SHOWN_GROUPS]:
-            where = _pages([Note("", p) for p in pages])
-            prefix = f"<strong>{_e(where[0].upper() + where[1:])}:</strong> " if where else ""
+        for where, message in messages[:SHOWN_GROUPS]:
+            prefix = f"<strong>{_e(where)}:</strong> " if where else ""
             lines.append(f"<li>{prefix}{_e(message, 300)}</li>")
-        hidden = len(by_message) - SHOWN_GROUPS
+        hidden = len(messages) - SHOWN_GROUPS
         if hidden > 0:
             lines.append(f"<li>and {hidden} more.</li>")
         groups.append(
@@ -150,10 +165,7 @@ def _person(results: Mapping[str, PassResult], v: report.Verification) -> str:
     if groups:
         parts.append("<ul>" + "".join(groups) + "</ul>")
     if v.worse:
-        parts.append(
-            '<p class="warn">After the fix, some veraPDF rules fail more often than before. '
-            "Check the new file before you use it.</p>"
-        )
+        parts.append(f'<p class="warn">{WORSE}</p>')
     if v.error is not None:
         parts.append(f"<p>veraPDF could not check this file: {_e(v.error)}</p>")
     elif v.after is not None and v.after.rules:
@@ -232,7 +244,7 @@ def _vera_sentence(info: RunInfo) -> str:
         )
     return (
         "veraPDF was not found on this computer. This report does not say whether any "
-        "file passes. Install veraPDF to get that check."
+        "file passes. To get that check, run: pdfremedy setup-verapdf"
     )
 
 

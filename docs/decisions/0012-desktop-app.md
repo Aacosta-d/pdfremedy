@@ -26,6 +26,8 @@ The engine is about 11,000 lines on top of pikepdf (qpdf), pdfminer.six and pdfi
 | Java runtime made with `jlink` | 56 MB |
 | veraPDF command-line jar | 16 MB |
 
+The Linux package built from these is 150 MB to download.
+
 - The packaged engine starts in 0.5 s and runs `fix` and `review`, child processes included.
 - veraPDF on the trimmed runtime gave the same result as on the full JDK for 45 of 45 corpus files. A runtime with fewer modules failed, so the module list is fixed in the build script.
 
@@ -54,6 +56,8 @@ Events:
 ```
 
 `status` for `fix` is `passes` (every veraPDF check passes), `improved` (something changed and something is left), `unchanged` (nothing changed and something is left), `unchecked` (veraPDF gave no result) or `failed` (nothing was written; `error` says why). `failed_before` and `failed_after` count failed rules, or are null without veraPDF. `verapdf` in `hello` is null when it was not found. `error` as an event ends the job.
+
+A job cancelled at once can end with `done` and no `hello`. A cancelled job removes the copy it was working on when that copy is new; a copy that replaced an earlier one stays, and it is complete.
 
 veraPDF is found in this order: `PDFREMEDY_VERAPDF` (a launcher), `PDFREMEDY_VERAPDF_HOME` (a folder with `java/` and `verapdf-cli.jar`, which the app sets), the folder `setup-verapdf` fills, then `PATH`. For the two folders Java is started directly, with no shell script or `.bat` file in between.
 

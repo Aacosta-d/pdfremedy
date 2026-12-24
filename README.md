@@ -1,7 +1,7 @@
 # pdfremedy
 
-Fixes accessibility failures in PDF files from the command line. It changes only what can be
-decided without guessing, and asks a person about the rest in a form that opens in the browser.
+Fixes accessibility failures in PDF files, with a desktop app or from the terminal. It changes only
+what can be decided without guessing, and asks a person about the rest in a form.
 
 It targets PDF/UA-1, the ISO standard for accessible PDF. There is no AI and no upload: your files
 stay on your computer.
@@ -9,9 +9,18 @@ stay on your computer.
 **64 of 333 real PDFs from 41 US public universities pass every automated PDF/UA-1 check after
 `pdfremedy fix` (with veraPDF installed). Before, 2 did.** No file changed how it looks or what its text says.
 
-Status: pre-alpha. It is not on PyPI yet.
+Status: pre-alpha. It is not on PyPI yet, and there are no installers to download yet.
 
-## Quick start
+## Desktop app
+
+Drop PDFs or a folder on the window, press Fix, answer the questions and open the corrected copies.
+The app brings everything it needs, veraPDF included. You do not have to install Python or Java, and
+it makes no network connections. The installer is about 150 MB and takes about 260 MB once installed.
+
+Until there are installers, you can [build it](desktop/README.md). It has been run on Linux; the
+Windows and macOS builds have not been tried by a person.
+
+## Terminal
 
 You need [uv](https://docs.astral.sh/uv/) (or pipx) and Python 3.11 or later.
 
@@ -22,9 +31,17 @@ pdfremedy check report.pdf               # what is wrong; writes nothing
 pdfremedy fix report.pdf -o fixed.pdf    # writes a new file; the original stays as it is
 ```
 
-Install [veraPDF](https://verapdf.org/) too if you can (it needs Java). With it, `check` lists the
-failed rules and `fix` counts failures before and after. Without it `fix` still works, but
-nothing confirms the result, and the PDF/UA identifier, which a file needs to pass, is not added.
+Get [veraPDF](https://verapdf.org/) too if you can. With it, `check` lists the failed rules and
+`fix` counts failures before and after. Without it `fix` still works, but nothing confirms the
+result, and the PDF/UA identifier, which a file needs to pass, is not added.
+
+```sh
+pdfremedy setup-verapdf            # asks first; downloads veraPDF and the Java it needs
+pdfremedy setup-verapdf --remove   # deletes them again
+```
+
+The files go into your own data folder, so no administrator rights are needed. If `verapdf` is
+already on your `PATH`, you can skip this step.
 
 ## A whole folder, with your answers
 
@@ -38,8 +55,9 @@ pdfremedy review reports/ -o review.html --recursive
 pdfremedy fix reports/ -o fixed/ --recursive --answers answers.json
 ```
 
-The form asks for missing titles, for languages it could not detect, and for a description of each
-picture that has none. You can leave questions empty. `fixed/pdfremedy-report.html` then lists, file
+The form asks for missing titles, for languages it could not detect, for a description of each
+picture that has none, and for the reading order of some untagged pages. You can leave questions
+empty. `fixed/pdfremedy-report.html` then lists, file
 by file, what was fixed and what is left.
 
 ## What it fixes
@@ -49,7 +67,7 @@ by file, what was fixed and what is left.
 - Titles that are there but stored in the wrong place or in a form the standard rejects
 - Table headers that do not say whether they belong to a column or a row
 - Lines, borders and shading that a screen reader would announce as content
-- Untagged documents, when the reading order can be proven on every page
+- Untagged documents, when the reading order can be proven, or a person confirms it, on every page
 - Font lists, tab order, layer names and other technical failures
 
 When a pass is not sure, it changes nothing and says so. [The reference](docs/reference.md) explains
@@ -77,7 +95,7 @@ pdfremedy does not do.
 Counting every failed check, the drop is 40.4% without the unknown-language rule, and 25.8% if the
 five longest files are left out too. With that rule it is 90.4%, but one file accounts for 40% of
 all failed checks. 11 of the 50 untagged PDFs that contain text get basic tags; the others are left
-alone because their reading order cannot be proven. The figures for two catalogs of more than 2,000
+alone because their reading order cannot be proven. In 7 of those the form can ask a person for it. The figures for two catalogs of more than 2,000
 pages come from an earlier run. The data of each run is in [bench/results](bench/results/).
 
 ## What it does not do

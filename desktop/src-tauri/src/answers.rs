@@ -1,0 +1,185 @@
+//! The answers the questions page sends (ADR 0010). The page shows text taken from untrusted
+//! PDFs, so what it posts is checked here before it is written to disk.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+const MAX_BYTES: usize = 5 * 1024 * 1024;
+const MAX_FILES: usize = 10_000;
+const MAX_FIGURES: usize = 5_000;
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Answers {
+    pub schema_version: u32,
+    pub files: Vec<FileAnswers>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FileAnswers {
+    pub sha256: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub figures: Vec<Figure>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Figure {
+    pub ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decorative: Option<bool>,
+}
+
+fn is_hash(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn short(text: &str, limit: usize) -> bool {
+    !text.is_empty() && text.chars().count() <= limit
+}
+
+impl Default for Answers {
+    fn default() -> Self {
+        Answers {
+            schema_version: 1,
+            files: Vec::new(),
+        }
+    }
+}
+
+impl Answers {
+    pub fn parse(text: &str) -> Result<Answers, String> {
+        if text.len() > MAX_BYTES {
+            return Err("The answers are larger than 5 MB.".into());
+        }
+        let answers: Answers =
+            serde_json::from_str(text).map_err(|_| "The answers could not be read.".to_string())?;
+        let invalid = || Err("The answers are not valid.".to_string());
+        if answers.schema_version != 1 || answers.files.len() > MAX_FILES {
+            return invalid();
+        }
+        let mut files = HashSet::new();
+        for file in &answers.files {
+            let ok = is_hash(&file.sha256)
+                && files.insert(&file.sha256)
+                && file.name.chars().count() <= 1_000
+                && file.title.as_deref().is_none_or(|t| short(t, 200))
+                && file.lang.as_deref().is_none_or(|l| short(l, 100))
+                && file.figures.len() <= MAX_FIGURES
+                && file.figures.iter().all(|f| {
+                    !f.ids.is_empty()
+                        && f.ids.len() <= MAX_FIGURES
+                        && f.ids.iter().all(|id| is_hash(id))
+                        && match (&f.alt, f.decorative) {
+                            (Some(alt), None) => short(alt, 2_000),
+                            (None, Some(true)) => true,
+                            _ => false,
+                        }
+                });
+            if !ok {
+                return invalid();
+            }
+        }
+        Ok(answers)
+    }
+
+    /// Puts `newer` on top of these answers: what it says wins, what it leaves out stays.
+    pub fn merge(&mut self, newer: &Answers) {
+        for new in &newer.files {
+            let Some(old) = self.files.iter_mut().find(|f| f.sha256 == new.sha256) else {
+                self.files.push(new.clone());
+                continue;
+            };
+            old.name.clone_from(&new.name);
+            old.title = new.title.clone().or(old.title.take());
+            old.lang = new.lang.clone().or(old.lang.take());
+            // a picture may be answered only once, so the newer answer takes its ids along
+            let ids: HashSet<&String> = new.figures.iter().flat_map(|f| &f.ids).collect();
+            for figure in &mut old.figures {
+                figure.ids.retain(|id| !ids.contains(id));
+            }
+            old.figures.retain(|f| !f.ids.is_empty());
+            old.figures.extend(new.figures.iter().cloned());
+        }
+    }
+
+    /// The hashes of the files that have at least one answer.
+    pub fn answered(&self) -> HashSet<&str> {
+        self.files
+            .iter()
+            .filter(|f| f.title.is_some() || f.lang.is_some() || !f.figures.is_empty())
+            .map(|f| f.sha256.as_str())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hash(c: char) -> String {
+        std::iter::repeat_n(c, 64).collect()
+    }
+
+    fn parse(files: &str) -> Result<Answers, String> {
+        Answers::parse(&format!(r#"{{"schema_version":1,"files":[{files}]}}"#))
+    }
+
+    #[test]
+    fn the_shape_is_checked() {
+        let a = hash('a');
+        let ok = format!(
+            r#"{{"sha256":"{a}","name":"x.pdf","title":"T","lang":"es",
+                "figures":[{{"ids":["{a}"],"alt":"A cat"}},{{"ids":["{}"],"decorative":true}}]}}"#,
+            hash('b')
+        );
+        assert!(parse(&ok).is_ok());
+        for bad in [
+            r#"{"sha256":"abc","name":"x"}"#.to_string(),
+            format!(r#"{{"sha256":"{a}","name":"x","path":"/etc"}}"#),
+            format!(r#"{{"sha256":"{a}","name":"x","title":""}}"#),
+            format!(r#"{{"sha256":"{a}","name":"x","figures":[{{"ids":["{a}"]}}]}}"#),
+            format!(r#"{{"sha256":"{a}","name":"x"}},{{"sha256":"{a}","name":"y"}}"#),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+        assert!(Answers::parse(r#"{"schema_version":2,"files":[]}"#).is_err());
+        assert!(Answers::parse("null").is_err());
+        assert!(Answers::parse(&" ".repeat(MAX_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn later_rounds_keep_earlier_answers() {
+        let (a, b, f, g) = (hash('a'), hash('b'), hash('f'), hash('0'));
+        let mut all = parse(&format!(
+            r#"{{"sha256":"{a}","name":"x","title":"Old","figures":[{{"ids":["{f}","{g}"],"alt":"one"}}]}}"#
+        ))
+        .unwrap();
+        let newer = parse(&format!(
+            r#"{{"sha256":"{a}","name":"x","lang":"es","figures":[{{"ids":["{g}"],"decorative":true}}]}},
+               {{"sha256":"{b}","name":"y","title":"New"}}"#
+        ))
+        .unwrap();
+        all.merge(&newer);
+        assert_eq!(all.files.len(), 2);
+        assert_eq!(all.files[0].title.as_deref(), Some("Old"));
+        assert_eq!(all.files[0].lang.as_deref(), Some("es"));
+        assert_eq!(all.files[0].figures.len(), 2);
+        assert_eq!(all.files[0].figures[0].ids, [f]);
+        assert_eq!(all.answered().len(), 2);
+        // the result is still what the engine accepts
+        assert_eq!(
+            Answers::parse(&serde_json::to_string(&all).unwrap()).unwrap(),
+            all
+        );
+    }
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "What the screen may do: listen for progress and call the app's own commands.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-snapshot",
+    "allow-choose-files",
+    "allow-choose-folder",
+    "allow-remove-file",
+    "allow-clear-list",
+    "allow-choose-output",
+    "allow-start-fix",
+    "allow-cancel",
+    "allow-start-review",
+    "allow-save-draft",
+    "allow-get-draft",
+    "allow-apply-answers",
+    "allow-open-copy",
+    "allow-open-folder",
+    "allow-open-report"
+  ]
+}
