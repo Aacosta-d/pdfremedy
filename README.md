@@ -7,7 +7,7 @@ It targets PDF/UA-1, the ISO standard for accessible PDF. There is no AI and no 
 stay on your computer.
 
 **64 of 333 real PDFs from 41 US public universities pass every automated PDF/UA-1 check after
-`pdfremedy fix`. Before, 2 did.** No file changed how it looks or what its text says.
+`pdfremedy fix` (with veraPDF installed). Before, 2 did.** No file changed how it looks or what its text says.
 
 Status: pre-alpha. It is not on PyPI yet.
 
@@ -23,8 +23,8 @@ pdfremedy fix report.pdf -o fixed.pdf    # writes a new file; the original stays
 ```
 
 Install [veraPDF](https://verapdf.org/) too if you can (it needs Java). With it, `check` lists the
-failed rules and `fix` counts failures before and after. Without it `fix` still works, but nothing
-confirms the result.
+failed rules and `fix` counts failures before and after. Without it `fix` still works, but
+nothing confirms the result, and the PDF/UA identifier, which a file needs to pass, is not added.
 
 ## A whole folder, with your answers
 
