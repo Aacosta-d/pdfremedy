@@ -37,6 +37,8 @@ pub struct JobFile {
     pub input: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<PathBuf>,
+    /// The output is a copy this session wrote; without this the engine replaces nothing.
+    pub replace: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -69,6 +71,9 @@ pub struct FileEvent {
     pub left: Vec<String>,
     #[serde(default)]
     pub needs_answers: bool,
+    /// Failed because someone else's file has the output's name now.
+    #[serde(default)]
+    pub name_taken: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -86,6 +91,9 @@ pub enum Event {
     Done {
         #[serde(default)]
         cancelled: bool,
+        /// The job's report was written.
+        #[serde(default)]
+        report: bool,
     },
     Error {
         message: String,
@@ -95,7 +103,9 @@ pub enum Event {
 /// How a job ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Done,
+    Done {
+        report: bool,
+    },
     Cancelled,
     /// `detail` is the end of what the engine wrote to standard error.
     Failed {
@@ -144,6 +154,9 @@ pub struct Engine {
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     stderr: Arc<Mutex<VecDeque<u8>>>,
     cancelled: Arc<AtomicBool>,
+    /// Holds the engine and everything it starts; closing it kills them all.
+    #[cfg(windows)]
+    tree: Arc<Mutex<Option<tree::Tree>>>,
 }
 
 pub struct Events {
@@ -174,6 +187,9 @@ impl Engine {
             command.creation_flags(CREATE_NO_WINDOW);
         }
         let mut child = command.spawn().map_err(|e| e.to_string())?;
+        // before the job line is written, so that the engine has started nothing yet
+        #[cfg(windows)]
+        let tree = Arc::new(Mutex::new(tree::Tree::of(&child)));
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let mut stderr_pipe = child.stderr.take().expect("stderr is piped");
@@ -213,6 +229,8 @@ impl Engine {
             stdin: Arc::new(Mutex::new(None)),
             stderr,
             cancelled: Arc::new(AtomicBool::new(false)),
+            #[cfg(windows)]
+            tree,
         };
         // written on a thread of its own: a long job must not block if the engine is slow to read
         let writer = engine.clone();
@@ -241,19 +259,27 @@ impl Engine {
         thread::spawn(move || engine.stop_within(GRACE));
     }
 
-    /// Waits for the engine to exit, and kills it after `grace`.
+    /// Kills the engine's workers and Java, which can outlive an engine that died.
+    fn kill_tree(&self, _child: &Child) {
+        #[cfg(unix)]
+        // SAFETY: an id is not reused while its group still has members
+        unsafe {
+            libc::killpg(_child.id() as libc::pid_t, libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        self.tree.lock().unwrap().take();
+    }
+
+    /// Waits for the engine to exit, and kills it after `grace`. Nothing it started is left.
     fn stop_within(&self, grace: Duration) {
         let deadline = Instant::now() + grace;
         loop {
             let mut child = self.child.lock().unwrap();
             match child.try_wait() {
-                Ok(Some(_)) | Err(_) => return,
+                Ok(Some(_)) => return self.kill_tree(&child),
+                Err(_) => return,
                 Ok(None) if Instant::now() >= deadline => {
-                    #[cfg(unix)]
-                    // SAFETY: the child has not been waited on, so its group id is still its own
-                    unsafe {
-                        libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
-                    }
+                    self.kill_tree(&child);
                     let _ = child.kill();
                     let _ = child.wait();
                     return;
@@ -272,6 +298,7 @@ impl Engine {
     /// Reads events until the job ends, passing each one to `on_event`.
     pub fn run(&self, events: Events, mut on_event: impl FnMut(Event)) -> Outcome {
         let mut done = None;
+        let mut report = false;
         let mut error = None;
         let mut exit_seen: Option<Instant> = None;
         while done.is_none() && error.is_none() {
@@ -280,7 +307,10 @@ impl Engine {
                     Ok(Event::Hello { protocol, .. }) if protocol != PROTOCOL => {
                         error = Some("The engine does not match this app.".to_string());
                     }
-                    Ok(Event::Done { cancelled }) => done = Some(cancelled),
+                    Ok(Event::Done {
+                        cancelled,
+                        report: written,
+                    }) => (done, report) = (Some(cancelled), written),
                     Ok(Event::Error { message }) => error = Some(message),
                     Ok(event) => on_event(event),
                     Err(_) => {} // not an event this version knows
@@ -302,7 +332,7 @@ impl Engine {
         let cancelled = self.cancelled.load(Ordering::SeqCst);
         match (done, error) {
             (Some(true), _) => Outcome::Cancelled,
-            (Some(false), _) => Outcome::Done,
+            (Some(false), _) => Outcome::Done { report },
             _ if cancelled => Outcome::Cancelled,
             (None, message) => {
                 let _ = events.stderr_done.recv_timeout(Duration::from_secs(1));
@@ -317,9 +347,62 @@ impl Engine {
     }
 }
 
+/// A Windows job object with "kill on close". The app dying closes it too.
+#[cfg(windows)]
+mod tree {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    pub struct Tree(HANDLE);
+
+    // SAFETY: a job handle may be used from any thread
+    unsafe impl Send for Tree {}
+
+    impl Tree {
+        /// None if Windows refuses; the engine itself is still killed when it has to be.
+        pub fn of(child: &Child) -> Option<Tree> {
+            // SAFETY: no attributes and no name; the handle is closed by `Drop`
+            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if job.is_null() {
+                return None;
+            }
+            let tree = Tree(job);
+            // SAFETY: a plain structure of numbers, for which zero is valid
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: the pointer and the size describe `limits`; both handles are open
+            let done = unsafe {
+                SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    std::mem::size_of_val(&limits) as u32,
+                ) != 0
+                    && AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) != 0
+            };
+            done.then_some(tree)
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            // SAFETY: the handle is ours and open
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use std::fs;
     use std::path::Path;
 
     pub fn fake(mode: &str) -> Command {
@@ -338,6 +421,7 @@ pub mod tests {
                     id: i.to_string(),
                     input: dir.join(format!("{i}.pdf")),
                     output: Some(dir.join(format!("out-{i}.pdf"))),
+                    replace: false,
                 })
                 .collect(),
             lang: None,
@@ -408,7 +492,7 @@ pub mod tests {
     #[test]
     fn a_normal_job_ends_with_done() {
         let (outcome, seen) = run("normal", 2, false);
-        assert_eq!(outcome, Outcome::Done);
+        assert_eq!(outcome, Outcome::Done { report: false });
         assert_eq!(seen.len(), 4, "{seen:?}");
     }
 
@@ -440,6 +524,25 @@ pub mod tests {
         assert!(detail.ends_with("RuntimeError: fake crash"), "{detail}");
         assert!(detail.len() <= STDERR_KEPT);
         assert_eq!(seen, ["start 1"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_a_dead_engine_left_running_is_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("1.pdf"), "%PDF").unwrap();
+        let (engine, events) = Engine::start(fake("orphan"), &job(dir.path(), 1)).unwrap();
+        assert!(matches!(engine.run(events, |_| {}), Outcome::Failed { .. }));
+        let pid = fs::read_to_string(dir.path().join("child.pid")).unwrap();
+        let status = Path::new("/proc").join(pid).join("status");
+        let gone = || fs::read_to_string(&status).map_or(true, |s| s.contains("State:\tZ"));
+        for _ in 0..40 {
+            if gone() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the child of the engine is still running");
     }
 
     #[test]

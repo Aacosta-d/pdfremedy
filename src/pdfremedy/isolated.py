@@ -48,6 +48,34 @@ class WorkerStopped(RuntimeError):
     """The child ended without an answer (for example, killed for lack of memory)."""
 
 
+class NameTaken(FileExistsError):
+    """Something is already where a new file had to go."""
+
+
+def publish_new(tmp: Path, dst: Path) -> None:
+    """Move ``tmp`` to ``dst`` only if nothing is there; otherwise raise :class:`NameTaken`."""
+    try:
+        if os.name == "nt":
+            tmp.rename(dst)  # fails if dst exists
+            return
+        try:
+            os.link(tmp, dst)  # fails if dst exists
+        except FileExistsError:
+            raise
+        except OSError:  # no hard links on this file system: take the name, then move onto it
+            os.close(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            try:
+                tmp.replace(dst)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    dst.unlink()
+                raise
+        else:
+            tmp.unlink()
+    except FileExistsError as e:
+        raise NameTaken(e.errno, e.strerror, str(dst)) from None
+
+
 class TimedOut(Rejected):
     """The child took longer than the time allowed for one file, and was stopped."""
 
@@ -258,8 +286,10 @@ class Worker:
         options: Options,
         limits: Limits,
         timeout: float | None,
+        clobber: bool = True,
     ) -> PipelineResult:
-        """Like :func:`run_isolated`, in this worker's child."""
+        """Like :func:`run_isolated`, in this worker's child. Without ``clobber``, an existing
+        ``dst`` is left as it is and :class:`NameTaken` is raised."""
         if dst is not None and dst.resolve() == src.resolve():
             raise ValueError("output path must differ from input path")
         auto = timeout is not None and math.isnan(timeout)
@@ -321,7 +351,10 @@ class Worker:
                 if os.name == "posix":
                     with contextlib.suppress(OSError):
                         out.chmod(_mode_for(dst))
-                out.replace(dst)  # atomic (os.replace)
+                if clobber:
+                    out.replace(dst)  # atomic (os.replace)
+                else:
+                    publish_new(out, dst)
                 return replace(payload, output_path=dst)
             return payload
         finally:

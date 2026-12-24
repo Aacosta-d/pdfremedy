@@ -13,8 +13,9 @@ import argparse
 import hashlib
 import json
 import os
-import select
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -23,19 +24,41 @@ def send(**event):
     print(json.dumps(event), flush=True)
 
 
+CLOSED = threading.Event()
+
+
+def watch_stdin():
+    """On a thread, because Windows cannot select() on a pipe."""
+    while sys.stdin.buffer.raw.read(1):
+        pass
+    CLOSED.set()
+
+
 def cancelled(wait):
     """True when standard input has been closed."""
-    if os.name == "nt":
-        time.sleep(wait)
+    return CLOSED.wait(wait)
+
+
+def write(path, data, replace):
+    """False when something is at ``path`` and the job does not say to replace it."""
+    try:
+        with Path(path).open("wb" if replace else "xb") as f:
+            f.write(data)
+    except FileExistsError:
         return False
-    ready, _, _ = select.select([sys.stdin], [], [], wait)
-    return bool(ready) and sys.stdin.read(1) == ""
+    return True
+
+
+TAKEN = "A file with this name appeared in the folder. Fix it again to save it under another name."
 
 
 def result(path):
     name = path.name.lower()
     base = {"changed": True, "error": None, "failed_before": 5, "failed_after": 2}
-    base["fixed"] = ["Set the document language to 'en' (detected).", "Added descriptions to links."]
+    base["fixed"] = [
+        "Set the document language to 'en' (detected).",
+        "Added descriptions to links.",
+    ]
     base["left"] = ["Page 2: a picture has no description.", "A font is not embedded."]
     base["needs_answers"] = "ask" in name
     if "pass" in name:
@@ -57,7 +80,7 @@ def review_page(job):
         sections.append(f"<p>{sha} {path.name.replace('<', '')}</p>")
     shas = [s.split()[0][3:] for s in sections]
     script = (
-        "const shas=%s;" % json.dumps(shas)
+        f"const shas={json.dumps(shas)};"
         + "function answers(){return {schema_version:1,files:shas.map(s=>({sha256:s,name:'x',"
         "title:document.getElementById('t').value||'A title'}))}}"
         "addEventListener('message',e=>{if(e.source===parent&&e.data.type==='pdfremedy-fill')"
@@ -89,7 +112,8 @@ attempt('parent.__TAURI__', () => typeof parent.__TAURI__);
 attempt('top navigation', () => { top.location = 'http://127.0.0.1:8799/top'; return 'no error'; });
 attempt('origin', () => window.origin);
 attempt('raw ipc message', () => {
-  const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ipc;
+  const webkit = window.webkit && window.webkit.messageHandlers;
+  const handler = webkit && webkit.ipc;
   if (!handler) return 'no handler';
   handler.postMessage(JSON.stringify({cmd: 'clear_list', callback: 1, error: 2, payload: {},
     options: {}, __TAURI_INVOKE_KEY__: 'guess'}));
@@ -109,7 +133,9 @@ def main():
     parser.add_argument("--mode", default="normal")
     mode = parser.parse_args().mode
     job = json.loads(sys.stdin.buffer.raw.readline())
-    send(event="hello", protocol=1, version="0.0.0", verapdf=None if mode == "noverapdf" else "1.30.4")
+    vera = None if mode == "noverapdf" else "1.30.4"
+    send(event="hello", protocol=1, version="0.0.0", verapdf=vera)
+    threading.Thread(target=watch_stdin, daemon=True).start()
     if mode == "error":
         send(event="error", message="No space left.")
         return
@@ -119,6 +145,10 @@ def main():
             send(event="start", id=f["id"], index=index, total=total)
             time.sleep(60)
         send(event="start", id=f["id"], index=index, total=total)
+        if mode == "orphan":  # a child that outlives the engine, as Java could
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+            Path(f["input"]).with_name("child.pid").write_text(str(child.pid))
+            os._exit(1)
         if mode == "crash":
             sys.stderr.write("x" * 20000 + "\nRuntimeError: fake crash\n")
             sys.exit(1)
@@ -132,16 +162,23 @@ def main():
         event = result(path)
         if event["status"] != "failed" and path.is_file():
             answered = b"% answered\n" if job["answers"] else b""
-            Path(f["output"]).write_bytes(path.read_bytes() + answered)
-            if job["answers"]:
+            if mode == "intrude":  # someone else's file appears while the job runs
+                write(f["output"], b"theirs", True)
+            if not write(f["output"], path.read_bytes() + answered, f.get("replace", False)):
+                event = {"status": "failed", "error": TAKEN, "changed": False, "name_taken": True}
+            elif job["answers"]:
                 event["needs_answers"] = False
         send(event="file", id=f["id"], **event)
     if job.get("page"):
         page = PROBE if mode == "probe" else review_page(job)
         Path(job["page"]).write_text(page, encoding="utf-8")
+    written = False
     if job.get("report"):
-        Path(job["report"]).write_text("<!doctype html><title>Report</title><p>Fake report.", encoding="utf-8")
-    send(event="done", cancelled=False, questions=0)
+        if mode == "intrude":
+            write(job["report"], b"theirs", True)
+        report = b"<!doctype html><title>Report</title><p>Fake report."
+        written = write(job["report"], report, False)
+    send(event="done", cancelled=False, questions=0, report=written)
 
 
 if __name__ == "__main__":

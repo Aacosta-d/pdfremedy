@@ -57,6 +57,8 @@ class JobFile:
     id: str
     input: Path
     output: Path | None = None
+    replace: bool = False
+    """The output may be replaced: the app wrote it itself."""
 
 
 @dataclass(frozen=True)
@@ -104,7 +106,7 @@ def _identity(path: Path) -> set[object]:
     except (OSError, RuntimeError, ValueError):
         raise JobError("a path cannot be resolved") from None
     if sys.platform in ("win32", "darwin"):  # their file systems ignore case by default
-        text = unicodedata.normalize("NFC", text).casefold()
+        text = unicodedata.normalize("NFC", text).lower()
     found: set[object] = {text}
     with contextlib.suppress(OSError):
         info = path.stat()
@@ -129,7 +131,10 @@ def _files(value: object, action: str) -> tuple[JobFile, ...]:
             raise JobError("two files have the same id")
         ids.add(ident)
         output = _path(entry.get("output"), "output") if action == "fix" else None
-        files.append(JobFile(ident, _path(entry.get("input"), "input"), output))
+        may_replace = entry.get("replace", False)
+        if not isinstance(may_replace, bool):
+            raise JobError("replace must be true or false")
+        files.append(JobFile(ident, _path(entry.get("input"), "input"), output, may_replace))
     return tuple(files)
 
 
@@ -365,7 +370,9 @@ def _fix(job: Job, events: _Events) -> None:
                 except OSError:
                     shas[name] = None  # the file is reported when it is processed
                 found = job.answers.for_file(shas[name], name)
-            with _undone_if_cancelled(f.output):
+            # without replace, _fix_one itself removes only what it wrote
+            undo = _undone_if_cancelled(f.output) if f.replace else contextlib.nullcontext()
+            with undo:
                 o = cli._fix_one(
                     f.input,
                     f.output,
@@ -378,6 +385,7 @@ def _fix(job: Job, events: _Events) -> None:
                     timeout,
                     True,
                     declarer,
+                    clobber=f.replace,
                 )
             outcomes.append(o)
             v = o.verification
@@ -393,8 +401,10 @@ def _fix(job: Job, events: _Events) -> None:
                 fixed=_capped(_sentences([n for r in changes for n in r.changes])),
                 left=_left(o),
                 needs_answers=_needs_answers(o),
+                **({"name_taken": True} if o.error == cli.NAME_TAKEN else {}),
             )
     cancel.check()
+    written = False
     if job.report is not None:
         mode, version = cli._vera_mode(outcomes, True)
         unused: list[str] = []
@@ -410,8 +420,10 @@ def _fix(job: Job, events: _Events) -> None:
             tuple(unused),
         )
         job.report.parent.mkdir(parents=True, exist_ok=True)
-        cli._write_report(job.report, html_report.render(outcomes, info))
-    events.send("done", cancelled=False)
+        with contextlib.suppress(isolated.NameTaken):  # someone else's file stays
+            cli._write_report(job.report, html_report.render(outcomes, info), clobber=False)
+            written = True
+    events.send("done", cancelled=False, report=written)
 
 
 def _review(job: Job, events: _Events) -> None:

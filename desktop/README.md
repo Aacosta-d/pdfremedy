@@ -43,7 +43,7 @@ To check files with veraPDF, set `PDFREMEDY_VERAPDF_HOME` to a folder with `java
 cd desktop/src-tauri
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test            # needs python3 for the fake engine
+cargo test            # needs python3 (python on Windows) for the fake engine
 ```
 
 Screenshots of every screen with a fake backend, with checks for target size, contrast and
@@ -68,8 +68,8 @@ The installers carry two folders from `desktop/bundle/`, which is not in git:
 | `bundle/engine/` | the engine made with PyInstaller, with `pdfremedy` (`pdfremedy.exe` on Windows) at its top |
 | `bundle/verapdf/` | `java/` (the trimmed Java runtime) and `verapdf-cli.jar` |
 
-Fill them first. A debug build creates them empty, and a release built with them empty makes an
-app that reports a missing engine. Then:
+Fill them first with `tools/build_bundle.py`. A debug build creates them empty, and a release
+build stops when the engine, Java or the veraPDF jar is not there. Then:
 
 ```sh
 cargo install tauri-cli --version 2.13.1 --locked

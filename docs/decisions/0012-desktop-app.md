@@ -42,7 +42,9 @@ Jobs (`protocol` is 1; paths are absolute):
 {"protocol": 1, "action": "review", "files": [{"id": "1", "input": "/a.pdf"}], "page": "/tmp/x/review.html", "lang": null, "answers": null}
 ```
 
-`answers` is the path of an answers file (ADR 0010) or null. `report` may be null. `fix` replaces an existing `output`: the app chooses names that do not exist, or files it wrote itself.
+`answers` is the path of an answers file (ADR 0010) or null. `report` may be null. Each file of a `fix` job may carry `"replace": true` (default false). The app sends it only for a copy it wrote while the current list was open and that nothing has touched since.
+
+Without `replace` the engine never replaces or removes a file it did not write, also one that appears while the job runs. It publishes the copy with a hard link and then removes the temporary name (on Windows, a rename, which fails if the name is taken). On a file system without hard links it first creates the name exclusively and then moves the copy onto it. The PDF/UA identifier is added later in the same job, only while the file is still the one the job wrote. The report follows the same rule.
 
 Events:
 
@@ -51,11 +53,12 @@ Events:
 {"event": "start", "id": "1", "index": 1, "total": 3}
 {"event": "file", "id": "1", "status": "passes", "changed": true, "error": null, "failed_before": 5, "failed_after": 0, "fixed": ["Set the document language to 'en' (detected)."], "left": ["..."], "needs_answers": false}
 {"event": "file", "id": "1", "status": "ok", "error": null, "questions": 3}
+{"event": "done", "cancelled": false, "report": true}
 {"event": "done", "cancelled": false, "questions": 3}
 {"event": "error", "message": "..."}
 ```
 
-`status` for `fix` is `passes` (every veraPDF check passes), `improved` (something changed and something is left), `unchanged` (nothing changed and something is left), `unchecked` (veraPDF gave no result) or `failed` (nothing was written; `error` says why). `failed_before` and `failed_after` count failed rules, or are null without veraPDF. `verapdf` in `hello` is null when it was not found. `error` as an event ends the job.
+`status` for `fix` is `passes` (every veraPDF check passes), `improved` (something changed and something is left), `unchanged` (nothing changed and something is left), `unchecked` (veraPDF gave no result) or `failed` (nothing was written; `error` says why). When the name of an output was taken, the file is `failed`, its event also has `"name_taken": true`, and the next Fix in the app includes it under another name. `report` in `done` says that the job's report was written. `failed_before` and `failed_after` count failed rules, or are null without veraPDF. `verapdf` in `hello` is null when it was not found. `error` as an event ends the job.
 
 A job cancelled at once can end with `done` and no `hello`. A cancelled job removes the copy it was working on when that copy is new; a copy that replaced an earlier one stays, and it is complete.
 
@@ -68,6 +71,8 @@ The app shows the page of `pdfremedy review` in a frame with `sandbox="allow-scr
 ## Rules for the app
 
 - The original PDFs are never written to. Corrected copies go to a folder the person can see and change.
+- Copies do not go inside a folder the person added. A whole drive is the exception, because it may leave no place outside: its default folder is in Documents, and another folder on that drive may be chosen.
+- Clearing the list ends the right to replace its copies.
 - No network access at all: no update check, no telemetry.
 - The screen knows files by an id. Only Rust knows paths, and it opens only files that the person chose or that it wrote.
 - "Passes" always reads as passing the automatic checks. Automatic checks do not prove that a document is accessible.

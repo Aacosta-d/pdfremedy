@@ -110,7 +110,7 @@ def main():
                     lambda m: m.type == "error" and problems.append(f"console: {m.text}"),
                 )
 
-                def shot(name, keep=True):
+                def shot(name, keep=True, page=page, width=width, scheme=scheme):
                     page.mouse.move(0, 0)
                     page.evaluate("scrollTo(0, 0)")
                     page.wait_for_timeout(200)
@@ -125,6 +125,9 @@ def main():
 
                 page.goto(base + "/index.html")
                 shot("1-empty")
+                page.evaluate("__fake.looking()")
+                shot("1-looking")
+                page.goto(base + "/index.html")
                 page.click("#drop")
                 shot("2-list")
                 page.click("#primary")
@@ -134,6 +137,9 @@ def main():
                 page.locator(".more").nth(1).click()
                 page.locator(".more").nth(3).click()
                 shot("4-results")
+                # "nothing changed" still leaves a copy, which is not a "corrected PDF"
+                if page.get_by_role("button", name="Open copy").count() != 1:
+                    problems.append("no Open copy button for the unchanged file")
                 page.evaluate("__fake.questions('review.html')")
                 page.frame_locator("iframe").locator("body").wait_for()
                 shot("5-questions")

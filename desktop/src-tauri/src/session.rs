@@ -6,8 +6,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
 use serde::Serialize;
@@ -48,6 +48,12 @@ pub struct State {
     job: Option<Running>,
     /// True from the moment a job is being prepared until it has ended.
     busy: bool,
+    /// Work done outside the lock, "look" or "apply", and how to stop it.
+    preparing: Option<(&'static str, Arc<AtomicBool>)>,
+    /// Where copies go when a whole drive was chosen.
+    pub fallback: Option<PathBuf>,
+    /// Why nothing can be fixed: a part of the app is not there.
+    pub missing: Option<String>,
     lang: Option<String>,
     answers: Answers,
     pub draft: Option<Answers>,
@@ -101,6 +107,8 @@ pub struct FileView {
     left: Vec<String>,
     needs_answers: bool,
     has_copy: bool,
+    /// Failed because the name was taken: the next Fix includes it.
+    retry: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -127,6 +135,7 @@ pub struct Snapshot {
     output_locked: bool,
     job: Option<JobView>,
     no_verapdf: bool,
+    missing: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -199,6 +208,7 @@ fn view(entry: &Entry) -> FileView {
         left: result.map(|r| r.left.clone()).unwrap_or_default(),
         needs_answers: result.is_some_and(|r| r.needs_answers),
         has_copy: entry.output.is_some(),
+        retry: result.is_some_and(|r| r.name_taken),
     }
 }
 
@@ -234,13 +244,24 @@ impl State {
                 .output
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
-            output_locked: self.entries.iter().any(|e| e.result.is_some()),
-            job: self.job.as_ref().map(|j| JobView {
-                action: j.action,
-                done: j.done,
-                total: j.total,
-            }),
+            output_locked: self.output_locked(),
+            job: self
+                .job
+                .as_ref()
+                .map(|j| JobView {
+                    action: j.action,
+                    done: j.done,
+                    total: j.total,
+                })
+                .or_else(|| {
+                    self.preparing.as_ref().map(|(action, _)| JobView {
+                        action,
+                        done: 0,
+                        total: 0,
+                    })
+                }),
             no_verapdf: self.no_verapdf,
+            missing: self.missing.clone(),
         }
     }
 
@@ -258,9 +279,18 @@ impl State {
             .ok_or_else(|| "That file is not in the list.".into())
     }
 
+    /// Copies of one list go to one folder, unless that folder can no longer be used.
+    fn output_locked(&self) -> bool {
+        self.entries.iter().any(|e| e.result.is_some())
+            && self
+                .output
+                .as_ref()
+                .is_some_and(|o| files::output_allowed(o, &self.folders))
+    }
+
     pub fn check_output_open(&self) -> Result<(), String> {
         self.idle()?;
-        if self.entries.iter().any(|e| e.result.is_some()) {
+        if self.output_locked() {
             return Err("Clear the list to save copies somewhere else.".into());
         }
         Ok(())
@@ -302,19 +332,31 @@ impl State {
         self.page = None;
         self.no_verapdf = false;
         self.last_report = None;
+        // a new list must not replace the copies of the one before
+        self.written.clear();
         Ok(())
     }
 
-    fn add(&mut self, chosen: &[PathBuf]) -> Result<Added, String> {
-        self.idle()?;
-        let first = chosen.first().ok_or("Nothing was chosen.")?;
-        let output = self
-            .output
-            .clone()
-            .unwrap_or_else(|| files::default_output(first));
-        let listed: HashSet<_> = self.entries.iter().map(|e| e.input.clone()).collect();
-        let room = files::MAX_FILES.saturating_sub(self.entries.len());
-        let found = files::collect(chosen, &listed, &output, room);
+    /// Marks the app busy with work that is done without holding the lock.
+    fn prepare(&mut self, action: &'static str) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.busy = true;
+        self.preparing = Some((action, stop.clone()));
+        stop
+    }
+
+    /// Ends that work. False when it was cancelled and its result is not wanted.
+    fn prepared(&mut self, stop: &AtomicBool) -> bool {
+        if stop.load(Ordering::SeqCst) {
+            return false; // `cancel` has cleared the busy state already
+        }
+        self.preparing = None;
+        self.busy = false;
+        true
+    }
+
+    /// Takes into the list what a walk found.
+    fn listed(&mut self, output: PathBuf, found: files::Collected) -> Added {
         let added = found.files.len();
         for file in found.files {
             self.next_id += 1;
@@ -368,7 +410,7 @@ impl State {
         let said = notice.join(" ");
         let left_out =
             added == 0 || found.duplicates + found.not_pdf + found.unreadable > 0 || found.too_many;
-        Ok(Added {
+        Added {
             notice: if left_out {
                 said.clone()
             } else {
@@ -376,12 +418,17 @@ impl State {
             },
             said,
             snapshot: self.snapshot(),
-        })
+        }
     }
 
-    pub fn cancel(&self) {
+    pub fn cancel(&mut self) {
         if let Some(job) = &self.job {
             job.engine.cancel();
+        }
+        // at once, even if a folder on a network share is slow to answer
+        if let Some((_, stop)) = self.preparing.take() {
+            stop.store(true, Ordering::SeqCst);
+            self.busy = false;
         }
     }
 
@@ -451,6 +498,10 @@ impl State {
 
     /// The job for `ids`: which files, and for `fix`, where their copies and the report go.
     fn fix_job(&mut self, ids: &[String]) -> Result<Job, String> {
+        // before any folder is made
+        if let Some(missing) = &self.missing {
+            return Err(missing.clone());
+        }
         let folder = self
             .output
             .clone()
@@ -478,7 +529,7 @@ impl State {
         let mut job_files = Vec::new();
         for entry in self.entries.iter().filter(|e| ids.contains(&e.id)) {
             let output = match &entry.output {
-                Some(old) if outputs.free(old) => {
+                Some(old) if old.starts_with(&folder) && outputs.free(old) => {
                     outputs.reserve(old);
                     old.clone()
                 }
@@ -489,10 +540,13 @@ impl State {
             if let Some(parent) = output.parent() {
                 make(parent)?;
             }
+            let ours = self.written.get(&output);
+            let replace = ours.is_some_and(|stamp| files::stamp(&output) == Some(*stamp));
             job_files.push(JobFile {
                 id: entry.id.clone(),
                 input: entry.input.clone(),
                 output: Some(output),
+                replace,
             });
         }
         // every run gets a report of its own, so an earlier one is never lost
@@ -519,6 +573,7 @@ impl State {
                 id: e.id.clone(),
                 input: e.input.clone(),
                 output: None,
+                replace: false,
             })
             .collect();
         if job_files.is_empty() {
@@ -555,6 +610,12 @@ impl State {
                     self.written.insert(output.clone(), stamp);
                     entry.output = Some(output.clone());
                 }
+            } else if event.name_taken {
+                // what has that name now is not ours
+                self.written.remove(output);
+                if entry.output.as_ref() == Some(output) {
+                    entry.output = None;
+                }
             }
             entry.result = Some(event);
         }
@@ -568,20 +629,28 @@ impl State {
         for entry in &mut self.entries {
             entry.working = false;
         }
-        if let Some(report) = &job.report {
-            if let Some(stamp) = files::stamp(report) {
-                self.written.insert(report.clone(), stamp);
-                self.last_report = Some(report.clone());
-                for entry in &mut self.entries {
-                    let in_job = job.files.iter().any(|f| f.id == entry.id);
-                    if in_job && entry.result.is_some() {
-                        entry.report = Some(report.clone());
+        // a stopped job may have replaced a copy without saying so: it is still ours
+        if !matches!(outcome, Outcome::Done { .. }) {
+            for file in job.files.iter().filter(|f| f.replace) {
+                if let Some(output) = &file.output {
+                    if let Some(stamp) = files::stamp(output) {
+                        self.written.insert(output.clone(), stamp);
                     }
                 }
             }
         }
+        // only the engine knows that the file with the report's name is the one it wrote
+        if let (Some(report), Outcome::Done { report: true }) = (&job.report, outcome) {
+            self.last_report = Some(report.clone());
+            for entry in &mut self.entries {
+                let in_job = job.files.iter().any(|f| f.id == entry.id);
+                if in_job && entry.result.is_some() {
+                    entry.report = Some(report.clone());
+                }
+            }
+        }
         let page = job.page.as_ref()?;
-        if *outcome != Outcome::Done || !page.is_file() {
+        if !matches!(outcome, Outcome::Done { .. }) || !page.is_file() {
             return None;
         }
         self.page = Some((self.pages, page.clone()));
@@ -594,16 +663,93 @@ impl State {
     }
 }
 
-/// Adds what a dialog or a drop gave. None when the dialog was closed.
+impl Session {
+    /// Adds what a dialog or a drop gave. The folders are walked without holding the lock, after
+    /// `looking` was told so. None when it was cancelled.
+    pub fn add(
+        &self,
+        chosen: &[PathBuf],
+        looking: impl FnOnce(Snapshot),
+    ) -> Result<Option<Added>, String> {
+        let first = chosen.first().ok_or("Nothing was chosen.")?;
+        let (stop, output, fallback, listed, room, snapshot) = {
+            let mut state = self.lock();
+            state.idle()?;
+            let listed: HashSet<_> = state.entries.iter().map(|e| e.input.clone()).collect();
+            let room = files::MAX_FILES.saturating_sub(state.entries.len());
+            let stop = state.prepare("look");
+            let (output, fallback) = (state.output.clone(), state.fallback.clone());
+            (stop, output, fallback, listed, room, state.snapshot())
+        };
+        looking(snapshot);
+        let output = output.unwrap_or_else(|| files::default_output(first, fallback.as_deref()));
+        let found = files::collect(chosen, &listed, &output, room, &stop);
+        let mut state = self.lock();
+        if !state.prepared(&stop) {
+            return Ok(None);
+        }
+        Ok(Some(state.listed(output, found)))
+    }
+
+    /// Keeps the answers and fixes the files they are about again. False when no job was
+    /// started. `working` is told that the files are being read; `launch` starts the job.
+    pub fn apply(
+        &self,
+        text: &str,
+        working: impl FnOnce(Snapshot),
+        launch: impl FnOnce(&mut State, Job) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let newer = Answers::parse(text)?;
+        let (stop, asking, snapshot) = {
+            let mut state = self.lock();
+            state.idle()?;
+            state.draft = Some(newer.clone());
+            let asking: Vec<(String, PathBuf)> = state
+                .entries
+                .iter()
+                .filter(|e| e.result.as_ref().is_some_and(|r| r.needs_answers))
+                .map(|e| (e.id.clone(), e.input.clone()))
+                .collect();
+            (state.prepare("apply"), asking, state.snapshot())
+        };
+        working(snapshot);
+        // answers belong to file contents, not names; hashed without holding the lock
+        let answered = newer.answered();
+        let ids: Vec<String> = asking
+            .into_iter()
+            .filter(|(_, input)| {
+                !stop.load(Ordering::SeqCst)
+                    && sha256_of(input).is_ok_and(|hash| answered.contains(hash.as_str()))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        let mut state = self.lock();
+        if !state.prepared(&stop) || ids.is_empty() {
+            return Ok(false);
+        }
+        let mut merged = state.answers.clone();
+        merged.merge(&newer);
+        let before = std::mem::replace(&mut state.answers, merged);
+        let started = state.fix_job(&ids).and_then(|job| launch(&mut state, job));
+        if started.is_err() {
+            state.answers = before;
+        }
+        started.map(|()| true)
+    }
+}
+
+/// Adds what a dialog or a drop gave. None when nothing was chosen or it was cancelled.
 pub fn add(app: &AppHandle, chosen: Vec<PathBuf>) -> Result<Option<Added>, String> {
     if chosen.is_empty() {
         return Ok(None);
     }
-    app.state::<Session>().lock().add(&chosen).map(Some)
+    app.state::<Session>().add(&chosen, |snapshot| {
+        let _ = app.emit("busy", snapshot);
+    })
 }
 
 /// The bundled engine. A debug build also takes `PDFREMEDY_ENGINE`, a command line.
-fn engine_command(app: &AppHandle) -> Result<Command, String> {
+pub fn engine_command(app: &AppHandle) -> Result<Command, String> {
     let resources = app.path().resource_dir().map_err(|e| e.to_string())?;
     let resources = dunce::simplified(&resources);
     let from_env = std::env::var("PDFREMEDY_ENGINE")
@@ -694,7 +840,7 @@ fn launch(app: &AppHandle, state: &mut State, job: Job) -> Result<(), String> {
             return;
         }
         let (kind, message, detail) = match outcome {
-            Outcome::Done => ("done", None, None),
+            Outcome::Done { .. } => ("done", None, None),
             Outcome::Cancelled => ("cancelled", None, None),
             Outcome::Failed { message, detail } => ("error", Some(message), Some(detail)),
         };
@@ -728,7 +874,7 @@ pub fn start(app: &AppHandle, action: Action) -> Result<Snapshot, String> {
             let ids: Vec<String> = state
                 .entries
                 .iter()
-                .filter(|e| e.result.is_none())
+                .filter(|e| e.result.as_ref().is_none_or(|r| r.name_taken))
                 .map(|e| e.id.clone())
                 .collect();
             if ids.is_empty() {
@@ -742,37 +888,14 @@ pub fn start(app: &AppHandle, action: Action) -> Result<Snapshot, String> {
     Ok(state.snapshot())
 }
 
-/// Keeps the answers and fixes the files they are about again.
-pub fn apply(app: &AppHandle, text: &str) -> Result<bool, String> {
-    let newer = Answers::parse(text)?;
-    let session = app.state::<Session>();
-    let asking: Vec<(String, PathBuf)> = {
-        let mut state = session.lock();
-        state.idle()?;
-        state.draft = Some(newer.clone());
-        state
-            .entries
-            .iter()
-            .filter(|e| e.result.as_ref().is_some_and(|r| r.needs_answers))
-            .map(|e| (e.id.clone(), e.input.clone()))
-            .collect()
-    };
-    // answers belong to file contents, not names; hashed without holding the lock
-    let answered = newer.answered();
-    let ids: Vec<String> = asking
-        .into_iter()
-        .filter(|(_, input)| sha256_of(input).is_ok_and(|hash| answered.contains(hash.as_str())))
-        .map(|(id, _)| id)
-        .collect();
-    if ids.is_empty() {
-        return Ok(false);
-    }
-    let mut state = session.lock();
-    state.idle()?;
-    state.answers.merge(&newer);
-    let job = state.fix_job(&ids)?;
-    launch(app, &mut state, job)?;
-    Ok(true)
+pub fn apply(app: &AppHandle, answers: &str) -> Result<bool, String> {
+    app.state::<Session>().apply(
+        answers,
+        |snapshot| {
+            let _ = app.emit("busy", snapshot);
+        },
+        |state, job| launch(app, state, job),
+    )
 }
 
 #[cfg(test)]
@@ -787,15 +910,23 @@ mod tests {
             fs::write(docs.join(name), name).unwrap();
         }
         let session = Session::new().unwrap();
-        session.lock().add(std::slice::from_ref(&docs)).unwrap();
+        add(&session, &docs);
         (dir, session, docs)
+    }
+
+    fn add(session: &Session, path: &Path) {
+        session.add(&[path.to_path_buf()], |_| {}).unwrap().unwrap();
     }
 
     /// Runs a fix job through the fake engine, as `launch` does.
     fn run(state: &mut State, ids: &[&str]) -> Vec<PathBuf> {
+        run_fake(state, ids, "normal")
+    }
+
+    fn run_fake(state: &mut State, ids: &[&str], mode: &str) -> Vec<PathBuf> {
         let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
         let job = state.fix_job(&ids).unwrap();
-        let (engine, events) = Engine::start(crate::engine::tests::fake("normal"), &job).unwrap();
+        let (engine, events) = Engine::start(crate::engine::tests::fake(mode), &job).unwrap();
         state.job = Some(Running {
             engine: engine.clone(),
             action: job.action,
@@ -848,6 +979,148 @@ mod tests {
         assert!(state
             .set_output(docs.parent().unwrap().join("else"))
             .is_ok());
+    }
+
+    #[test]
+    fn a_new_list_keeps_the_copies_of_the_one_before() {
+        let (_dir, session, docs) = session(&["a.pdf"]);
+        let out = docs.parent().unwrap().join(files::OUTPUT_NAME);
+        assert_eq!(run(&mut session.lock(), &["1"]), [out.join("a.pdf")]);
+        session.lock().clear().unwrap();
+        add(&session, &docs);
+        assert_eq!(run(&mut session.lock(), &["2"]), [out.join("a (2).pdf")]);
+        // removing the last row clears the list too
+        let mut state = session.lock();
+        state.entries[0].result = None;
+        state.remove("2").unwrap();
+        assert!(state.written.is_empty());
+    }
+
+    #[test]
+    fn a_file_that_takes_the_name_is_kept_and_another_name_is_chosen() {
+        let (_dir, session, docs) = session(&["a.pdf"]);
+        let out = docs.parent().unwrap().join(files::OUTPUT_NAME);
+        let mut state = session.lock();
+        run_fake(&mut state, &["1"], "intrude");
+        let view = state.snapshot();
+        assert!(view.files[0].retry && !view.files[0].has_copy);
+        assert_eq!(view.files[0].state, "failed");
+        assert_eq!(view.report_id, None);
+        assert!(state.report_of("1").is_err());
+        for name in ["a.pdf", "pdfremedy-report.html"] {
+            assert_eq!(fs::read_to_string(out.join(name)).unwrap(), "theirs");
+        }
+        assert_eq!(run(&mut state, &["1"]), [out.join("a (2).pdf")]);
+        assert!(!state.snapshot().files[0].retry);
+        assert!(state.report_of("1").is_ok());
+        assert_eq!(fs::read_to_string(out.join("a.pdf")).unwrap(), "theirs");
+    }
+
+    #[test]
+    fn only_our_own_unchanged_copies_may_be_replaced() {
+        let (_dir, session, _docs) = session(&["a.pdf"]);
+        let mut state = session.lock();
+        let ids = ["1".to_string()];
+        assert!(!state.fix_job(&ids).unwrap().files[0].replace);
+        let copy = run(&mut state, &["1"]).remove(0);
+        assert!(state.fix_job(&ids).unwrap().files[0].replace);
+        fs::write(copy, "changed by hand").unwrap();
+        assert!(!state.fix_job(&ids).unwrap().files[0].replace);
+    }
+
+    #[test]
+    fn a_copy_replaced_by_a_cancelled_job_is_still_ours() {
+        let (_dir, session, _docs) = session(&["a.pdf"]);
+        let mut state = session.lock();
+        let copy = run(&mut state, &["1"]).remove(0);
+        let job = state.fix_job(&["1".to_string()]).unwrap();
+        // the engine replaced the copy, then was stopped before it said so
+        fs::write(&copy, "the new copy, longer than the old one").unwrap();
+        state.finish(&job, &Outcome::Cancelled);
+        assert_eq!(run(&mut state, &["1"]), [copy]);
+    }
+
+    #[test]
+    fn the_folder_can_be_changed_when_it_can_no_longer_be_used() {
+        let (_dir, session, docs) = session(&["a.pdf"]);
+        let root = docs.parent().unwrap().to_path_buf();
+        // one file first: its default folder is next to it, inside `docs`
+        session.lock().clear().unwrap();
+        add(&session, &docs.join("a.pdf"));
+        let first = run(&mut session.lock(), &["2"]);
+        assert_eq!(first, [docs.join(files::OUTPUT_NAME).join("a.pdf")]);
+        fs::write(docs.join("b.pdf"), "b").unwrap();
+        add(&session, &docs);
+        let mut state = session.lock();
+        let waiting = state.entries.last().unwrap().id.clone();
+        assert!(state.fix_job(&[waiting]).is_err());
+        assert!(!state.snapshot().output_locked);
+        state.set_output(root.join("else")).unwrap();
+        assert!(state.snapshot().output_locked);
+        // the earlier copy stays; a new run for that file writes to the new folder
+        assert_eq!(run(&mut state, &["2"]), [root.join("else").join("a.pdf")]);
+        assert!(first[0].is_file());
+    }
+
+    #[test]
+    fn folders_are_walked_without_the_lock_and_the_walk_can_be_cancelled() {
+        let (_dir, session, docs) = session(&[]);
+        fs::write(docs.join("a.pdf"), "a").unwrap();
+        let added = session.add(std::slice::from_ref(&docs), |snapshot| {
+            assert_eq!(snapshot.job.unwrap().action, "look");
+            let mut state = session.0.try_lock().expect("the lock is free");
+            assert!(state.clear().is_err());
+            assert!(!state.close(), "the window may close at once");
+            assert!(state.snapshot().job.is_none());
+        });
+        assert!(added.unwrap().is_none());
+        assert!(session.lock().entries.is_empty());
+        add(&session, &docs);
+    }
+
+    fn answers_for(path: &Path) -> String {
+        format!(
+            r#"{{"schema_version":1,"files":[{{"sha256":"{}","name":"ask.pdf","title":"T"}}]}}"#,
+            sha256_of(path).unwrap()
+        )
+    }
+
+    #[test]
+    fn applying_answers_keeps_the_app_busy() {
+        let (_dir, session, docs) = session(&["ask.pdf"]);
+        run(&mut session.lock(), &["1"]);
+        let text = answers_for(&docs.join("ask.pdf"));
+        let busy = |snapshot: Snapshot| {
+            assert_eq!(snapshot.job.unwrap().action, "apply");
+            assert!(session.lock().clear().is_err());
+        };
+        // a job that does not start leaves the answers as they were
+        let failed = session.apply(&text, busy, |_, _| Err("no engine".into()));
+        assert!(failed.is_err());
+        assert!(session.lock().answers.files.is_empty());
+        session.lock().idle().unwrap();
+        let cancelled = session.apply(
+            &text,
+            |_| session.lock().cancel(),
+            |_, _| panic!("nothing may start"),
+        );
+        assert_eq!(cancelled, Ok(false));
+        session.lock().idle().unwrap();
+        let started = session.apply(&text, busy, |_, job| {
+            assert_eq!(job.files.len(), 1);
+            Ok(())
+        });
+        assert_eq!(started, Ok(true));
+        assert_eq!(session.lock().answers.files.len(), 1);
+    }
+
+    #[test]
+    fn a_missing_engine_leaves_no_folder_behind() {
+        let (_dir, session, docs) = session(&["a.pdf"]);
+        let mut state = session.lock();
+        state.missing = Some("Part of the app is missing: the engine.".into());
+        assert!(state.fix_job(&["1".to_string()]).is_err());
+        assert!(!docs.parent().unwrap().join(files::OUTPUT_NAME).exists());
     }
 
     #[test]

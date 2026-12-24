@@ -4,7 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
+
+use unicode_normalization::UnicodeNormalization;
 
 pub const MAX_FILES: usize = 5_000;
 /// Folder entries looked at in one go, so that choosing a whole disk ends.
@@ -52,12 +55,14 @@ fn is_pdf(path: &Path) -> bool {
 }
 
 /// Adds the PDFs under `chosen` to what is already listed. Symlinks inside folders are not
-/// followed, `output` is not walked into, and no more than `room` files are taken.
+/// followed, `output` is not walked into, and no more than `room` files are taken. Setting
+/// `stop` ends the walk at the next entry.
 pub fn collect(
     chosen: &[PathBuf],
     listed: &HashSet<PathBuf>,
     output: &Path,
     room: usize,
+    stop: &AtomicBool,
 ) -> Collected {
     let mut out = Collected::default();
     let mut seen = listed.clone();
@@ -75,6 +80,7 @@ pub fn collect(
                 &mut entries,
                 &mut seen,
                 &mut out,
+                stop,
             );
         } else if is_pdf(&path) && path.is_file() {
             let name = PathBuf::from(path.file_name().unwrap_or_default());
@@ -106,6 +112,7 @@ fn add(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // the running totals of one recursion
 fn walk(
     root: &Path,
     folder: &Path,
@@ -114,6 +121,7 @@ fn walk(
     entries: &mut usize,
     seen: &mut HashSet<PathBuf>,
     out: &mut Collected,
+    stop: &AtomicBool,
 ) {
     let Ok(read) = fs::read_dir(folder) else {
         out.unreadable += 1;
@@ -122,6 +130,9 @@ fn walk(
     let mut children: Vec<_> = read.filter_map(Result::ok).collect();
     children.sort_by_key(|c| c.file_name());
     for child in children {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
         *entries += 1;
         if out.too_many || *entries > MAX_ENTRIES {
             out.too_many = true;
@@ -131,7 +142,7 @@ fn walk(
         // the type of the entry itself: a symlink is neither a folder nor a file here
         match child.file_type() {
             Ok(t) if t.is_dir() && path != output => {
-                walk(root, &path, output, room, entries, seen, out)
+                walk(root, &path, output, room, entries, seen, out, stop)
             }
             Ok(t) if t.is_file() && is_pdf(&path) => {
                 let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
@@ -142,16 +153,21 @@ fn walk(
     }
 }
 
-/// "Accessible copies" next to the first thing chosen.
-pub fn default_output(first: &Path) -> PathBuf {
+/// "Accessible copies" next to the first thing chosen. A whole drive has nothing next to it:
+/// then it goes in `fallback` (the Documents folder).
+pub fn default_output(first: &Path, fallback: Option<&Path>) -> PathBuf {
     let first = canonical(first);
-    first.parent().unwrap_or(&first).join(OUTPUT_NAME)
+    let beside = first.parent().or(fallback).unwrap_or(&first);
+    beside.join(OUTPUT_NAME)
 }
 
-/// False when `output` is one of the chosen folders or inside one.
+/// False when `output` is one of the chosen folders or inside one. A whole drive that was
+/// added only rules out itself: otherwise there might be nowhere left to save to.
 pub fn output_allowed(output: &Path, folders: &[PathBuf]) -> bool {
     let output = resolve(output);
-    !folders.iter().any(|folder| output.starts_with(folder))
+    !folders.iter().any(|folder| {
+        output == *folder || (folder.parent().is_some() && output.starts_with(folder))
+    })
 }
 
 /// `wanted`, moved out of the chosen folders when it falls inside one. A folder that is
@@ -206,12 +222,14 @@ pub type Written = HashMap<PathBuf, Stamp>;
 pub struct Outputs<'a> {
     written: &'a Written,
     inputs: &'a HashSet<PathBuf>,
-    /// Lower case, because some file systems take `A.pdf` and `a.pdf` for the same file.
+    /// Keys, because some file systems take `A.pdf` and `a.pdf` for the same file.
     taken: HashSet<String>,
 }
 
+/// NFC and lower case, as `_identity` in the engine compares names.
 fn key(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase()
+    let composed: String = path.to_string_lossy().nfc().collect();
+    composed.to_lowercase()
 }
 
 impl<'a> Outputs<'a> {
@@ -291,6 +309,7 @@ mod tests {
             &HashSet::new(),
             &docs.join(OUTPUT_NAME),
             MAX_FILES,
+            &AtomicBool::new(false),
         );
         assert_eq!(names(&found), ["B.PDF", "a.pdf", "sub/deep/c.pdf"]);
         assert_eq!(found.folders, [docs]);
@@ -309,10 +328,12 @@ mod tests {
             &listed,
             &root.join("o"),
             9,
+            &AtomicBool::new(false),
         );
         assert_eq!(names(&found), ["b.pdf"]);
         assert_eq!((found.duplicates, found.not_pdf), (2, 1));
-        let capped = collect(&[root.join("d")], &HashSet::new(), &root.join("o"), 1);
+        let go = AtomicBool::new(false);
+        let capped = collect(&[root.join("d")], &HashSet::new(), &root.join("o"), 1, &go);
         assert_eq!(names(&capped), ["a.pdf"]);
         assert!(capped.too_many);
     }
@@ -327,7 +348,14 @@ mod tests {
         symlink(root.join("elsewhere"), root.join("docs/link")).unwrap();
         symlink(root.join("elsewhere/x.pdf"), root.join("docs/x.pdf")).unwrap();
         symlink(root.join("docs"), root.join("docs/loop")).unwrap();
-        let found = collect(&[root.join("docs")], &HashSet::new(), &root.join("o"), 9);
+        let go = AtomicBool::new(false);
+        let found = collect(
+            &[root.join("docs")],
+            &HashSet::new(),
+            &root.join("o"),
+            9,
+            &go,
+        );
         assert_eq!(names(&found), ["a.pdf"]);
     }
 
@@ -336,12 +364,51 @@ mod tests {
         let (_dir, root) = temp();
         let docs = root.join("docs");
         let file = touch(&docs.join("a.pdf"), "a");
-        assert_eq!(default_output(&file), docs.join(OUTPUT_NAME));
-        assert_eq!(default_output(&docs), root.join(OUTPUT_NAME));
+        assert_eq!(default_output(&file, None), docs.join(OUTPUT_NAME));
+        assert_eq!(default_output(&docs, None), root.join(OUTPUT_NAME));
         let folders = [docs.clone()];
         assert!(output_allowed(&root.join(OUTPUT_NAME), &folders));
         assert!(!output_allowed(&docs, &folders));
         assert!(!output_allowed(&docs.join("new/deeper"), &folders));
+    }
+
+    #[test]
+    fn a_whole_drive_saves_to_the_documents_folder() {
+        let (_dir, root) = temp();
+        let drive = root.ancestors().last().unwrap().to_path_buf();
+        let out = default_output(&drive, Some(&root));
+        assert_eq!(out, root.join(OUTPUT_NAME));
+        let folders = [drive.clone()];
+        assert!(output_allowed(&out, &folders));
+        assert!(!output_allowed(&drive, &folders));
+        assert_eq!(outside(out.clone(), &folders), out);
+    }
+
+    #[test]
+    fn a_stopped_walk_takes_nothing_more() {
+        let (_dir, root) = temp();
+        touch(&root.join("docs/a.pdf"), "a");
+        let stop = AtomicBool::new(true);
+        let found = collect(
+            &[root.join("docs")],
+            &HashSet::new(),
+            &root.join("o"),
+            9,
+            &stop,
+        );
+        assert!(found.files.is_empty());
+    }
+
+    #[test]
+    fn names_that_look_the_same_collide_and_others_do_not() {
+        let (_dir, root) = temp();
+        let (written, inputs) = (Written::new(), HashSet::new());
+        let mut outputs = Outputs::new(&written, &inputs);
+        let mut choose = |name: &str| outputs.choose(&root, Path::new(name)).unwrap();
+        assert_eq!(choose("\u{e9}.pdf"), root.join("\u{e9}.pdf"));
+        assert_eq!(choose("E\u{301}.pdf"), root.join("E\u{301} (2).pdf"));
+        assert_eq!(choose("Stra\u{df}e.pdf"), root.join("Stra\u{df}e.pdf"));
+        assert_eq!(choose("Strasse.pdf"), root.join("Strasse.pdf"));
     }
 
     #[test]

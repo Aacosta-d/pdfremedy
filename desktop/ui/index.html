@@ -19,6 +19,7 @@
     <span class="drop-hint">or drop files and folders here</span>
   </button>
   <button type="button" class="button" id="start-folder">Choose a folder</button>
+  <p class="notice warn missing" role="alert" hidden></p>
   <p class="promise">Your original files are never changed, and nothing leaves this computer.</p>
 </main>
 
@@ -32,7 +33,7 @@
     </div>
   </header>
 
-  <div class="options">
+  <div class="options" id="options">
     <div class="option">
       <label for="lang">Document language</label>
       <select id="lang" name="lang" aria-describedby="lang-hint">
@@ -72,6 +73,7 @@
     <button type="button" class="button" id="report" hidden>Open report</button>
   </div>
 
+  <p class="notice warn missing" role="alert" hidden></p>
   <p class="notice" id="notice" hidden></p>
   <div class="problem" id="problem" role="alert" hidden>
     <p id="problem-text"></p>

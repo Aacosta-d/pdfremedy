@@ -89,7 +89,7 @@ def test_fix_writes_copies_a_report_and_events(tmp_path: Path) -> None:
     assert any("document language to 'en'" in s for s in good["fixed"])
     assert good["needs_answers"] is True  # no title stands out on the page
     assert failed["status"] == "failed" and failed["error"] and not failed["needs_answers"]
-    assert events[5] == {"event": "done", "cancelled": False}
+    assert events[5] == {"event": "done", "cancelled": False, "report": True}
     assert one.read_bytes() == before
     assert sorted(p.name for p in out.iterdir()) == ["report.html", "ñ.pdf"]
     assert "veraPDF was not found" in (out / "report.html").read_text(encoding="utf-8")
@@ -296,3 +296,112 @@ def test_a_crash_while_looking_for_questions_does_not_lose_the_file(
     file = next(e for e in events if e["event"] == "file")
     assert file["status"] != "failed" and file["needs_answers"] is True
     assert dst.is_file()
+
+
+# never over a file the job did not write ----------------------------------------------
+
+
+NAME_TAKEN = (
+    "A file with this name appeared in the folder. Fix it again to save it under another name."
+)
+
+
+def test_an_output_is_not_replaced_unless_the_job_says_so(tmp_path: Path) -> None:
+    src = english_pdf(tmp_path / "a.pdf")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "a.pdf").write_bytes(b"theirs")
+    (out / "r.html").write_bytes(b"their report")
+    job = fix_job(("1", src, out / "a.pdf"), report=str(out / "r.html"))
+    events, code = run(job)
+    file = next(e for e in events if e["event"] == "file")
+    assert file["status"] == "failed" and file["name_taken"] is True
+    assert file["error"] == NAME_TAKEN
+    assert events[-1] == {"event": "done", "cancelled": False, "report": False}
+    assert code == 0
+    assert (out / "a.pdf").read_bytes() == b"theirs"
+    assert (out / "r.html").read_bytes() == b"their report"
+    assert sorted(p.name for p in out.iterdir()) == ["a.pdf", "r.html"]
+
+
+def test_an_output_is_replaced_when_the_job_says_so(tmp_path: Path) -> None:
+    src = english_pdf(tmp_path / "a.pdf")
+    dst = tmp_path / "out" / "a.pdf"
+    dst.parent.mkdir()
+    dst.write_bytes(b"ours, from before")
+    job = fix_job(("1", src, dst), report=str(dst.parent / "r.html"))
+    job["files"][0]["replace"] = True
+    events, _ = run(job)
+    assert next(e for e in events if e["event"] == "file")["status"] != "failed"
+    assert events[-1]["report"] is True
+    assert dst.read_bytes().startswith(b"%PDF")
+    job["files"][0]["replace"] = "yes"
+    assert_refused(job, "replace")
+
+
+@pytest.mark.parametrize("hard_links", [True, False])
+def test_publishing_a_new_file_never_clobbers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hard_links: bool
+) -> None:
+    from pdfremedy import isolated
+
+    def no_links(*args: object) -> None:
+        raise PermissionError("no hard links here")
+
+    if not hard_links:
+        monkeypatch.setattr(os, "link", no_links)
+    tmp, dst = tmp_path / "tmp", tmp_path / "dst"
+    tmp.write_text("new")
+    isolated.publish_new(tmp, dst)
+    assert dst.read_text() == "new" and not tmp.exists() and dst.stat().st_nlink == 1
+    tmp.write_text("newer")
+    with pytest.raises(isolated.NameTaken):
+        isolated.publish_new(tmp, dst)
+    assert dst.read_text() == "new"
+
+
+class Intrudes:
+    """A veraPDF stand-in during whose run someone else's file takes the output's name."""
+
+    def __init__(self, dst: Path, then: BaseException | None = None) -> None:
+        self.dst, self.then = dst, then
+
+    def __call__(self, file: Path, target: Path, changed: bool) -> Any:
+        from pdfremedy import report
+
+        other = self.dst.with_name("other")
+        other.write_bytes(b"theirs")
+        other.replace(self.dst)
+        if self.then is not None:
+            raise self.then
+        return report.Verification(False)
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_file_that_takes_the_name_during_the_job_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancelled: bool
+) -> None:
+    from pdfremedy import cancel
+
+    dst = tmp_path / "out" / "a.pdf"
+    then = cancel.Cancelled() if cancelled else None
+    monkeypatch.setattr(cli, "_verify", Intrudes(dst, then))
+    src = english_pdf(tmp_path / "a.pdf")
+    _, events = run_here(json.dumps(fix_job(("1", src, dst))).encode() + b"\n")
+    assert dst.read_bytes() == b"theirs"
+    if not cancelled:
+        file = next(e for e in events if e["event"] == "file")
+        assert file["status"] == "failed" and file["error"] == NAME_TAKEN
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_names_differ_as_the_file_system_and_the_app_see_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    from pdfremedy import engine
+
+    monkeypatch.setattr(engine.sys, "platform", platform)
+    name = engine._identity
+    assert not name(tmp_path / "Stra\u00dfe.pdf") & name(tmp_path / "Strasse.pdf")
+    assert name(tmp_path / "A.pdf") & name(tmp_path / "a.pdf")
+    assert name(tmp_path / "\u00e9.pdf") & name(tmp_path / "e\u0301.pdf")

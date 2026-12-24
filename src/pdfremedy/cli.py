@@ -14,6 +14,7 @@ import os
 import stat
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -25,6 +26,7 @@ import typer
 from pdfremedy import (
     __version__,
     answers,
+    cancel,
     declare,
     fixes,
     folder,
@@ -175,6 +177,20 @@ def _passes(skip: list[str]) -> list[Pass]:
     return [make() for name, make in registry.items() if name not in skip]
 
 
+NAME_TAKEN = (
+    "A file with this name appeared in the folder. Fix it again to save it under another name."
+)
+
+
+def _file_id(path: Path) -> tuple[int, int, int, int] | None:
+    """Changes when another file takes the name, or the file is written to."""
+    try:
+        s = path.lstat()
+    except OSError:
+        return None
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns
+
+
 def _classify(e: Exception, file: Path) -> tuple[str, int]:
     """A message and an exit code for an error raised while processing ``file``."""
     if isinstance(e, Rejected):
@@ -184,6 +200,8 @@ def _classify(e: Exception, file: Path) -> tuple[str, int]:
             f"cannot read {file} as a PDF: {str(e).splitlines()[0] if str(e) else 'invalid'}",
             EXIT_ERROR,
         )
+    if isinstance(e, isolated.NameTaken):
+        return NAME_TAKEN, EXIT_ERROR
     if isinstance(e, OSError):
         return f"{e.strerror or 'I/O error'}: {e.filename or ''}".strip(), EXIT_ERROR
     if isinstance(e, ValueError):
@@ -243,7 +261,11 @@ def _verify(file: Path, target: Path, changed: bool) -> report.Verification:
 
 
 def _declare(
-    result: PipelineResult, v: report.Verification, target: Path, run: declare.Run
+    result: PipelineResult,
+    v: report.Verification,
+    target: Path,
+    run: declare.Run,
+    still_ours: Callable[[], bool] = lambda: True,
 ) -> tuple[PipelineResult, report.Verification]:
     """Add the PDF/UA identifier to ``target`` if nothing else fails and nothing is pending."""
     if v.after is None or v.error is not None:
@@ -252,7 +274,8 @@ def _declare(
         return result, v
 
     def validate(path: Path) -> verapdf.VeraResult | None:
-        return _vera(path)[2]
+        after = _vera(path)[2]
+        return after if still_ours() else None  # never written over someone else's file
 
     after = declare.declare(target, run, validate)
     if after is None:
@@ -492,8 +515,11 @@ def _fix_one(
     timeout: float | None,
     verify: bool,
     declarer: isolated.Worker | None,
+    *,
+    clobber: bool = True,
 ) -> folder.FileOutcome:
-    """Fix one file of a folder. An error is recorded, not raised."""
+    """Fix one file of a folder. An error is recorded, not raised. Without ``clobber`` no
+    file that this call did not write is replaced or removed."""
     why = _unsafe_destination(out_dir, dst)
     if why is not None:
         return folder.FileOutcome(rel, EXIT_ERROR, error=f"not written, {why}.")
@@ -505,7 +531,9 @@ def _fix_one(
             missing = missing.parent
         dst.parent.mkdir(parents=True, exist_ok=True)
         options = _options(lang, None, found)
-        result = settle(worker.run(src, dst, options=options, limits=limits, timeout=timeout))
+        result = settle(
+            worker.run(src, dst, options=options, limits=limits, timeout=timeout, clobber=clobber)
+        )
     except BaseException as e:
         for d in made:  # deepest first; leave no empty folders behind
             with contextlib.suppress(OSError):
@@ -514,20 +542,35 @@ def _fix_one(
             raise
         message, code = _classify(e, Path(rel))
         return folder.FileOutcome(rel, code, error=message)
-    v = _verify(src, dst, result.changed) if verify else report.Verification(False)
-    if declarer is not None:
+    mine = None if clobber else _file_id(dst)
 
-        def run(a: Path, b: Path) -> PipelineResult:
-            return declarer.run(a, b, options=Options(), limits=limits, timeout=timeout)
+    def still_ours() -> bool:
+        return mine is None or _file_id(dst) == mine
 
-        result, v = _declare(result, v, dst, run)
+    try:
+        v = _verify(src, dst, result.changed) if verify else report.Verification(False)
+        if not still_ours():
+            return folder.FileOutcome(rel, EXIT_ERROR, error=NAME_TAKEN)
+        if declarer is not None:
+
+            def run(a: Path, b: Path) -> PipelineResult:
+                return declarer.run(a, b, options=Options(), limits=limits, timeout=timeout)
+
+            result, v = _declare(result, v, dst, run, still_ours)
+    except cancel.Cancelled:
+        # a new copy that nobody will be told about does not stay
+        if mine is not None and still_ours():
+            with contextlib.suppress(OSError):
+                dst.unlink()
+        raise
     code = EXIT_REMAINS if _remains(result, v) else EXIT_OK
     return folder.FileOutcome(rel, code, result, v)
 
 
-def _write_report(page: Path, text: str) -> None:
+def _write_report(page: Path, text: str, clobber: bool = True) -> None:
     """Write the report to a temp file next to ``page`` and move it into place, so a symbolic
-    link at ``page`` is replaced, not followed."""
+    link at ``page`` is replaced, not followed. Without ``clobber`` anything at ``page`` stays
+    and :class:`isolated.NameTaken` is raised."""
     fd, name = tempfile.mkstemp(dir=page.parent, prefix=".pdfremedy-", suffix=".tmp")
     tmp = Path(name)
     try:
@@ -537,7 +580,10 @@ def _write_report(page: Path, text: str) -> None:
             umask = os.umask(0)
             os.umask(umask)
             tmp.chmod(stat.S_IMODE(0o666 & ~umask))
-        tmp.replace(page)
+        if clobber:
+            tmp.replace(page)
+        else:
+            isolated.publish_new(tmp, page)
     except BaseException:
         with contextlib.suppress(OSError):
             tmp.unlink()

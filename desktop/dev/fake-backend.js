@@ -8,6 +8,7 @@
       {
         id: String(id), name, folder, state, error: null, changed: false, failed_before: null,
         failed_after: null, fixed: [], left: [], needs_answers: false, has_copy: false,
+        retry: false,
       },
       more
     );
@@ -45,6 +46,7 @@
     output_locked: state.files.some((f) => !["waiting", "working"].includes(f.state)),
     job: state.job,
     no_verapdf: false,
+    missing: null,
   });
   const emit = (name, payload) => (listeners[name] || []).forEach((cb) => cb({ payload }));
   const commands = {
@@ -65,6 +67,11 @@
     event: { listen: async (name, cb) => (listeners[name] = listeners[name] || []).push(cb) },
   };
   window.__fake = {
+    looking() {
+      state.files = [];
+      state.job = { action: "look", done: 0, total: 0 };
+      emit("busy", snapshot());
+    },
     progress() {
       const all = results();
       state.files = [all[0], all[1], file(3, ...names[2], "working"), ...waiting().slice(3)];

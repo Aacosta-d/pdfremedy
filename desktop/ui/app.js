@@ -6,13 +6,14 @@
 
   let files = [];
   let report = null; // the id of a file in the latest report
-  let job = null; // {action, done, total}
+  let job = null; // {action, done, total}; "look" and "apply" prepare one
   let output = null;
   let locked = false;
   let noChecker = false;
   let seq = 0;
   let stopped = false; // the last run was cancelled
   let cancelling = false;
+  let gaveUp = false; // cancelled while still preparing
   let started = 0;
   let spoken = 0;
   let frame = null; // the questions page, kept until a file is fixed again
@@ -56,7 +57,7 @@
     switch (file.state) {
       case "waiting":
         // no label before a run, or after one that did not get to this file
-        return job ? "Waiting" : "";
+        return job && !preparing() ? "Waiting" : "";
       case "working":
         return job && job.action === "review" ? "Reading" : "Working";
       case "passes":
@@ -105,7 +106,7 @@
       );
     }
     const buttons = element("div", "", "buttons");
-    if (file.has_copy) buttons.append(action("Open corrected PDF", "open_copy", file.id));
+    if (file.has_copy) buttons.append(action(file.changed ? "Open corrected PDF" : "Open copy", "open_copy", file.id));
     if (buttons.children.length) box.append(buttons);
   }
 
@@ -184,6 +185,9 @@
 
   const waiting = () => files.filter((f) => f.state === "waiting").length;
   const asking = () => files.filter((f) => f.needs_answers).length;
+  // what the next Fix takes: also the files whose copy found its name taken
+  const toFix = () => files.filter((f) => f.state === "waiting" || f.retry).length;
+  const preparing = () => Boolean(job) && (job.action === "look" || job.action === "apply");
 
   // The counts of a run, the most useful first: [icon, words].
   function summaryLines() {
@@ -230,7 +234,7 @@
 
   function primaryAction() {
     if (job) return { label: cancelling ? "Cancelling…" : "Cancel", run: cancel };
-    const todo = waiting();
+    const todo = toFix();
     if (todo) return { label: "Fix " + plural(todo, "PDF", "PDFs"), run: fix };
     if (asking()) return { label: "Answer questions", run: questions };
     return { label: "Open folder", run: () => run("open_folder") };
@@ -245,19 +249,25 @@
     primary.setAttribute("aria-disabled", String(Boolean(job && cancelling)));
 
     $("progress").hidden = !job;
-    if (job) {
+    if (preparing()) {
+      $("progress-text").textContent = job.action === "look" ? "Looking for PDFs" : "Reading your PDFs";
+      $("bar").removeAttribute("value"); // how long it takes is not known
+    } else if (job) {
       const label = job.action === "review" ? "Preparing questions, " : "";
       $("progress-text").textContent = label + job.done + " of " + job.total;
       $("bar").max = job.total;
       $("bar").value = job.done;
     }
+    $("options").hidden = !files.length;
     $("folder").hidden = Boolean(job) || main.label === "Open folder" || !files.some((f) => f.has_copy);
     $("report").hidden = Boolean(job) || !report;
 
     for (const id of ["add-files", "add-folder", "clear"]) {
       $(id).setAttribute("aria-disabled", String(Boolean(job)));
     }
-    $("lang").disabled = Boolean(job) || locked;
+    // one language for the whole list
+    const ran = files.some((f) => f.state !== "waiting" && f.state !== "working");
+    $("lang").disabled = Boolean(job) || ran;
     $("change").setAttribute("aria-disabled", String(Boolean(job) || locked));
     $("out").textContent = output || "";
     $("out-hint").hidden = !locked || Boolean(job);
@@ -284,6 +294,10 @@
     output = snapshot.output;
     locked = snapshot.output_locked;
     noChecker = snapshot.no_verapdf;
+    for (const node of document.querySelectorAll(".missing")) {
+      node.textContent = snapshot.missing || "";
+      node.hidden = !snapshot.missing;
+    }
     if (!files.length) {
       frame = null;
       $("frame").textContent = "";
@@ -291,9 +305,10 @@
     }
     if (current() !== "questions" || !files.length) {
       const was = current();
-      show(files.length ? "list" : "start");
+      const listed = files.length || job;
+      show(listed ? "list" : "start");
       if (was !== current()) {
-        if (files.length) $("primary").focus();
+        if (listed) $("primary").focus();
         else $("drop").focus();
       }
     }
@@ -317,6 +332,12 @@
     if (job) return;
     const added = await run(command);
     if (added) received(added);
+  }
+
+  // the app is at work on something that is not a run yet
+  function busy(snapshot) {
+    apply(snapshot);
+    if (preparing() && snapshot.job.action === "look") announce("Looking for PDFs.");
   }
 
   function received(added) {
@@ -351,18 +372,22 @@
   }
 
   async function fix() {
-    begin(waiting(), "Fixing");
+    begin(toFix(), "Fixing");
     const snapshot = await run("start_fix", { lang: $("lang").value || null });
     if (snapshot) apply(snapshot);
   }
 
-  function cancel() {
+  async function cancel() {
     // the same button started the run: a double click must not stop it again
     if (cancelling || Date.now() - started < 600) return;
-    cancelling = true;
+    // preparing stops at once; a run takes a moment and ends with "ended"
+    const atOnce = preparing();
+    if (atOnce) gaveUp = true;
+    else cancelling = true;
     paintBar();
     announce("Cancelling.");
-    run("cancel");
+    const snapshot = await run("cancel");
+    if (atOnce && snapshot) apply(snapshot);
   }
 
   async function questions() {
@@ -402,9 +427,10 @@
     } else if (type === "pdfremedy-answers") {
       leaveQuestions();
       begin(asking(), "Applying your answers to");
+      gaveUp = false;
       const running = await run("apply_answers", { answers: JSON.stringify(answers) });
-      if (running === true) apply(await invoke("snapshot"));
-      else if (running === false) notice("There were no answers to apply.");
+      apply(await invoke("snapshot"));
+      if (running === false && !gaveUp) notice("There were no answers to apply.");
     }
   });
 
@@ -449,6 +475,8 @@
       announce("Finished. " + spokenSummary());
     }
   });
+
+  tauri.event.listen("busy", ({ payload }) => busy(payload));
 
   tauri.event.listen("added", ({ payload }) => {
     if (payload) received(payload);

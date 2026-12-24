@@ -108,8 +108,10 @@ async fn start_review(app: AppHandle) -> Reply<Snapshot> {
 }
 
 #[tauri::command]
-fn cancel(session: State<'_, Session>) {
-    session.lock().cancel();
+fn cancel(session: State<'_, Session>) -> Snapshot {
+    let mut state = session.lock();
+    state.cancel();
+    state.snapshot()
 }
 
 #[tauri::command]
@@ -197,7 +199,18 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            app.manage(Session::new()?);
+            let session = Session::new()?;
+            {
+                let mut state = session.lock();
+                let paths = app.path();
+                state.fallback = paths
+                    .document_dir()
+                    .ok()
+                    .filter(|p| p.is_dir())
+                    .or_else(|| paths.home_dir().ok());
+                state.missing = session::engine_command(app.handle()).err();
+            }
+            app.manage(session);
             Ok(())
         })
         .register_uri_scheme_protocol(SCHEME, |context, request| {
