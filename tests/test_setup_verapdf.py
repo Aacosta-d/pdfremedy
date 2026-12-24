@@ -147,8 +147,9 @@ def fake_downloads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str,
         "https://example.org/installer.zip": installer.read_bytes(),
         "https://example.org/LICENSE.MPL": b"licence",
     }
-    items = [pinned(url, data) for url, data in files.items()]
-    monkeypatch.setattr(setup_verapdf, "downloads", lambda: items)
+    java_item, *rest = [pinned(url, data) for url, data in files.items()]
+    monkeypatch.setattr(setup_verapdf, "java_download", lambda: java_item)
+    monkeypatch.setattr(setup_verapdf, "verapdf_downloads", lambda: rest)
     serve(monkeypatch, files)
     monkeypatch.delenv(verapdf.ENV_VAR, raising=False)
     return files
@@ -174,6 +175,25 @@ def test_install_find_and_remove(fake_downloads: dict[str, bytes]) -> None:
     assert [p.name for p in target.parent.iterdir()] == ["verapdf"]  # no temporary folders
     assert runner.invoke(app, ["setup-verapdf", "--remove"]).exit_code == 0
     assert not target.exists() and target.parent.is_dir()
+
+
+@posix_only
+def test_put_verapdf_alone_for_a_build_with_its_own_java(
+    fake_downloads: dict[str, bytes], tmp_path: Path
+) -> None:
+    java = tmp_path / "own-java"
+    java.write_text(FAKE_JAVA)
+    java.chmod(0o755)
+    target = tmp_path / "bundle" / "verapdf"
+    setup_verapdf.put_verapdf(java, target)
+    assert sorted(p.name for p in target.iterdir()) == [
+        "LICENSE.MPL",
+        "SOURCE.txt",
+        "verapdf-cli.jar",
+    ]
+    source = (target / "SOURCE.txt").read_text(encoding="utf-8")
+    assert "veraPDF-apps" in source and "Temurin" not in source
+    assert [p.name for p in target.parent.iterdir()] == ["verapdf"]  # no temporary folders
 
 
 def test_nothing_is_downloaded_without_a_yes(

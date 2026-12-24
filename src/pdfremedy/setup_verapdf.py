@@ -113,7 +113,8 @@ _SOURCE = f"""veraPDF {VERAPDF_VERSION} command line, used under the Mozilla Pub
 (LICENSE.MPL). It is also offered under the GNU General Public License 3 or later.
 Source: https://github.com/veraPDF/veraPDF-apps/tree/v{VERAPDF_VERSION}
 Installer it was taken from: {INSTALLER.url}
-
+"""
+_JAVA_SOURCE = f"""
 java/ is the Eclipse Temurin {JAVA_VERSION} runtime from Adoptium. Its licences are in
 java/legal and its notices in java/NOTICE.
 Source: https://github.com/adoptium/jdk21u
@@ -133,8 +134,12 @@ def java_download() -> Download:
     return found
 
 
+def verapdf_downloads() -> list[Download]:
+    return [INSTALLER, LICENSE]
+
+
 def downloads() -> list[Download]:
-    return [java_download(), INSTALLER, LICENSE]
+    return [java_download(), *verapdf_downloads()]
 
 
 def fetch(item: Download, folder: Path) -> Path:
@@ -265,6 +270,29 @@ def _install_verapdf(java: Path, installer: Path, work: Path) -> Path:
     return jar
 
 
+def put_verapdf(java: Path, target: Path, say: Callable[[str], None] = lambda _: None) -> None:
+    """Put ``verapdf-cli.jar``, ``LICENSE.MPL`` and ``SOURCE.txt`` into ``target``.
+
+    ``java`` is the program that runs veraPDF's installer; it is not copied. ``target`` is
+    created if needed. ``setup-verapdf`` uses this, and so can a build that brings its own Java
+    (the desktop bundle). Downloads are checked like all others. Raises :class:`SetupError`.
+    """
+    target = target.absolute()
+    target.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".verapdf-") as tmp:
+        work = Path(tmp)
+        got: list[Path] = []
+        for item in verapdf_downloads():
+            say(f"Downloading {item.name}")
+            got.append(fetch(item, work))
+        installer, licence = got
+        say("Installing veraPDF")
+        jar = _install_verapdf(java.absolute(), installer, work)
+        shutil.copyfile(jar, target / verapdf.JAR)
+        shutil.copyfile(licence, target / "LICENSE.MPL")
+        (target / "SOURCE.txt").write_text(_SOURCE, encoding="utf-8")
+
+
 def _ours(folder: Path) -> bool:
     return not folder.is_symlink() and folder.is_dir() and (folder / MARKER).is_file()
 
@@ -276,26 +304,21 @@ def _check_target(target: Path) -> None:
 
 def install(target: Path, say: Callable[[str], None]) -> None:
     """Download, check and install into ``target``, replacing an earlier install."""
-    items = downloads()
+    java = java_download()
     _check_target(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=target.parent, prefix=".verapdf-"))
     try:
-        got: list[Path] = []
-        for item in items:
-            say(f"Downloading {item.name}")
-            got.append(fetch(item, work))
-        java_archive, installer, licence = got
         new = work / "new"
         new.mkdir()
+        say(f"Downloading {java.name}")
+        archive = fetch(java, work)
         say("Unpacking Java")
-        extract(java_archive, work / "jre")
+        extract(archive, work / "jre")
         _java_home(work / "jre").rename(new / "java")
-        say("Installing veraPDF")
-        jar = _install_verapdf(verapdf.java_in(new), installer, work)
-        shutil.copyfile(jar, new / verapdf.JAR)
-        shutil.copyfile(licence, new / "LICENSE.MPL")
-        (new / "SOURCE.txt").write_text(_SOURCE, encoding="utf-8")
+        put_verapdf(verapdf.java_in(new), new, say)
+        with (new / "SOURCE.txt").open("a", encoding="utf-8") as f:
+            f.write(_JAVA_SOURCE)
         (new / MARKER).write_text("made by pdfremedy setup-verapdf\n", encoding="utf-8")
         if verapdf.version(str(new)) is None:
             raise SetupError("the installed veraPDF does not run on this computer")
