@@ -26,6 +26,8 @@ The engine is about 11,000 lines on top of pikepdf (qpdf), pdfminer.six and pdfi
 | Java runtime made with `jlink` | 56 MB |
 | veraPDF command-line jar | 16 MB |
 
+The Linux package built from these is 150 MB to download.
+
 - The packaged engine starts in 0.5 s and runs `fix` and `review`, child processes included.
 - veraPDF on the trimmed runtime gave the same result as on the full JDK for 45 of 45 corpus files. A runtime with fewer modules failed, so the module list is fixed in the build script.
 
