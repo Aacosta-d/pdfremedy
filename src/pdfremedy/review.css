@@ -54,9 +54,9 @@ ol.order li:focus-within{border-color:#0b4fb3;border-width:2px}
 .what{margin:0 0 .35rem;overflow-wrap:anywhere}
 .pos{font-weight:700;font-variant-numeric:tabular-nums}
 .moves,.jump{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
-.jump{margin-left:auto}
+.jump{margin-left:auto;flex-wrap:nowrap}
 .jump label{margin:0}
-.jump input{font:inherit;width:4.5rem;min-height:2.75rem;padding:.3rem .5rem;
+.jump input{font:inherit;width:4rem;min-height:2.75rem;padding:.3rem .5rem;
 border:2px solid #6b7280;border-radius:.3rem}
 .moves button{min-width:2.75rem}
 .moves button[aria-disabled=true]{border-color:#6b7280;color:#4b5563;border-style:dashed}

@@ -97,7 +97,7 @@ def _writable(pdf: pikepdf.Pdf, page: PagePlan) -> bool:
 def _questions(pdf: pikepdf.Pdf, plan: DocumentPlan) -> tuple[tuple[OrderQuestion, ...], str]:
     """The questions to put to a person, or why none are: tagging is all or nothing, so they
     are worth asking only if answering them all would tag the file."""
-    if not plan.questions:
+    if not any(p.order_doubt for p in plan.pages):
         return (), ""
     asked = {q.page for q in plan.questions}
     for page in plan.refused_pages:

@@ -17,14 +17,16 @@ import pikepdf
 
 from pdfremedy.core.model import MAX_ORDER_BLOCKS
 from pdfremedy.fixes._linktext import Rect
-from pdfremedy.fixes._tagplan_blocks import Block
+from pdfremedy.fixes._tagplan_blocks import Block, Piece
 
 MAX_TEXT_SHOWN = 160  # characters of a block shown in the list
 SHORT_LINE = 25  # characters: a column of lines shorter than this is labels or cells
 PAIRED_LINES = 3  # lines of two blocks side by side that sit on the same baselines
 SAME_LINE = 0.3  # of the font size: how far apart the bottoms of two paired lines may be
+MAX_ASKED_FIGURES = 10  # more drawings than this: a logo or a chart drawn in pieces
 NUMBER_BLOCKS = 3  # blocks of bare numbers in one column: numbered lines, or table cells
 VIEW_TOL = 1.0  # points
+WORD_GAP = 0.15  # of the font size: a wider gap between two pieces of a line is a space
 _NUMBERS = re.compile(r"\d{1,4}(?: \d{1,4})*")
 
 Box = tuple[float, float, float, float]
@@ -53,9 +55,21 @@ def shown(plan: Any) -> list[Block]:
 
 
 def block_text(b: Block) -> str:
-    """The text of a block in the order it will be read, its attached fragments included."""
-    got = " ".join(p.text for u in b.units for _, p in u.pieces if p.text)
-    return " ".join((got or b.text).split())
+    """The text of a block in the order it will be read, its attached fragments included.
+    Pieces of one line that touch are one word."""
+    out = ""
+    last: tuple[int, Piece] | None = None
+    for u in b.units:
+        for li, p in u.pieces:
+            if not p.text:
+                continue
+            if last is not None and (
+                li != last[0] or p.bbox[0] - last[1].bbox[2] > WORD_GAP * b.size
+            ):
+                out += " "
+            out += p.text
+            last = (li, p)
+    return " ".join((out or b.text).split())
 
 
 def _line_lengths(b: Block) -> list[int]:
@@ -68,9 +82,13 @@ def _paired(a: Block, b: Block) -> bool:
     if not (a.bbox[2] <= b.bbox[0] or b.bbox[2] <= a.bbox[0]):
         return False
     bottoms = [line.bbox[1] for line in b.line_data]
-    pairs = sum(
-        any(abs(line.bbox[1] - y) <= SAME_LINE * a.size for y in bottoms) for line in a.line_data
-    )
+    pairs = 0
+    last: float | None = None
+    for y in sorted(line.bbox[1] for line in a.line_data):
+        if last is not None and y - last <= SAME_LINE * a.size:
+            continue  # pieces of one row count once
+        last = y
+        pairs += any(abs(y - o) <= SAME_LINE * a.size for o in bottoms)
     if pairs < PAIRED_LINES:
         return False
     return any(sorted(n)[len(n) // 2] < SHORT_LINE for n in (_line_lengths(a), _line_lengths(b)))
@@ -92,6 +110,11 @@ def ask_problem(plan: Any) -> str | None:
         return "there are not two blocks to put in order"
     if len(blocks) > MAX_ORDER_BLOCKS:
         return f"the page has more than {MAX_ORDER_BLOCKS} blocks of text"
+    if len(plan.figures) > MAX_ASKED_FIGURES:
+        return (
+            f"the page has more than {MAX_ASKED_FIGURES} separate drawings, which a screen "
+            "reader would announce one by one"
+        )
     if any(f.bbox is None for f in plan.figures):
         return "the page has a drawing whose place is not known"
     texts = [block_text(b) for b in blocks]

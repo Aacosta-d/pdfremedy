@@ -11,7 +11,7 @@ this order.
 |---|---|
 | `lang` | Sets the document language from `--lang`, an existing valid value, or detection. Detection abstains unless nearly all the text agrees. |
 | `title` | Keeps a good title. Otherwise it writes the one you give with `--title`. A title that stands out on page 1 is only suggested in the report, never written. Keeps `dc:title` and `Info/Title` equal, keeps titles in other languages, and sets `DisplayDocTitle`. Needs a language. |
-| `tag-basic` | Tags untagged PDFs, only when every page passes strict checks: text blocks must read top to bottom (or in clean columns) in the order the file draws them, with no overlapping or rotated text. It writes paragraphs, up to three heading levels, bulleted and numbered lists, figures (without inventing alternative text) and artifacts for repeated headers, footers, page numbers and rules. It adds only marked-content operators, checks that removing them gives back the original content, and leaves the whole file alone if any page is refused. Needs a document language. |
+| `tag-basic` | Tags untagged PDFs, only when every page passes strict checks: text blocks must read top to bottom (or in clean columns) in the order the file draws them, with no overlapping or rotated text. It writes paragraphs, up to three heading levels, bulleted and numbered lists, figures (without inventing alternative text) and artifacts for repeated headers, footers, page numbers and rules. It adds only marked-content operators, checks that removing them gives back the original content, and leaves the whole file alone if any page is refused. Needs a document language. When the reading order is the only doubt, a person can confirm it with `review` (below). |
 | `marked` | Sets `/Marked true` only when there is a structure tree and all page text is already in marked content. |
 | `tabs-order` | Sets `/Tabs /S` on pages with annotations, in tagged documents only. |
 | `cidset` | Removes `/CIDSet` from CID font descriptors. Files that claim PDF/A-1 are skipped. |
@@ -123,7 +123,7 @@ JSON document with an entry per file.
 
 ## Questions for a person
 
-Some things only a person can decide: a title, the language when it cannot be detected, and what each picture tells the reader.
+Some things only a person can decide: a title, the language when it cannot be detected, what each picture tells the reader, and sometimes the reading order of a page in an untagged file.
 
 ```sh
 pdfremedy review reports/ -o review.html --recursive      # writes no PDF
@@ -138,5 +138,20 @@ pdfremedy fix reports/ -o fixed/ --recursive --answers answers.json
 - An entry is used only for the file whose SHA-256 it holds. A file that changed since the review gets nothing from it, and this is reported.
 - A description becomes the picture's alternative text. "Decorative" turns the picture into an artifact, only when its element holds nothing but page content of its own; otherwise it is left for you. The page looks the same and the text extracts the same.
 - `--lang` and `--title` win over the answers.
+- A confirmed reading order lets `tag-basic` tag the page in that order (see "Reading order" below).
 - When an answered language lets `fix` tag an untagged document, new pictures appear. Run `review` again with `--answers answers.json`: the page keeps your earlier answers and adds the new questions.
 - The PDF/UA identifier is added under the rules above. A file tagged by `tag-basic` never gets it.
+
+### Reading order
+
+Reading order is the order in which a screen reader reads the blocks of text on a page. `tag-basic` refuses a page when it cannot show that the order in the file is right. When that is the only thing wrong, `review` shows the page with numbered blocks and the same blocks as a list. Move the blocks until the list reads like the page, then tick "I checked this order against the page". Without the tick nothing is saved for that page.
+
+A file is only asked about, and only tagged, if every refused page can be settled this way. Otherwise the report says which page and why. A page is not asked when it has more than 40 blocks or more than 10 drawings, text on top of text, a table or numbered lines that were split by column, or text that cannot be read. A file with more than 10 doubtful pages is not asked.
+
+In `answers.json` a file entry can hold:
+
+```json
+"orders": [{"page": 1, "id": "<64 hexadecimal characters>", "order": [2, 3, 1]}]
+```
+
+`order` lists the block numbers of the question in reading order, each once. `id` ties the answer to the page as it was asked: if the page or the way it is split into blocks changes, the answer is reported and not applied. See [ADR 0013](decisions/0013-reading-order-from-a-person.md).

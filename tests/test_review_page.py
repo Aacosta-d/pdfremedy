@@ -12,10 +12,15 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import pikepdf
 import pytest
 from builders import EN, StructDoc, add_page, new_pdf, paragraph, save, text_at, text_ops
-from pikepdf import Array, Dictionary, Name
+from pikepdf import Array, Dictionary, Name, String
 from test_review import draw, image, invoke
+
+from pdfremedy import review_html
+from pdfremedy.core.model import Context
+from pdfremedy.fixes._tagplan import plan_document
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -196,7 +201,6 @@ def test_every_control_works_from_the_keyboard(page: Any) -> None:
 
 
 def test_inside_the_app_the_answers_go_to_the_window_around_it(tmp_path: Path) -> None:
-    from pdfremedy import review_html
 
     file = review_html.ReviewFile("a.pdf", "0" * 64, ask_title=True)
     html = review_html.render([file], "a.pdf", False, embedded=True)
@@ -226,4 +230,146 @@ def test_inside_the_app_the_answers_go_to_the_window_around_it(tmp_path: Path) -
         sent = app.evaluate("got.find(m => m.type === 'pdfremedy-answers').answers")
         assert sent["files"][0]["title"] == "Bus timetable"
         assert app.evaluate("got.some(m => m.type === 'pdfremedy-draft')")
+        browser.close()
+
+
+# the reading-order question -----------------------------------------------------------
+
+
+@pytest.fixture
+def order_page(tmp_path: Path) -> Path:
+    """One untagged page with eight short paragraphs, drawn from the bottom up."""
+    pdf = new_pdf()
+    add_page(pdf, "".join(text_at(60, 200 + 50 * i, f"Paragraph {8 - i} here") for i in range(8)))
+    pdf.Root.Lang = String("en")
+    src = save(pdf, tmp_path / "in.pdf")
+    out = tmp_path / "order.html"
+    invoke("review", src, "-o", out)
+    return out
+
+
+@pytest.fixture
+def order_tab(order_page: Path) -> Iterator[Any]:
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch()
+        tab = browser.new_page(viewport={"width": 390, "height": 700}, accept_downloads=True)
+        problems: list[str] = []
+        tab.on("console", lambda m: problems.append(m.text))
+        tab.on("pageerror", lambda e: problems.append(str(e)))
+        tab.goto(order_page.as_uri())
+        yield tab
+        assert not problems
+        browser.close()
+
+
+def blocks(tab: Any) -> list[int]:
+    return tab.locator("ol.order > li").evaluate_all("x => x.map(l => +l.dataset.n)")
+
+
+def test_moving_keeps_the_focus_says_where_it_went_and_unticks(order_tab: Any) -> None:
+    order_tab.locator("input.confirm").check()
+    up = order_tab.locator('li[data-n="3"] button.up')
+    up.focus()
+    up.press("Enter")
+    up.press("Enter")
+    assert blocks(order_tab)[:3] == [3, 1, 2]
+    assert up.evaluate("e => e === document.activeElement")
+    assert "position 1 of 8" in order_tab.locator("#status").inner_text()
+    assert not order_tab.locator("input.confirm").is_checked()
+    assert order_tab.locator("#count").inner_text() == "0 of 2 answered"
+    up.press("Enter")  # already first
+    assert blocks(order_tab)[0] == 3
+    assert "already at position 1" in order_tab.locator("#status").inner_text()
+    numbers = order_tab.locator('g.badge[data-n="3"] text').text_content()
+    assert numbers == "1"
+
+
+def test_a_position_can_be_typed(order_tab: Any) -> None:
+    field = order_tab.locator('li[data-n="1"] input.to')
+    field.fill("5")
+    field.press("Enter")
+    assert blocks(order_tab) == [2, 3, 4, 5, 1, 6, 7, 8]
+    assert field.evaluate("e => e === document.activeElement")
+    field.fill("99")
+    field.press("Enter")
+    assert "from 1 to 8" in order_tab.locator("#status").inner_text()
+
+
+def test_no_tick_no_answer_and_a_tick_saves_the_order(order_tab: Any) -> None:
+    order_tab.locator('li[data-n="8"] button.up').click()
+    assert saved(order_tab, lambda: order_tab.click("#save"))["files"] == []
+    order_tab.locator("input.confirm").check()
+    (entry,) = saved(order_tab, lambda: order_tab.click("#save"))["files"]
+    (order,) = entry["orders"]
+    assert order["page"] == 1 and order["order"] == [1, 2, 3, 4, 5, 6, 8, 7]
+    assert order_tab.locator("#count").inner_text() == "1 of 2 answered"
+
+
+def test_the_order_is_kept_in_the_draft_and_loaded_from_a_file(
+    order_tab: Any, tmp_path: Path
+) -> None:
+    order_tab.locator('li[data-n="2"] button.up').click()
+    order_tab.locator("input.confirm").check()
+    data = saved(order_tab, lambda: order_tab.click("#save"))
+    order_tab.reload()
+    assert blocks(order_tab)[:2] == [2, 1] and order_tab.locator("input.confirm").is_checked()
+    order_tab.evaluate("localStorage.clear()")
+    order_tab.reload()
+    assert blocks(order_tab)[:2] == [1, 2] and not order_tab.locator("input.confirm").is_checked()
+    file = tmp_path / "answers.json"
+    file.write_text(json.dumps(data))
+    order_tab.locator("#load").set_input_files(str(file))
+    order_tab.wait_for_function("document.querySelector('input.confirm').checked")
+    assert blocks(order_tab)[:2] == [2, 1]
+    # an answer for another split of the page is not put in
+    data["files"][0]["orders"][0]["id"] = "0" * 64
+    file.write_text(json.dumps(data))
+    order_tab.locator("#load").set_input_files(str(file))
+    order_tab.wait_for_function("document.querySelector('#status').textContent.includes('not on')")
+
+
+def test_order_controls_are_large_enough_and_fit_a_phone(order_tab: Any) -> None:
+    small = order_tab.evaluate(
+        "[...document.querySelectorAll('fieldset button, input.to, label.check')]"
+        ".filter(e => e.offsetHeight < 44 || e.offsetWidth < 44).length"
+    )
+    assert small == 0
+    assert order_tab.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    order_tab.locator("button.zoom").click()
+    assert order_tab.locator(".sheet.zoomed").count() == 1
+    assert order_tab.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_the_embedded_page_drafts_fills_and_sends_an_order(
+    order_page: Path, tmp_path: Path
+) -> None:
+    sha = order_page.read_text(encoding="utf-8").split('data-sha="')[1][:64]
+    with pikepdf.open(order_page.parent / "in.pdf") as pdf:
+        (q,) = plan_document(pdf, Context(order_page.parent / "in.pdf")).questions
+    file = review_html.ReviewFile("in.pdf", sha, orders=(q,))
+    frame = tmp_path / "frame.html"
+    frame.write_text(review_html.render([file], "in.pdf", False, embedded=True), encoding="utf-8")
+    host = tmp_path / "host.html"
+    host.write_text(
+        "<script>window.got=[];addEventListener('message',e=>got.push(e.data))</script>"
+        '<iframe sandbox="allow-scripts" src="frame.html" width="390" height="700"></iframe>',
+        encoding="utf-8",
+    )
+    order = {"page": 1, "id": q.id, "order": [2, 1, 3, 4, 5, 6, 7, 8]}
+    fill = {"schema_version": 1, "files": [{"sha256": sha, "name": "in.pdf", "orders": [order]}]}
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch()
+        tab = browser.new_page()
+        tab.goto(host.as_uri())
+        tab.wait_for_function("got.some(m => m.type === 'pdfremedy-ready')")
+        tab.evaluate("a => frames[0].postMessage({type:'pdfremedy-fill', answers:a}, '*')", fill)
+        inner = tab.frame_locator("iframe")
+        inner.locator("#count", has_text="1 of 1 answered").wait_for()
+        inner.locator('li[data-n="3"] button.up').click()
+        tab.wait_for_function("got.some(m => m.type === 'pdfremedy-draft')")
+        inner.locator("input.confirm").check()
+        inner.locator("#save").click()
+        tab.wait_for_function("got.some(m => m.type === 'pdfremedy-answers')")
+        (sent,) = tab.evaluate("got.filter(m => m.type === 'pdfremedy-answers')[0].answers.files")
+        assert sent["orders"][0]["order"] == [2, 3, 1, 4, 5, 6, 7, 8]
         browser.close()
