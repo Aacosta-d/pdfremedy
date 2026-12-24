@@ -173,7 +173,7 @@ def render_check_rules(v: Verification, fixable: Iterable[str]) -> list[str]:
     if not v.available:
         return [
             "veraPDF was not found, so only pdfremedy's own checks ran. "
-            "Install veraPDF to also list the failing PDF/UA-1 rules."
+            "To also list the failing PDF/UA-1 rules, run: pdfremedy setup-verapdf"
         ]
     if v.error is not None or v.before is None:
         return [f"veraPDF could not check the file: {clean(v.error or 'no result')}"]
@@ -192,7 +192,10 @@ def render_check_rules(v: Verification, fixable: Iterable[str]) -> list[str]:
 
 def render_verification(v: Verification) -> list[str]:
     if not v.available:
-        return ["veraPDF was not found; the output was not verified."]
+        return [
+            "veraPDF was not found; the output was not verified. "
+            "To install it, run: pdfremedy setup-verapdf"
+        ]
     if v.error is not None or v.before is None:
         return [f"veraPDF could not verify the output: {clean(v.error or 'no result')}"]
     after = v.after or v.before

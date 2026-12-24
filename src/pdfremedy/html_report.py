@@ -244,7 +244,7 @@ def _vera_sentence(info: RunInfo) -> str:
         )
     return (
         "veraPDF was not found on this computer. This report does not say whether any "
-        "file passes. Install veraPDF to get that check."
+        "file passes. To get that check, run: pdfremedy setup-verapdf"
     )
 
 

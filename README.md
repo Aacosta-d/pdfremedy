@@ -22,9 +22,17 @@ pdfremedy check report.pdf               # what is wrong; writes nothing
 pdfremedy fix report.pdf -o fixed.pdf    # writes a new file; the original stays as it is
 ```
 
-Install [veraPDF](https://verapdf.org/) too if you can (it needs Java). With it, `check` lists the
-failed rules and `fix` counts failures before and after. Without it `fix` still works, but
-nothing confirms the result, and the PDF/UA identifier, which a file needs to pass, is not added.
+Get [veraPDF](https://verapdf.org/) too if you can. With it, `check` lists the failed rules and
+`fix` counts failures before and after. Without it `fix` still works, but nothing confirms the
+result, and the PDF/UA identifier, which a file needs to pass, is not added.
+
+```sh
+pdfremedy setup-verapdf            # asks first; downloads veraPDF and the Java it needs
+pdfremedy setup-verapdf --remove   # deletes them again
+```
+
+The files go into your own data folder, so no administrator rights are needed. If `verapdf` is
+already on your `PATH`, you can skip this step.
 
 ## A whole folder, with your answers
 

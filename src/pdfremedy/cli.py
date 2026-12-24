@@ -32,6 +32,7 @@ from pdfremedy import (
     isolated,
     report,
     review_html,
+    setup_verapdf,
     verapdf,
 )
 from pdfremedy.core.guards import Limits, check_size
@@ -775,6 +776,51 @@ def _review_entry(
     made = _review_one(path, name, sha, previous, worker, lang, limits, timeout)
     seen[sha] = name
     return made
+
+
+def _mb(size: int) -> str:
+    return f"{size / 1_000_000:.1f} MB"
+
+
+@app.command("setup-verapdf")
+def setup_verapdf_command(
+    yes: bool = typer.Option(False, "--yes", help="Do not ask before downloading."),
+    remove: bool = typer.Option(False, "--remove", help="Delete what this command installed."),
+) -> None:
+    """Download veraPDF and the Java it needs into your own data folder."""
+    try:
+        target = verapdf.installed_home()
+        if remove:
+            if setup_verapdf.remove(target):
+                typer.echo(f"Removed {target}.")
+            else:
+                typer.echo(f"There is nothing to remove: {target} does not exist.")
+            return
+        items = setup_verapdf.downloads()
+        typer.echo(
+            f"This installs veraPDF {setup_verapdf.VERAPDF_VERSION}, which checks PDF/UA, and "
+            f"the Java runtime it needs (Eclipse Temurin {setup_verapdf.JAVA_VERSION}).\n"
+            "It downloads:"
+        )
+        for item in items:
+            typer.echo(f"  {_mb(item.size):>9}  {item.url}")
+        typer.echo(
+            f"Total download: {_mb(sum(i.size for i in items))}. It uses about 200 MB on disk.\n"
+            f"Target folder: {target}\n"
+            "No administrator rights are needed. veraPDF is used under the Mozilla Public "
+            "License 2.0, Java under the GPL 2.0 with the Classpath Exception."
+        )
+        if not yes and not typer.confirm("Download and install?"):
+            _fail("nothing was downloaded.")
+        setup_verapdf.install(target, typer.echo)
+    except setup_verapdf.SetupError as e:
+        _fail(f"{e}.")
+    except OSError as e:
+        _fail(f"{e.strerror or e}: {e.filename or ''}")
+    typer.echo(f"veraPDF is installed in {target}. pdfremedy now uses it.")
+    for name in (verapdf.ENV_VAR, verapdf.HOME_ENV_VAR):
+        if os.environ.get(name):
+            typer.echo(f"Note: {name} is set, so pdfremedy uses that veraPDF instead.")
 
 
 @app.command(hidden=True)

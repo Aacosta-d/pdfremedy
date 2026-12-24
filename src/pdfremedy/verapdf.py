@@ -248,7 +248,7 @@ def validate(
     """
     exe = launcher or find()
     if exe is None:
-        raise VeraError("veraPDF was not found")
+        raise VeraError("veraPDF was not found; run: pdfremedy setup-verapdf")
     p = Path(path)
     try:
         return _run(exe, p, DEFAULT_XMX, timeout)
