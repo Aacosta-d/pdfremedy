@@ -101,7 +101,6 @@ pub struct FileView {
     left: Vec<String>,
     needs_answers: bool,
     has_copy: bool,
-    has_report: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -132,6 +131,9 @@ pub struct Snapshot {
 
 #[derive(Serialize, Clone)]
 pub struct Added {
+    /// Read to screen readers.
+    pub said: String,
+    /// Shown on the screen: empty unless something was left out.
     pub notice: String,
     pub snapshot: Snapshot,
 }
@@ -197,7 +199,6 @@ fn view(entry: &Entry) -> FileView {
         left: result.map(|r| r.left.clone()).unwrap_or_default(),
         needs_answers: result.is_some_and(|r| r.needs_answers),
         has_copy: entry.output.is_some(),
-        has_report: entry.report.is_some(),
     }
 }
 
@@ -364,8 +365,16 @@ impl State {
                     .into(),
             );
         }
+        let said = notice.join(" ");
+        let left_out =
+            added == 0 || found.duplicates + found.not_pdf + found.unreadable > 0 || found.too_many;
         Ok(Added {
-            notice: notice.join(" "),
+            notice: if left_out {
+                said.clone()
+            } else {
+                String::new()
+            },
+            said,
             snapshot: self.snapshot(),
         })
     }
@@ -813,7 +822,8 @@ mod tests {
         let first = run(&mut state, &["1", "2"]);
         assert_eq!(first, [out.join("ask.pdf"), out.join("plain (2).pdf")]);
         let view = state.snapshot();
-        assert!(view.files[0].needs_answers && view.files[0].has_copy && view.files[0].has_report);
+        assert!(view.files[0].needs_answers && view.files[0].has_copy);
+        assert_eq!(view.report_id.as_deref(), Some("1"));
         assert!(view.output_locked);
 
         // the second round replaces this session's copy and writes a new report

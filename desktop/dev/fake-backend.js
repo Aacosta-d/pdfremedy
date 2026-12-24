@@ -8,7 +8,6 @@
       {
         id: String(id), name, folder, state, error: null, changed: false, failed_before: null,
         failed_after: null, fixed: [], left: [], needs_answers: false, has_copy: false,
-        has_report: false,
       },
       more
     );
@@ -22,7 +21,7 @@
   ];
   const waiting = () => names.map(([n, f], i) => file(i + 1, n, f, "waiting"));
   const fixed = ["Set the document language to 'en' (detected).", "Page 1, page 2: Added descriptions to links."];
-  const done = { changed: true, has_copy: true, has_report: true, fixed, failed_before: 5 };
+  const done = { changed: true, has_copy: true, fixed, failed_before: 5 };
   const results = () => [
     file(1, ...names[0], "passes", { ...done, failed_after: 0 }),
     file(2, ...names[1], "improved", {
@@ -31,16 +30,16 @@
     }),
     file(3, ...names[2], "improved", { ...done, failed_after: 1, left: ["A font is not embedded."] }),
     file(4, ...names[3], "unchanged", {
-      has_copy: true, has_report: true, failed_before: 4, failed_after: 4,
+      has_copy: true, failed_before: 4, failed_after: 4,
       left: ["The document has no tags and its reading order could not be proven."],
     }),
-    file(5, ...names[4], "failed", { error: "The file is password-protected.", has_report: true }),
-    file(6, ...names[5], "unchecked", { changed: true, has_copy: true, has_report: true, fixed }),
+    file(5, ...names[4], "failed", { error: "The file is password-protected." }),
+    file(6, ...names[5], "unchecked", { changed: true, has_copy: true, fixed }),
   ];
   const state = { files: [], job: null };
   const snapshot = () => ({
     seq: seq++,
-    report_id: state.files.some((f) => f.has_report) ? "1" : null,
+    report_id: state.files.some((f) => !["waiting", "working"].includes(f.state)) ? "1" : null,
     files: state.files,
     output: state.files.length ? "/home/maria/Documents/Accessible copies" : null,
     output_locked: state.files.some((f) => !["waiting", "working"].includes(f.state)),
@@ -52,7 +51,7 @@
     snapshot,
     choose_files() {
       state.files = waiting();
-      return { notice: "Added 6 PDFs.", snapshot: snapshot() };
+      return { said: "Added 6 PDFs.", notice: "", snapshot: snapshot() };
     },
     start_fix() {
       state.job = { action: "fix", done: 0, total: state.files.length };

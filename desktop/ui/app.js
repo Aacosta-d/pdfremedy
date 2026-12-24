@@ -55,7 +55,8 @@
     const failing = file.failed_after;
     switch (file.state) {
       case "waiting":
-        return "Not checked";
+        // no label before a run, or after one that did not get to this file
+        return job ? "Waiting" : "";
       case "working":
         return job && job.action === "review" ? "Reading" : "Working";
       case "passes":
@@ -66,7 +67,7 @@
       case "unchanged":
         return "Nothing to change automatically";
       case "failed":
-        return "Could not be processed: " + (file.error || "unknown reason");
+        return "Could not be processed";
       default:
         return "Not checked";
     }
@@ -90,16 +91,9 @@
 
   function fillDetails(box, file) {
     box.textContent = "";
-    if (file.state === "failed") {
-      box.append(element("p", file.error || "Unknown reason."));
-      if (!file.has_copy) box.append(element("p", "No copy was written."));
-    }
     if (file.fixed.length) box.append(list("Fixed", file.fixed));
     else if (file.state !== "failed") box.append(element("p", "Nothing was changed."));
     if (file.left.length) box.append(list("Left to do", file.left));
-    if (file.needs_answers) {
-      box.append(element("p", "This file has questions that only a person can answer."));
-    }
     if (file.state === "unchecked") {
       box.append(element("p", "veraPDF gave no result, so nothing confirms this file."));
     } else if (file.failed_before !== null && file.failed_after !== null) {
@@ -112,7 +106,6 @@
     }
     const buttons = element("div", "", "buttons");
     if (file.has_copy) buttons.append(action("Open corrected PDF", "open_copy", file.id));
-    if (file.has_report) buttons.append(action("Open report", "open_report", file.id));
     if (buttons.children.length) box.append(buttons);
   }
 
@@ -135,15 +128,23 @@
 
   function paint(row, file) {
     row.dataset.state = file.state;
-    row.querySelector("use").setAttribute("href", "#i-" + (file.state === "improved" && file.failed_after === null ? "unchecked" : file.state));
+    row.querySelector(".line > .icon use").setAttribute("href", "#i-" + (file.state === "improved" && file.failed_after === null ? "unchecked" : file.state));
     row.querySelector(".name").textContent = file.name;
     const folder = row.querySelector(".folder");
     folder.textContent = file.folder ? "In " + file.folder : "";
     folder.hidden = !file.folder;
-    row.querySelector(".state").textContent = stateText(file);
+    const state = row.querySelector(".state");
+    state.textContent = stateText(file);
+    state.hidden = !state.textContent;
+    row.querySelector(".asks").hidden = !file.needs_answers;
+    const reason = row.querySelector(".reason");
+    reason.textContent = file.state === "failed" ? file.error || "The reason is not known." : "";
+    reason.hidden = !reason.textContent;
 
     const more = row.querySelector(".more");
-    const done = file.state !== "waiting" && file.state !== "working";
+    // a file that failed has nothing to open, unless an earlier copy of it exists
+    const done =
+      file.state !== "waiting" && file.state !== "working" && (file.state !== "failed" || file.has_copy);
     more.hidden = !done;
     const shown = done && open.has(file.id);
     more.setAttribute("aria-expanded", String(shown));
@@ -184,24 +185,47 @@
   const waiting = () => files.filter((f) => f.state === "waiting").length;
   const asking = () => files.filter((f) => f.needs_answers).length;
 
-  function summaryText() {
-    if (job) return "";
+  // The counts of a run, the most useful first: [icon, words].
+  function summaryLines() {
+    if (job || files.length === waiting()) return [];
     const count = (state) => files.filter((f) => f.state === state).length;
-    const unchecked = count("unchecked");
-    if (files.length === waiting()) {
-      return plural(files.length, "PDF", "PDFs") + " ready to fix.";
-    }
-    const parts = [];
-    const add = (n, one, many) => {
-      if (n) parts.push(n + " " + (n === 1 ? one : many) + ".");
+    const lines = [];
+    const add = (n, icon, one, many) => {
+      if (n) lines.push([icon, n + " " + (n === 1 ? one : many)]);
     };
-    add(count("passes"), "passes the automatic checks", "pass the automatic checks");
-    add(count("improved"), "improved but still fails some checks", "improved but still fail some checks");
-    add(count("unchanged"), "had nothing to change automatically", "had nothing to change automatically");
-    add(count("failed"), "could not be processed", "could not be processed");
-    add(unchecked + waiting(), "not checked", "not checked");
-    add(asking(), "has questions for you", "have questions for you");
-    return (stopped ? "Cancelled. " : "") + parts.join(" ");
+    add(asking(), "questions", "has questions for you", "have questions for you");
+    add(count("passes"), "passes", "passes the automatic checks", "pass the automatic checks");
+    add(count("improved"), "improved", "improved but still fails some checks", "improved but still fail some checks");
+    add(count("unchanged"), "unchanged", "had nothing to change automatically", "had nothing to change automatically");
+    add(count("failed"), "failed", "could not be processed", "could not be processed");
+    add(count("unchecked"), "unchecked", "not checked", "not checked");
+    add(waiting(), "waiting", "not fixed yet", "not fixed yet");
+    return lines;
+  }
+
+  const summaryTitle = () =>
+    job ? "" : files.length === waiting()
+      ? (stopped ? "Cancelled. " : "") + plural(files.length, "PDF", "PDFs") + " ready to fix."
+      : stopped ? "Cancelled." : "";
+
+  const spokenSummary = () =>
+    [summaryTitle()].concat(summaryLines().map((line) => line[1] + ".")).join(" ");
+
+  function paintSummary() {
+    const title = summaryTitle();
+    const lines = summaryLines();
+    $("summary-title").textContent = title;
+    $("summary-title").hidden = !title;
+    $("counts").textContent = "";
+    for (const [icon, words] of lines) {
+      const item = element("li");
+      const svg = $("row").content.querySelector(".line > .icon").cloneNode(true);
+      svg.querySelector("use").setAttribute("href", "#i-" + icon);
+      item.dataset.state = icon;
+      item.append(svg, words);
+      $("counts").append(item);
+    }
+    $("summary").hidden = !title && !lines.length;
   }
 
   function primaryAction() {
@@ -216,6 +240,8 @@
     const main = primaryAction();
     const primary = $("primary");
     primary.textContent = main.label;
+    // stopping is not what the screen is for, so it does not look like the main action
+    primary.classList.toggle("primary", !job);
     primary.setAttribute("aria-disabled", String(Boolean(job && cancelling)));
 
     $("progress").hidden = !job;
@@ -236,9 +262,7 @@
     $("out").textContent = output || "";
     $("out-hint").hidden = !locked || Boolean(job);
 
-    const summary = summaryText();
-    $("summary").textContent = summary;
-    $("summary").hidden = !summary;
+    paintSummary();
     $("caveat").hidden = Boolean(job) || !files.some((f) => f.state === "passes");
     $("no-checker").hidden = !noChecker;
   }
@@ -299,6 +323,7 @@
     stopped = false;
     apply(added.snapshot);
     notice(added.notice);
+    if (!added.notice) announce(added.said);
     if (!added.snapshot.files.length) problem(added.notice);
   }
 
@@ -421,7 +446,7 @@
       $("frame").append(frame);
       enterQuestions();
     } else {
-      announce(payload.action === "fix" ? "Finished. " + summaryText() : summaryText());
+      announce("Finished. " + spokenSummary());
     }
   });
 

@@ -173,7 +173,11 @@ fn on_drag(app: &AppHandle, event: &DragDropEvent) {
             std::thread::spawn(move || {
                 let added = session::add(&app, paths).unwrap_or_else(|notice| {
                     let snapshot = app.state::<Session>().lock().snapshot();
-                    Some(Added { notice, snapshot })
+                    Some(Added {
+                        said: notice.clone(),
+                        notice,
+                        snapshot,
+                    })
                 });
                 let _ = app.emit("added", added);
             });
