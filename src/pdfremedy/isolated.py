@@ -48,6 +48,10 @@ class WorkerStopped(RuntimeError):
     """The child ended without an answer (for example, killed for lack of memory)."""
 
 
+class TimedOut(Rejected):
+    """The child took longer than the time allowed for one file, and was stopped."""
+
+
 class WorkerError(Exception):
     """An error from the child that could not be sent as itself."""
 
@@ -296,7 +300,7 @@ class Worker:
                 if not clean:  # timeout, death, or an exit while the child is busy
                     code = self._discard()
             if timed_out:
-                raise Rejected(f"processing took longer than {_seconds(limit or 0)} s (--timeout)")
+                raise TimedOut(f"processing took longer than {_seconds(limit or 0)} s (--timeout)")
             if answer is None:
                 raise WorkerStopped(f"the worker process stopped (exit {code})")
             self._tasks += 1

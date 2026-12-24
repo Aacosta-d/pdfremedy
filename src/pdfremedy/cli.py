@@ -723,8 +723,9 @@ def _review_one(
     crashed = False
     try:
         result = worker.run(path, None, options=options, limits=limits, timeout=timeout)
-    except (isolated.WorkerStopped, MemoryError):
-        # drawing is the part that can take a process down: ask again without pictures
+    except (isolated.WorkerStopped, isolated.TimedOut, MemoryError):
+        # drawing is the part that can take a process down or never end: ask again without
+        # pictures
         crashed = True
         options = replace(options, pictures=False)
         result = worker.run(path, None, options=options, limits=limits, timeout=timeout)

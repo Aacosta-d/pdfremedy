@@ -59,7 +59,9 @@ def zip_of(path: Path, *names: str) -> Path:
         [("a/../../x", b"x")],
         [("a/link", "/etc/passwd")],
         [("a/link", "../../x")],
-        [("a/here", "."), ("a/up", "here/../.."), ("a/up/x", b"x")],
+        pytest.param(  # Windows reads ".." in a link's target differently, and stays inside
+            [("a/here", "."), ("a/up", "here/../.."), ("a/up/x", b"x")], marks=posix_only
+        ),
     ],
 )
 def test_unsafe_tar_is_refused(tmp_path: Path, members: list[tuple[str, str | bytes]]) -> None:

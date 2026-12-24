@@ -37,6 +37,8 @@ def disarm() -> None:
 
 def cancel() -> None:
     with _lock:
+        if not armed:  # the job is over already
+            return
         _cancelled.set()
         for kill in _kills:
             with contextlib.suppress(Exception):
