@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>pdfremedy</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<p class="visually-hidden" id="live" role="status"></p>
+
+<main id="start" class="screen" aria-labelledby="start-h">
+  <h1 id="start-h" tabindex="-1">Make PDFs more accessible</h1>
+  <button type="button" class="drop" id="drop">
+    <svg aria-hidden="true" viewBox="0 0 24 24" width="48" height="48"><path d="M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm7 1.5V8h4.5M12 11v7m-3.5-3.5h7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span class="drop-title">Choose PDFs</span>
+    <span class="drop-hint">or drop files and folders here</span>
+  </button>
+  <button type="button" class="button" id="start-folder">Choose a folder</button>
+  <p class="promise">Your original files are never changed, and nothing leaves this computer.</p>
+</main>
+
+<main id="list" class="screen" aria-labelledby="list-h" hidden>
+  <header class="head">
+    <h1 id="list-h" tabindex="-1">Your PDFs</h1>
+    <div class="head-buttons">
+      <button type="button" class="button" id="add-files">Add PDFs</button>
+      <button type="button" class="button" id="add-folder">Add folder</button>
+      <button type="button" class="button quiet" id="clear">Clear list</button>
+    </div>
+  </header>
+
+  <div class="options">
+    <div class="option">
+      <label for="lang">Document language</label>
+      <select id="lang" name="lang" aria-describedby="lang-hint">
+        <option value="">Detect automatically</option>
+        <option value="en">English</option>
+        <option value="es">Spanish</option>
+        <option value="fr">French</option>
+        <option value="de">German</option>
+        <option value="pt">Portuguese</option>
+        <option value="it">Italian</option>
+        <option value="zh">Chinese</option>
+        <option value="ja">Japanese</option>
+        <option value="ko">Korean</option>
+        <option value="vi">Vietnamese</option>
+        <option value="ar">Arabic</option>
+        <option value="ru">Russian</option>
+      </select>
+      <p class="hint" id="lang-hint">If you pick one, it replaces the language set in every file.</p>
+    </div>
+    <div class="option">
+      <p class="label" id="out-label">Save copies to</p>
+      <div class="out">
+        <p class="path" id="out" translate="no"></p>
+        <button type="button" class="button" id="change" aria-describedby="out-label out">Change</button>
+      </div>
+      <p class="hint" id="out-hint" hidden>To save somewhere else, clear the list first.</p>
+    </div>
+  </div>
+
+  <div class="action">
+    <button type="button" class="button primary" id="primary"></button>
+    <div class="progress" id="progress" hidden>
+      <p id="progress-text"></p>
+      <progress id="bar" aria-labelledby="progress-text"></progress>
+    </div>
+    <button type="button" class="button" id="folder" hidden>Open folder</button>
+    <button type="button" class="button" id="report" hidden>Open report</button>
+  </div>
+
+  <p class="notice" id="notice" hidden></p>
+  <div class="problem" id="problem" role="alert" hidden>
+    <p id="problem-text"></p>
+    <details id="problem-more" hidden>
+      <summary>Technical details</summary>
+      <pre id="problem-detail"></pre>
+    </details>
+  </div>
+  <p class="notice warn" id="no-checker" hidden>The checker (veraPDF) was not found, so no file can be shown as passing.</p>
+  <p class="summary" id="summary" hidden></p>
+  <p class="hint" id="caveat" hidden>“Passes” means the file passes the automatic PDF/UA-1 checks. That does not prove it is accessible. A person still has to check the reading order and the picture descriptions.</p>
+
+  <ul class="files" id="files" aria-label="Files"></ul>
+</main>
+
+<main id="questions" class="screen" aria-labelledby="questions-h" hidden>
+  <header class="head">
+    <button type="button" class="button" id="back">Back to files</button>
+    <h1 id="questions-h">Questions</h1>
+  </header>
+  <div class="frame" id="frame"></div>
+</main>
+
+<div class="dropping" id="dropping" aria-hidden="true" hidden><p>Drop to add</p></div>
+
+<template id="row">
+  <li class="file">
+    <div class="line">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" width="24" height="24"><use></use></svg>
+      <div class="who">
+        <p class="name" translate="no"></p>
+        <p class="folder" translate="no"></p>
+        <p class="state"></p>
+      </div>
+      <button type="button" class="button quiet more" aria-expanded="false">Details</button>
+      <button type="button" class="button quiet remove">Remove</button>
+    </div>
+    <div class="details" hidden></div>
+  </li>
+</template>
+
+<svg hidden xmlns="http://www.w3.org/2000/svg">
+  <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <symbol id="i-waiting" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3.66"/></symbol>
+    <symbol id="i-working" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h.01M12 12h.01M16 12h.01"/></symbol>
+    <symbol id="i-passes" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.8 2.8L16.5 9.5"/></symbol>
+    <symbol id="i-improved" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v4.5M12 17.6v.01"/></symbol>
+    <symbol id="i-unchanged" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></symbol>
+    <symbol id="i-unchecked" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.6M12 17v.01"/></symbol>
+    <symbol id="i-failed" viewBox="0 0 24 24"><path d="M8 3h8l5 5v8l-5 5H8l-5-5V8z"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+  </g>
+</svg>
+</body>
+</html>
