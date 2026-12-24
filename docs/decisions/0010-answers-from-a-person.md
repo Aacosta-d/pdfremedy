@@ -28,3 +28,12 @@ An answer counts as a person's decision, so a file with nothing else pending can
 - Decorative is also refused when the element has an `/ID`, when the page appears twice in the page tree, when the `/ParentTree` gives the content to another element, and when the content holds or sits inside other tagged content.
 - Cut-outs are merged only when they are pixel-identical, not of one colour, and not whole pages.
 - In a folder, an entry whose name matches a file with another hash is reported on that file; entries that match no file are reported in the summary, and the exit code is at least 1.
+
+## After an independent review
+
+- Decorative is refused under a `Link`, `Reference` or `Annot` element, and when the figure draws a form that holds tagged content or cannot be read. The question says when a picture contains text.
+- A figure over several pages is never merged, and the page says that only its first page is shown.
+- In `answers.json` a figure entry holds `ids`, a list, so a group of identical pictures is written once. Titles and descriptions keep U+200C and U+200D. Lone surrogates are refused.
+- The image limit counts the declared pixels of everything a page can make pdfium decode (100 million per image, 200 million per page): images and their masks, inline images, tiling patterns, soft masks, Type 3 glyphs and annotation appearances. The size a JPX or JBIG2 stream declares inside itself is not read.
+- If the child dies while reviewing a file, that file is asked again without pictures.
+- `tag-basic`'s note about figures without text is dropped once the answers have been applied; the answers step reports the figures that are left.
