@@ -35,6 +35,13 @@
     "resources": {
       "../bundle/engine/": "engine/",
       "../bundle/verapdf/": "verapdf/"
+    },
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/bin/pdfremedy": "linux/pdfremedy"
+        }
+      }
     }
   }
 }

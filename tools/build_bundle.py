@@ -108,6 +108,12 @@ def engine() -> None:
             *("--specpath", tmp, entry),
         )
         shutil.move(Path(tmp) / "dist" / "pdfremedy", out)
+    # PyInstaller links each library of a *.libs folder once more at the top. Installers turn
+    # those links into copies, and the packages find their libraries without them.
+    inside = out / "_internal"
+    for link in inside.iterdir():
+        if link.is_symlink() and link.resolve().parent.name.endswith(".libs"):
+            link.unlink()
     licences(out / "licenses")
 
 

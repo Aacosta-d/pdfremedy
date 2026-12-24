@@ -137,6 +137,10 @@ def find() -> str | None:
     if home:
         folder = Path(home).resolve()
         return str(folder) if is_home(folder) else None
+    if getattr(sys, "frozen", False):  # inside the desktop app, veraPDF is next to the engine
+        folder = Path(sys.executable).resolve().parent.parent / "verapdf"
+        if is_home(folder):
+            return str(folder)
     with contextlib.suppress(RuntimeError, OSError):  # no home folder for this user
         folder = installed_home()
         if is_home(folder):
