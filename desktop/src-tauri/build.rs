@@ -19,8 +19,8 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
-    // tauri-build wants the resource folders to exist. A later build step fills them; a debug
-    // build works with empty ones, a release build must not.
+    // tauri-build wants the resource folders to exist. A later build step fills them before a
+    // release; a debug build makes them and works with them empty.
     if std::env::var("PROFILE").as_deref() == Ok("debug") {
         for folder in ["../bundle/engine", "../bundle/verapdf"] {
             std::fs::create_dir_all(folder).expect("cannot create the bundle folders");

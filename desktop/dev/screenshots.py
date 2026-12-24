@@ -132,7 +132,7 @@ def main():
                 shot("3-running")
                 page.evaluate("__fake.end('done')")
                 page.locator(".more").nth(1).click()
-                page.locator(".more").nth(4).click()
+                page.locator(".more").nth(3).click()
                 shot("4-results")
                 page.evaluate("__fake.questions('review.html')")
                 page.frame_locator("iframe").locator("body").wait_for()
