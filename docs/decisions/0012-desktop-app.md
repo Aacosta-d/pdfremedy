@@ -55,6 +55,8 @@ Events:
 
 `status` for `fix` is `passes` (every veraPDF check passes), `improved` (something changed and something is left), `unchanged` (nothing changed and something is left), `unchecked` (veraPDF gave no result) or `failed` (nothing was written; `error` says why). `failed_before` and `failed_after` count failed rules, or are null without veraPDF. `verapdf` in `hello` is null when it was not found. `error` as an event ends the job.
 
+A job cancelled at once can end with `done` and no `hello`. A cancelled job removes the copy it was working on when that copy is new; a copy that replaced an earlier one stays, and it is complete.
+
 veraPDF is found in this order: `PDFREMEDY_VERAPDF` (a launcher), `PDFREMEDY_VERAPDF_HOME` (a folder with `java/` and `verapdf-cli.jar`, which the app sets), the folder `setup-verapdf` fills, then `PATH`. For the two folders Java is started directly, with no shell script or `.bat` file in between.
 
 ## The questions form

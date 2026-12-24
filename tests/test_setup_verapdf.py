@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import re
 import sys
 import tarfile
@@ -229,3 +230,33 @@ def test_a_folder_it_did_not_make_is_left_alone(fake_downloads: dict[str, bytes]
         r = runner.invoke(app, ["setup-verapdf", *args])
         assert r.exit_code == 2 and "left alone" in r.output
     assert (target / "mine.txt").read_text() == "keep"
+
+
+def test_a_removal_that_cannot_finish_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "verapdf"
+    target.mkdir()
+    (target / setup_verapdf.MARKER).touch()
+    rename = Path.rename
+
+    def busy(self: Path, to: Path) -> Path:
+        if self == target:
+            raise PermissionError(13, "in use")
+        return rename(self, to)
+
+    monkeypatch.setattr(Path, "rename", busy)
+    with pytest.raises(setup_verapdf.SetupError, match="in use"):
+        setup_verapdf.remove(target)
+    assert [p.name for p in tmp_path.iterdir()] == ["verapdf"]
+    monkeypatch.setattr(Path, "rename", rename)
+    assert setup_verapdf.remove(target) and not list(tmp_path.iterdir())
+
+
+def test_leftovers_of_a_killed_run_are_swept(tmp_path: Path) -> None:
+    old, recent = tmp_path / ".verapdf-old", tmp_path / ".verapdf-new"
+    old.mkdir()
+    recent.mkdir()
+    os.utime(old, (1, 1))
+    assert setup_verapdf.remove(tmp_path / "verapdf") is False
+    assert [p.name for p in tmp_path.iterdir()] == [".verapdf-new"]

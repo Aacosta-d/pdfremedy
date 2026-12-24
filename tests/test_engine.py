@@ -252,7 +252,7 @@ def test_cancel_kills_verapdf_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert proc.wait(timeout=10) == 0
     assert time.monotonic() - began < 3.0
     assert events[-1] == {"event": "done", "cancelled": True}
-    assert not list(out.glob(".*"))  # no temporary files
+    assert not list(out.glob("*"))  # no temporary files, and no copy nobody was told about
     time.sleep(0.2)
     status = Path(f"/proc/{pid_file.read_text().strip()}/status")
     if status.parent.parent.exists():  # Linux: gone, or a zombie nobody has collected yet
@@ -272,3 +272,27 @@ def test_what_is_left_is_said_in_plain_words() -> None:
     assert rules.explain({}, {}) == []
     for note in ("No language was detected. Use --lang.", "x (use --lang or the lang pass)."):
         assert "--" not in engine._no_options(note)
+
+
+class DiesAsking:
+    """Stands in for AskPass: the child dies while it looks for questions."""
+
+    name: ClassVar[str] = "ask"
+    rules: ClassVar[tuple[str, ...]] = ()
+
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
+        os._exit(9)
+
+
+def test_a_crash_while_looking_for_questions_does_not_lose_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdfremedy import engine
+
+    monkeypatch.setattr(engine, "AskPass", DiesAsking)
+    src = english_pdf(tmp_path / "a.pdf")
+    dst = tmp_path / "out" / "a.pdf"
+    _, events = run_here(json.dumps(fix_job(("1", src, dst))).encode() + b"\n")
+    file = next(e for e in events if e["event"] == "file")
+    assert file["status"] != "failed" and file["needs_answers"] is True
+    assert dst.is_file()

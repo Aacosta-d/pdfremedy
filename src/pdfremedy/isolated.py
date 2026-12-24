@@ -204,6 +204,10 @@ class Worker:
         finally:
             self._stack.close()
 
+    def stop(self) -> None:
+        """Stop the child. The next file would start a new one."""
+        self._discard()
+
     def _ensure(self) -> tuple[Connection, Connection]:
         if self._proc is not None and (
             self._tasks >= RECYCLE_EVERY or not self._proc.is_alive()  # killed while idle

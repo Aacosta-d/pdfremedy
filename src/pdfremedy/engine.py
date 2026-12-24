@@ -12,7 +12,8 @@ import json
 import os
 import sys
 import threading
-from collections.abc import Sequence
+import unicodedata
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -33,7 +34,8 @@ from pdfremedy import (
     rules,
     verapdf,
 )
-from pdfremedy.core.model import Context, Note, PassResult
+from pdfremedy.core.model import Context, Note, Pass, PassResult
+from pdfremedy.core.pipeline import PipelineResult
 from pdfremedy.fixes.answers import AnswersPass
 from pdfremedy.fixes.lang import is_valid_lang
 from pdfremedy.fixes.pdfua_id import PdfUaIdPass
@@ -102,7 +104,7 @@ def _identity(path: Path) -> set[object]:
     except (OSError, RuntimeError, ValueError):
         raise JobError("a path cannot be resolved") from None
     if sys.platform in ("win32", "darwin"):  # their file systems ignore case by default
-        text = text.casefold()
+        text = unicodedata.normalize("NFC", text).casefold()
     found: set[object] = {text}
     with contextlib.suppress(OSError):
         info = path.stat()
@@ -302,8 +304,45 @@ def _needs_answers(o: folder.FileOutcome) -> bool:
     results = o.result.results
     if results["title"].pending:
         return True
+    if AskPass.name not in results:  # not known: the form will tell
+        return True
     asked = results[AskPass.name].data
     return isinstance(asked, Questions) and (not asked.has_lang or bool(asked.figures))
+
+
+class _TwoTries(isolated.Worker):
+    """A worker with :class:`AskPass`. If the child is stopped, the file is tried once more
+    without it: looking for questions must not cost anyone a file that can be fixed."""
+
+    def __init__(self, passes: Sequence[Pass]) -> None:
+        super().__init__([*passes, AskPass()])
+        self._plain = isolated.Worker(passes)
+
+    def run(self, *args: Any, **kwargs: Any) -> PipelineResult:
+        try:
+            return super().run(*args, **kwargs)
+        except (isolated.WorkerStopped, isolated.TimedOut, MemoryError):
+            return self._plain.run(*args, **kwargs)
+
+    def __exit__(self, *exc: object) -> None:
+        try:
+            self._plain.stop()
+        finally:
+            super().__exit__(*exc)
+
+
+@contextlib.contextmanager
+def _undone_if_cancelled(output: Path) -> Iterator[None]:
+    """A cancelled job leaves no new file that the app was not told about. An earlier copy that
+    was replaced stays replaced: the new one is complete."""
+    new = not output.exists()
+    try:
+        yield
+    except cancel.Cancelled:
+        if new:
+            with contextlib.suppress(OSError):
+                output.unlink()
+        raise
 
 
 def _fix(job: Job, events: _Events) -> None:
@@ -311,11 +350,10 @@ def _fix(job: Job, events: _Events) -> None:
     passes = cli._passes([])
     if job.answers is not None:
         passes.append(AnswersPass())
-    passes.append(AskPass())
     names = _names(job.files)
     shas: dict[str, str | None] = {}
     outcomes: list[folder.FileOutcome] = []
-    with isolated.Worker(passes) as worker, isolated.Worker([PdfUaIdPass()]) as declarer:
+    with _TwoTries(passes) as worker, isolated.Worker([PdfUaIdPass()]) as declarer:
         for index, (f, name) in enumerate(zip(job.files, names, strict=True), 1):
             cancel.check()
             events.send("start", id=f.id, index=index, total=len(job.files))
@@ -327,19 +365,20 @@ def _fix(job: Job, events: _Events) -> None:
                 except OSError:
                     shas[name] = None  # the file is reported when it is processed
                 found = job.answers.for_file(shas[name], name)
-            o = cli._fix_one(
-                f.input,
-                f.output,
-                f.output.parent,
-                name,
-                worker,
-                job.lang,
-                found,
-                limits,
-                timeout,
-                True,
-                declarer,
-            )
+            with _undone_if_cancelled(f.output):
+                o = cli._fix_one(
+                    f.input,
+                    f.output,
+                    f.output.parent,
+                    name,
+                    worker,
+                    job.lang,
+                    found,
+                    limits,
+                    timeout,
+                    True,
+                    declarer,
+                )
             outcomes.append(o)
             v = o.verification
             changes = [] if o.result is None else o.result.results.values()

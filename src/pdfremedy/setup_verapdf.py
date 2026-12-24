@@ -37,6 +37,7 @@ _USER_AGENT = "pdfremedy"
 _SOCKET_TIMEOUT = 60.0
 _DOWNLOAD_SECONDS = 30 * 60.0
 _INSTALL_SECONDS = 10 * 60.0
+_STALE_SECONDS = 24 * 3600.0
 _MAX_UNPACKED = 1024 * 1024 * 1024
 
 
@@ -302,11 +303,20 @@ def _check_target(target: Path) -> None:
         raise SetupError(f"{target} exists and was not made by pdfremedy; it is left alone")
 
 
+def _sweep(parent: Path) -> None:
+    """Delete the temporary folders of runs that were killed. A recent one can be in use."""
+    for old in parent.glob(".verapdf-*"):
+        with contextlib.suppress(OSError):
+            if not old.is_symlink() and time.time() - old.stat().st_mtime > _STALE_SECONDS:
+                shutil.rmtree(old, ignore_errors=True)
+
+
 def install(target: Path, say: Callable[[str], None]) -> None:
     """Download, check and install into ``target``, replacing an earlier install."""
     java = java_download()
     _check_target(target)
     target.parent.mkdir(parents=True, exist_ok=True)
+    _sweep(target.parent)
     work = Path(tempfile.mkdtemp(dir=target.parent, prefix=".verapdf-"))
     try:
         new = work / "new"
@@ -337,8 +347,17 @@ def install(target: Path, say: Callable[[str], None]) -> None:
 
 def remove(target: Path) -> bool:
     """Delete an install made here. False if there is none."""
+    if target.parent.is_dir():
+        _sweep(target.parent)
     if not target.exists() and not target.is_symlink():
         return False
     _check_target(target)
-    shutil.rmtree(target)
+    # moved aside first: a deletion that stops half-way must not leave a broken install in place
+    aside = Path(tempfile.mkdtemp(dir=target.parent, prefix=".verapdf-"))
+    try:
+        target.rename(aside / "old")
+    except OSError as e:
+        raise SetupError(f"{target} cannot be removed; it may be in use ({e.strerror})") from e
+    finally:
+        shutil.rmtree(aside, ignore_errors=True)
     return True
