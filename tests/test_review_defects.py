@@ -265,6 +265,20 @@ def _inline(doc: StructDoc) -> None:
 
 
 def _many(doc: StructDoc) -> None:
+    _unused(doc)
+    data = doc.page.obj.Contents.read_bytes()
+    drawn = b"\nq /X0 Do /X1 Do /X2 Do /X3 Do Q"
+    doc.page.obj.Contents = doc.pdf.make_stream(data + drawn)
+
+
+def _escaped(doc: StructDoc) -> None:
+    _unused(doc)
+    data = doc.page.obj.Contents.read_bytes()
+    drawn = b"\nq /#580 Do /#581 Do /#582 Do /#583 Do Q"
+    doc.page.obj.Contents = doc.pdf.make_stream(data + drawn)
+
+
+def _unused(doc: StructDoc) -> None:
     for i in range(4):
         doc.page.obj.Resources.XObject[f"/X{i}"] = big(doc.pdf, 9000, 9000)
 
@@ -273,7 +287,27 @@ def _not_a_number(doc: StructDoc) -> None:
     doc.page.obj.Resources.XObject.Im0 = big(doc.pdf, Name.Wide, 10)
 
 
-@pytest.mark.parametrize("make", [_real, _appearance, _pattern, _inline, _many, _not_a_number])
+def test_images_the_page_never_draws_do_not_count(tmp_path: Path) -> None:
+    doc = figure_doc()
+    _unused(doc)
+    assert collect(doc.save(tmp_path / "in.pdf")).figures[0].png is not None
+
+
+def test_the_picture_comes_from_the_page_of_the_content(tmp_path: Path) -> None:
+    """The element's /Pg names another page than its content."""
+    doc = figure_doc()
+    other = add_page(doc.pdf, "")
+    doc.elems[1].K = Dictionary(Type=Name.MCR, Pg=doc.page.obj, MCID=1)
+    doc.elems[1].Pg = other.obj
+    q = collect(doc.save(tmp_path / "in.pdf")).figures[0]
+    assert q.pages == (1,)
+    assert q.png is not None and not q.whole_page
+
+
+MAKERS = [_real, _appearance, _pattern, _inline, _many, _escaped, _not_a_number]
+
+
+@pytest.mark.parametrize("make", MAKERS)
 def test_a_page_with_too_many_image_pixels_is_not_drawn(tmp_path: Path, make: Any) -> None:
     doc = figure_doc()
     make(doc)

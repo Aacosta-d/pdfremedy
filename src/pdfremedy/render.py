@@ -59,7 +59,9 @@ class _TooMuch(Exception):
 class _Weigh:
     """Adds up the declared pixels of every image a page can make pdfium decode: its resources,
     forms, tiling patterns, soft masks, Type 3 glyphs, annotation appearances and inline
-    images. Anything unclear raises :class:`_TooMuch`."""
+    images. An XObject whose name the content never mentions is not drawn and does not count:
+    some producers share one list of images between all pages. Anything unclear raises
+    :class:`_TooMuch`."""
 
     def __init__(self) -> None:
         self.total = 0.0
@@ -104,13 +106,16 @@ class _Weigh:
                     header = instr.iimage.obj
                     self.image(header.get("/Width"), header.get("/Height"))
 
-    def resources(self, resources: Any) -> None:
+    def resources(self, resources: Any, content: bytes) -> None:
+        escaped = b"#" in content  # a name can be written with escapes: count everything
         for kind in ("/XObject", "/Pattern", "/ExtGState", "/Font"):
             table = get(resources, kind)
             if not is_dict(table):
                 continue
             for key in list(table.keys()):
                 obj = get(table, str(key))
+                if kind == "/XObject" and not escaped and str(key).encode() not in content:
+                    continue
                 if kind == "/XObject" and get(obj, "/Subtype") == pikepdf.Name.Image:
                     if self.new(obj):
                         self.image(get(obj, "/Width"), get(obj, "/Height"))
@@ -134,8 +139,9 @@ class _Weigh:
         contents = get(page.obj, "/Contents")
         parts = list(contents) if isinstance(contents, pikepdf.Array) else [contents]
         data = [read_stream(x) for x in parts if x is not None]
-        self.inline(None if None in data else b"\n".join(x for x in data if x is not None), page)
-        self.resources(resources)
+        joined = b"\n".join(x for x in data if x is not None)
+        self.inline(None if None in data else joined, page)
+        self.resources(resources, joined)
         annots = get(page.obj, "/Annots")
         for annot in list(annots) if isinstance(annots, pikepdf.Array) else []:
             appearance = get(annot, "/AP")
@@ -148,8 +154,9 @@ class _Weigh:
                         self.stream(get(found, str(state)), resources)
         while self.todo:
             content, own = self.todo.pop()
-            self.inline(read_stream(content), content)
-            self.resources(own)
+            drawn = read_stream(content)
+            self.inline(drawn, content)
+            self.resources(own, drawn or b"")
 
 
 @dataclass(frozen=True)

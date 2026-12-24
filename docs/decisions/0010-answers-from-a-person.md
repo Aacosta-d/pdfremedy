@@ -37,3 +37,5 @@ An answer counts as a person's decision, so a file with nothing else pending can
 - The image limit counts the declared pixels of everything a page can make pdfium decode (100 million per image, 200 million per page): images and their masks, inline images, tiling patterns, soft masks, Type 3 glyphs and annotation appearances. The size a JPX or JBIG2 stream declares inside itself is not read.
 - If the child dies while reviewing a file, that file is asked again without pictures.
 - `tag-basic`'s note about figures without text is dropped once the answers have been applied; the answers step reports the figures that are left.
+
+Known limit: when drawing takes longer than the time allowed for a file, the file is listed as not processed and none of its questions are asked. Only a crash is retried without pictures.

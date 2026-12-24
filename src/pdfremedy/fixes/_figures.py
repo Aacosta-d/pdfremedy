@@ -252,8 +252,6 @@ class _Walk:
             figure = Figure(
                 elem, parent, path, _has_text(elem), bbox=_layout_bbox(elem), linked=linked
             )
-            if own is not None:
-                figure.pages.append(own)
             self.tree.figures.append(figure)
             here = figure
             above = [*above, figure]
@@ -301,6 +299,8 @@ class _Walk:
             for f in above:
                 f.content.append((at, mcid))
                 _add_page(f, at)
+        if here is not None and not here.pages and own is not None:
+            here.pages.append(own)  # /Pg says less than the content: it can name another page
 
 
 def _add_page(figure: Figure, page: int) -> None:
