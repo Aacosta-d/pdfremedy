@@ -7,9 +7,11 @@ nothing else. PNG is written here with zlib.
 from __future__ import annotations
 
 import io
+import re
 import struct
 import zlib
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 import pikepdf
@@ -17,14 +19,17 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 
 from pdfremedy.fixes._bounds import Bounds
-from pdfremedy.fixes._util import MAX_DEPTH, get, inherited, is_dict
+from pdfremedy.fixes._util import get, inherited, is_dict, read_stream
 
 Rect = tuple[float, float, float, float]
 
 MAX_SIDE = 640  # pixels of a cut-out
 MAX_PAGE_SIDE = 800  # pixels of a whole page
 MAX_PAGE_PIXELS = 4_000_000  # of the bitmap a cut-out is taken from
-MAX_IMAGE_PIXELS = 100_000_000  # a page drawing a bigger image is not rendered
+MAX_IMAGE_PIXELS = 100_000_000  # a page with a bigger image is not rendered
+MAX_PAGE_IMAGE_PIXELS = 200_000_000  # of all the images a page can reach
+MAX_RESOURCES = 20_000  # objects looked at for one page
+_INLINE = re.compile(rb"(?<![^\x00\t\n\f\r ])BI(?![^\x00\t\n\f\r /])")
 MAX_SCALE = 2.0
 PADDING = 6.0  # points around a figure
 
@@ -47,27 +52,104 @@ def png(width: int, height: int, rgb: bytes) -> bytes:
     )
 
 
-def _huge_image(resources: Any, seen: set[tuple[int, int]], depth: int) -> bool:
-    """True if the resources reach an image whose declared size is over the limit."""
-    xobjects = get(resources, "/XObject")
-    if not is_dict(xobjects):
-        return False
-    for key in list(xobjects.keys()):
-        obj = get(xobjects, str(key))
-        if not isinstance(obj, pikepdf.Stream) or obj.objgen in seen:
-            continue
-        seen.add(obj.objgen)
-        if get(obj, "/Subtype") == pikepdf.Name.Image:
-            sizes = [get(obj, "/Width"), get(obj, "/Height")]
-            for mask in (get(obj, "/SMask"), get(obj, "/Mask")):
-                if isinstance(mask, pikepdf.Stream):
-                    sizes += [get(mask, "/Width"), get(mask, "/Height")]
-            for w, h in zip(sizes[::2], sizes[1::2], strict=True):
-                if isinstance(w, int) and isinstance(h, int) and w * h > MAX_IMAGE_PIXELS:
-                    return True
-        elif depth < MAX_DEPTH and _huge_image(get(obj, "/Resources"), seen, depth + 1):
+class _TooMuch(Exception):
+    """The page's images cannot be bounded, or are over the limits."""
+
+
+class _Weigh:
+    """Adds up the declared pixels of every image a page can make pdfium decode: its resources,
+    forms, tiling patterns, soft masks, Type 3 glyphs, annotation appearances and inline
+    images. Anything unclear raises :class:`_TooMuch`."""
+
+    def __init__(self) -> None:
+        self.total = 0.0
+        self.looked = 0
+        self.seen: set[tuple[int, int]] = set()
+        self.todo: list[tuple[Any, Any]] = []  # (content stream, resources)
+
+    def image(self, width: Any, height: Any) -> None:
+        sizes: list[float] = []
+        for value in (width, height):
+            if isinstance(value, bool) or not isinstance(value, int | float | Decimal):
+                raise _TooMuch
+            sizes.append(abs(float(value)))
+        pixels = sizes[0] * sizes[1]
+        self.total += pixels
+        if not (pixels <= MAX_IMAGE_PIXELS and self.total <= MAX_PAGE_IMAGE_PIXELS):
+            raise _TooMuch
+
+    def new(self, obj: Any) -> bool:
+        self.looked += 1
+        if self.looked > MAX_RESOURCES:
+            raise _TooMuch
+        og = obj.objgen
+        if og == (0, 0):
             return True
-    return False
+        if og in self.seen:
+            return False
+        self.seen.add(og)
+        return True
+
+    def stream(self, obj: Any, resources: Any) -> None:
+        if isinstance(obj, pikepdf.Stream) and self.new(obj):
+            own = get(obj, "/Resources")
+            self.todo.append((obj, own if is_dict(own) else resources))
+
+    def inline(self, data: bytes | None, content: Any) -> None:
+        if data is None:
+            raise _TooMuch
+        if _INLINE.search(data):
+            for instr in pikepdf.parse_content_stream(content):
+                if isinstance(instr, pikepdf.ContentStreamInlineImage):
+                    header = instr.iimage.obj
+                    self.image(header.get("/Width"), header.get("/Height"))
+
+    def resources(self, resources: Any) -> None:
+        for kind in ("/XObject", "/Pattern", "/ExtGState", "/Font"):
+            table = get(resources, kind)
+            if not is_dict(table):
+                continue
+            for key in list(table.keys()):
+                obj = get(table, str(key))
+                if kind == "/XObject" and get(obj, "/Subtype") == pikepdf.Name.Image:
+                    if self.new(obj):
+                        self.image(get(obj, "/Width"), get(obj, "/Height"))
+                        for name in ("/SMask", "/Mask"):
+                            mask = get(obj, name)
+                            if isinstance(mask, pikepdf.Stream):
+                                self.image(get(mask, "/Width"), get(mask, "/Height"))
+                elif kind == "/ExtGState":
+                    self.stream(get(get(obj, "/SMask"), "/G"), resources)
+                elif kind == "/Font":
+                    glyphs = get(obj, "/CharProcs")
+                    if is_dict(glyphs):
+                        own = get(obj, "/Resources")
+                        for glyph in list(glyphs.keys()):
+                            self.stream(get(glyphs, str(glyph)), own if is_dict(own) else resources)
+                else:
+                    self.stream(obj, resources)
+
+    def page(self, page: pikepdf.Page) -> None:
+        resources = inherited(page.obj, "/Resources")
+        contents = get(page.obj, "/Contents")
+        parts = list(contents) if isinstance(contents, pikepdf.Array) else [contents]
+        data = [read_stream(x) for x in parts if x is not None]
+        self.inline(None if None in data else b"\n".join(x for x in data if x is not None), page)
+        self.resources(resources)
+        annots = get(page.obj, "/Annots")
+        for annot in list(annots) if isinstance(annots, pikepdf.Array) else []:
+            appearance = get(annot, "/AP")
+            for key in ("/N", "/R", "/D"):
+                found = get(appearance, key)
+                if isinstance(found, pikepdf.Stream):
+                    self.stream(found, resources)
+                elif is_dict(found):
+                    for state in list(found.keys()):
+                        self.stream(get(found, str(state)), resources)
+        while self.todo:
+            content, own = self.todo.pop()
+            self.inline(read_stream(content), content)
+            self.resources(own)
 
 
 @dataclass(frozen=True)
@@ -83,7 +165,14 @@ class Renderer:
 
     def __init__(self, pdf: pikepdf.Pdf, bounds: Bounds) -> None:
         buffer = io.BytesIO()
-        pdf.save(buffer, encryption=False, preserve_pdfa=False, fix_metadata_version=False)
+        pdf.save(
+            buffer,
+            encryption=False,
+            preserve_pdfa=False,
+            fix_metadata_version=False,
+            compress_streams=False,  # decode nothing while copying
+            stream_decode_level=pikepdf.StreamDecodeLevel.none,
+        )
         self._doc = pdfium.PdfDocument(buffer.getvalue())
         self._pdf = pdf
         self._bounds = bounds
@@ -98,11 +187,11 @@ class Renderer:
     def safe(self, page: int) -> bool:
         """False for a page with too much content, or an image too large, to draw."""
         if page not in self._safe:
-            obj = self._pdf.pages[page].obj
             try:
-                self._safe[page] = self._bounds.page_problem(page) is None and not _huge_image(
-                    inherited(obj, "/Resources"), set(), 0
-                )
+                safe = self._bounds.page_problem(page) is None
+                if safe:
+                    _Weigh().page(self._pdf.pages[page])
+                self._safe[page] = safe
             except Exception:
                 self._safe[page] = False
         return self._safe[page]

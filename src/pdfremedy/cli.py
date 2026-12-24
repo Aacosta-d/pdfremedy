@@ -38,7 +38,7 @@ from pdfremedy.core.guards import Limits, check_size
 from pdfremedy.core.model import FileAnswers, Note, Options, Pass, PassResult, Rejected
 from pdfremedy.core.pipeline import PipelineResult
 from pdfremedy.fixes._title import validate_title
-from pdfremedy.fixes.answers import AnswersPass
+from pdfremedy.fixes.answers import AnswersPass, settle
 from pdfremedy.fixes.lang import is_valid_lang
 from pdfremedy.fixes.pdfua_id import PdfUaIdPass
 from pdfremedy.questions import CollectPass, Questions
@@ -407,6 +407,7 @@ def fix(
         except OSError as e:
             _fail(f"cannot read {file}: {e.strerror or e}.")
     result = _run(passes, file, target, _options(lang, _title_option(title), found), limits, limit)
+    result = settle(result)
 
     v = report.Verification(False)
     if target is not None and not no_verify:
@@ -503,7 +504,7 @@ def _fix_one(
             missing = missing.parent
         dst.parent.mkdir(parents=True, exist_ok=True)
         options = _options(lang, None, found)
-        result = worker.run(src, dst, options=options, limits=limits, timeout=timeout)
+        result = settle(worker.run(src, dst, options=options, limits=limits, timeout=timeout))
     except Exception as e:
         for d in made:  # deepest first; leave no empty folders behind
             with contextlib.suppress(OSError):
@@ -711,12 +712,21 @@ def _review_one(
 ) -> review_html.ReviewFile:
     """The questions for one file, after the passes. Nothing is written."""
     options = Options(lang=lang or previous.lang, title=previous.title)
-    result = worker.run(path, None, options=options, limits=limits, timeout=timeout)
+    crashed = False
+    try:
+        result = worker.run(path, None, options=options, limits=limits, timeout=timeout)
+    except (isolated.WorkerStopped, MemoryError):
+        # drawing is the part that can take a process down: ask again without pictures
+        crashed = True
+        options = replace(options, pictures=False)
+        result = worker.run(path, None, options=options, limits=limits, timeout=timeout)
     found = result.results[CollectPass.name].data
     if not isinstance(found, Questions):
         raise isolated.WorkerError("missing questions")
     ask_title = bool(result.results["title"].pending) or previous.title is not None
     notes = found.notes
+    if crashed:
+        notes = ("Pictures could not be drawn for this file. Open the PDF to see them.", *notes)
     if previous.stale:
         notes = (
             "The answers file was saved for an earlier version of this file, so its answers "
@@ -813,7 +823,15 @@ def review(
                 f"[{i}/{len(inputs)}] {report.clean(name)}: {report.clean(status, 200)}", err=True
             )
     try:
-        _write_report(output, review_html.render(files, str(file), folder_run))
+        page = review_html.render(
+            files,
+            str(file),
+            folder_run,
+            recursive=recursive,
+            lang=lang,
+            second=answers_path is not None,
+        )
+        _write_report(output, page)
     except OSError as e:
         _fail(f"cannot write {output}: {e.strerror or e}.")
     total = sum(f.questions for f in files)

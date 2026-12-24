@@ -34,6 +34,7 @@ class FigureQuestion:
     whole_page: bool = False
     missing: str | None = None
     """Why there is no picture."""
+    has_text: bool = False
 
 
 @dataclass(frozen=True)
@@ -91,7 +92,8 @@ def _picture(renderer: Renderer, figure: Figure, ident: str) -> tuple[FigureQues
     except Exception:
         return replace(none, missing="The page could not be drawn."), False
     made = replace(none, png=shot.png, whole_page=shot.whole_page)
-    return made, not shot.whole_page and not shot.uniform
+    # only the first page is drawn: two longer figures can look the same there
+    return made, len(figure.pages) == 1 and not shot.whole_page and not shot.uniform
 
 
 def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuestion], list[str]]:
@@ -122,7 +124,7 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
         )
         lacking = lacking[:MAX_FIGURES]
     try:
-        renderer = Renderer(pdf, bounds_of(pdf, ctx))
+        renderer = Renderer(pdf, bounds_of(pdf, ctx)) if ctx.options.pictures else None
     except Exception:
         renderer = None
     questions: list[FigureQuestion] = []
@@ -132,13 +134,19 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
         for figure in lacking:
             ident = figure.fingerprint
             pages = tuple(p + 1 for p in figure.pages)
+            text = any(
+                (read := tree.pages.get(page)) is not None
+                and mcid in read.marks
+                and read.marks[mcid].has_text
+                for page, mcid in figure.content
+            )
             if renderer is None:
-                questions.append(
-                    FigureQuestion((ident,), pages, missing="The page could not be drawn.")
-                )
+                why = "The page could not be drawn."
+                questions.append(FigureQuestion((ident,), pages, missing=why, has_text=text))
                 continue
             full = shown >= MAX_IMAGES or size >= MAX_IMAGE_BYTES
             made, mergeable = _picture(renderer, figure, ident)
+            made = replace(made, has_text=text)
             if mergeable and made.png is not None and made.png in same:
                 at = same[made.png]
                 old = questions[at]
@@ -146,6 +154,7 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
                     old,
                     ids=(*old.ids, ident),
                     pages=tuple(sorted({*old.pages, *made.pages})),
+                    has_text=old.has_text or text,
                 )
                 continue
             if made.png is not None:

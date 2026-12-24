@@ -11,6 +11,7 @@ import base64
 import hashlib
 import html
 import shlex
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from importlib import resources
@@ -59,8 +60,27 @@ class ReviewFile:
         return self.ask_title + self.ask_lang + len(self.figures)
 
 
-def _e(text: object, limit: int = report.MAX_LINE) -> str:
-    return html.escape(report.clean(text, limit), quote=True)
+def _e(text: object, limit: int = report.MAX_LINE, keep: str = "") -> str:
+    return html.escape(report.clean(text, limit, keep), quote=True)
+
+
+def stylesheet() -> str:
+    """What the page adds to the report's stylesheet."""
+    return _asset("review.css")
+
+
+def _command(words: Sequence[str]) -> str:
+    """A shell command, HTML-escaped. Spaces inside a path stay as they are."""
+    safe: list[str] = []
+    for word in words:
+        kept = "".join(
+            ch
+            for ch in word
+            if ch in report.JOINERS
+            or unicodedata.category(ch) not in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        )
+        safe.append(shlex.quote(kept))
+    return html.escape(" ".join(safe))
 
 
 def _asset(name: str) -> str:
@@ -81,7 +101,7 @@ def _pages(pages: Sequence[int]) -> str:
 
 def _title_question(i: int, f: ReviewFile) -> str:
     field_id = f"f{i}-title"
-    value = _e(f.previous.title or "", MAX_TITLE)
+    value = _e(f.previous.title or "", MAX_TITLE, report.JOINERS)
     hint = ""
     if f.ask_lang:
         hint = (
@@ -100,7 +120,9 @@ def _title_question(i: int, f: ReviewFile) -> str:
         '<fieldset class="question" data-type="title"><legend>Document title</legend>'
         f'<label for="{field_id}">A short name that says what the document is</label>'
         f'<input type="text" id="{field_id}" maxlength="{MAX_TITLE}" value="{value}" '
-        'autocomplete="off">'
+        f'autocomplete="off" aria-describedby="{field_id}-error">'
+        f'<p class="error" id="{field_id}-error" hidden>This title is too long. The limit is '
+        f"{MAX_TITLE} characters.</p>"
         f"{suggestion}{hint}</fieldset>"
     )
 
@@ -133,7 +155,7 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion) -> str:
     previous = {a.id: a for a in f.previous.figures}
     before = next((previous[x] for x in q.ids if x in previous), None)
     checked = " checked" if before is not None and before.alt is None else ""
-    text = _e(before.alt if before is not None and before.alt else "", MAX_ALT)
+    text = _e(before.alt if before is not None and before.alt else "", MAX_ALT, report.JOINERS)
     if q.png is not None:
         kind = "The whole of" if q.whole_page else "Part of"
         data = base64.b64encode(q.png).decode()
@@ -151,8 +173,18 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion) -> str:
         why = q.missing or "Open the PDF to see it."
         picture = f'<p class="hint">No picture here. {_e(why)}</p>'
     again = ""
+    if q.has_text:
+        again += (
+            '<p class="hint"><strong>This picture contains text.</strong> If the text says '
+            "something the reader needs, put it in the description.</p>"
+        )
+    if len(q.ids) == 1 and len(q.pages) > 1:
+        again += (
+            f'<p class="hint">This picture runs over several pages; only the part on page '
+            f"{q.pages[0]} is shown.</p>"
+        )
     if len(q.ids) > 1:
-        again = (
+        again += (
             f'<p class="hint">The same picture appears {len(q.ids)} times. '
             "One answer covers all of them.</p>"
         )
@@ -161,7 +193,10 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion) -> str:
         f'<fieldset class="question" data-type="figure" data-ids="{ids}">'
         f"<legend>Picture {n}, {where}</legend>{picture}{again}"
         f'<label for="f{i}-p{n}">Describe what the image tells the reader</label>'
-        f'<textarea id="f{i}-p{n}" maxlength="{MAX_ALT}">{text}</textarea>'
+        f'<textarea id="f{i}-p{n}" maxlength="{MAX_ALT}" aria-describedby="f{i}-p{n}-error">'
+        f"{text}</textarea>"
+        f'<p class="error" id="f{i}-p{n}-error" hidden>This description is too long. The limit '
+        f"is {MAX_ALT} characters.</p>"
         f'<label class="check"><input type="checkbox"{checked}> Decorative, skip it</label>'
         "</fieldset>"
     )
@@ -212,21 +247,41 @@ def _listed(title: str, items: Sequence[str]) -> str:
     return f"<h2>{title}</h2><ul>{''.join(f'<li>{x}</li>' for x in items)}</ul>"
 
 
-def render(files: Sequence[ReviewFile], source: str, folder: bool) -> str:
-    """The review page for ``files``. ``source`` is the input as the person typed it."""
-    css = html_report.CSS + _asset("review.css")
+def render(
+    files: Sequence[ReviewFile],
+    source: str,
+    folder: bool,
+    *,
+    recursive: bool = False,
+    lang: str | None = None,
+    second: bool = False,
+) -> str:
+    """The review page for ``files``. ``source`` is the input as the person typed it;
+    ``recursive`` and ``lang`` go back into the commands it shows. ``second`` says the page was
+    made with answers, so the fixed copies of the first round are there to be replaced."""
+    css = html_report.CSS + stylesheet()
     js = _asset("review.js")
     policy = (
         f"default-src 'none'; img-src data:; style-src '{_hash(css)}'; "
         f"script-src '{_hash(js)}'; base-uri 'none'; form-action 'none'"
     )
     total = sum(f.questions for f in files)
-    ids = "".join(f"{f.sha}:{f.ask_title}{f.ask_lang}{[q.ids for q in f.figures]};" for f in files)
+    ids = "".join(
+        f"{f.sha}:{f.ask_title}{f.ask_lang}{[q.ids for q in f.figures]}{f.previous};" for f in files
+    )
     key = hashlib.sha256(ids.encode()).hexdigest()[:32]
-    quoted = shlex.quote(report.clean(source, 1000))
+    path = f"./{source}" if source.startswith("-") else source
+    flags = ["--recursive"] if recursive else []
+    flags += ["--lang", lang] if lang else []
     out = "fixed" if folder else "fixed.pdf"
-    command = f"pdfremedy fix {quoted} -o {out} --answers answers.json"
-    again = f"pdfremedy review {quoted} --answers answers.json -o review2.html"
+    replacing = ["--force"] if second else []
+    command = _command(
+        ["pdfremedy", "fix", path, "-o", out, "--answers", "answers.json", *flags, *replacing]
+    )
+    again = _command(
+        ["pdfremedy", "review", path, "--answers", "answers.json", "-o", "review2.html", *flags]
+    )
+    forced = " --force replaces the copies from the first round." if second else ""
     quiet = [
         _e(f.name, 300)
         for f in files
@@ -255,10 +310,10 @@ def render(files: Sequence[ReviewFile], source: str, folder: bool) -> str:
             '<ol class="steps"><li>Save answers downloads a file named answers.json, usually '
             "into your Downloads folder. Move it to the folder where you run pdfremedy.</li>"
             "<li>Run this command, or send the file to the person who runs pdfremedy for you."
-            f"<pre>{_e(command, 1200)}</pre></li>"
+            f"{forced}<pre>{command}</pre></li>"
             "<li>If a document had no language or no tags, new pictures can appear once it "
             "does. pdfremedy will say so. To answer them, run:"
-            f"<pre>{_e(again, 1200)}</pre></li></ol>"
+            f"<pre>{again}</pre></li></ol>"
         )
     else:
         intro = "<p>There is nothing to answer in these files.</p>"

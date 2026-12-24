@@ -1,4 +1,6 @@
 /* Added to the report's stylesheet (html_report.CSS) for the review page. */
+/* the sticky toolbar must not cover what has the focus */
+html{scroll-padding-top:11rem}
 .toolbar{position:sticky;top:0;z-index:1;background:#fff;border-bottom:2px solid var(--line);
 margin:0 -1rem 1rem;padding:.5rem 1rem;display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
 .toolbar p{margin:0}
@@ -22,7 +24,7 @@ input[type=text],textarea,select{font:inherit;color:var(--fg);background:#fff;wi
 max-width:40rem;padding:.5rem .6rem;border:2px solid #6b7280;border-radius:.3rem}
 textarea{min-height:5rem;resize:vertical;display:block}
 textarea:disabled{background:#eef1f4;border-style:dashed}
-input[aria-invalid=true]{border-color:#8a1c1c}
+input[aria-invalid=true],textarea[aria-invalid=true]{border-color:#8a1c1c}
 label.check{display:flex;gap:.6rem;align-items:center;min-height:2.75rem;margin:.25rem 0 0}
 label.check input{width:1.4rem;height:1.4rem;flex:none;margin:0}
 .picture{margin:.25rem 0 .5rem}

@@ -91,7 +91,17 @@ def _string(value: Any, where: str, limit: int) -> str:
         raise _fail(where, "must be text")
     if len(value) > limit:
         raise _fail(where, f"is longer than {limit} characters")
+    if any("\ud800" <= ch <= "\udfff" for ch in value):
+        raise _fail(where, "has a lone surrogate, which is not a character")
     return value
+
+
+def _written(text: str, where: str, limit: int) -> str:
+    """What a person wrote, without control and bidi characters; joiners stay."""
+    out = report.clean(text, limit, keep=report.JOINERS)
+    if not out.strip(report.JOINERS + " "):
+        raise _fail(where, "is empty")
+    return out
 
 
 def _hex(value: Any, where: str) -> str:
@@ -101,19 +111,33 @@ def _hex(value: Any, where: str) -> str:
     return text
 
 
-def _figure(value: Any, where: str) -> FigureAnswer:
-    entry = _object(value, where, {"id"}, {"alt", "decorative"})
-    ident = _hex(entry["id"], f"{where}.id")
-    if ("alt" in entry) == ("decorative" in entry):
-        raise _fail(where, "needs either 'alt' or 'decorative'")
-    if "decorative" in entry:
-        if entry["decorative"] is not True:
-            raise _fail(f"{where}.decorative", "must be true")
-        return FigureAnswer(ident)
-    alt = report.clean(_string(entry["alt"], f"{where}.alt", MAX_ALT), MAX_ALT)
-    if not alt:
-        raise _fail(f"{where}.alt", "is empty")
-    return FigureAnswer(ident, alt)
+def _figures(value: Any, where: str) -> tuple[FigureAnswer, ...]:
+    """One answer per fingerprint; an entry holds the answer for a list of them."""
+    out: list[FigureAnswer] = []
+    seen: set[str] = set()
+    for i, item in enumerate(_list(value, where, MAX_FIGURES)):
+        here = f"{where}[{i}]"
+        entry = _object(item, here, {"ids"}, {"alt", "decorative"})
+        ids = [_hex(x, f"{here}.ids") for x in _list(entry["ids"], f"{here}.ids", MAX_FIGURES)]
+        if not ids:
+            raise _fail(f"{here}.ids", "is empty")
+        if ("alt" in entry) == ("decorative" in entry):
+            raise _fail(here, "needs either 'alt' or 'decorative'")
+        alt = None
+        if "decorative" in entry:
+            if entry["decorative"] is not True:
+                raise _fail(f"{here}.decorative", "must be true")
+        else:
+            raw = _string(entry["alt"], f"{here}.alt", MAX_ALT)
+            alt = _written(raw, f"{here}.alt", MAX_ALT)
+        for ident in ids:
+            if ident in seen:
+                raise _fail(where, "answers the same figure twice")
+            seen.add(ident)
+            out.append(FigureAnswer(ident, alt))
+        if len(out) > MAX_FIGURES:
+            raise _fail(where, f"answers more than {MAX_FIGURES} figures")
+    return tuple(out)
 
 
 def _file(value: Any, where: str) -> tuple[str, FileAnswers]:
@@ -124,7 +148,9 @@ def _file(value: Any, where: str) -> tuple[str, FileAnswers]:
     if "title" in entry:
         raw = _string(entry["title"], f"{where}.title", 1_000)
         try:
-            title = validate_title(raw)
+            title = _written(validate_title(raw), f"{where}.title", 200)
+        except AnswersError:
+            raise
         except ValueError:
             raise _fail(
                 f"{where}.title", "must be 1 to 200 characters with no line breaks or tabs"
@@ -134,12 +160,7 @@ def _file(value: Any, where: str) -> tuple[str, FileAnswers]:
         lang = _string(entry["lang"], f"{where}.lang", 100)
         if not is_valid_lang(lang):
             raise _fail(f"{where}.lang", "is not a valid language tag")
-    figures = tuple(
-        _figure(f, f"{where}.figures[{i}]")
-        for i, f in enumerate(_list(entry.get("figures", []), f"{where}.figures", MAX_FIGURES))
-    )
-    if len({f.id for f in figures}) != len(figures):
-        raise _fail(f"{where}.figures", "answers the same figure twice")
+    figures = _figures(entry.get("figures", []), f"{where}.figures")
     return sha, FileAnswers(name, title, lang, figures)
 
 

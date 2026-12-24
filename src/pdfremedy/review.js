@@ -11,51 +11,70 @@
     status.textContent = text;
   }
 
-  // one line of text: no control characters, no leading or trailing space
+  const LIMITS = { title: 200, figure: 2000 };
+
+  // one line of text: no control characters or lone surrogates, no space at the ends
   function oneLine(text) {
-    return text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
+    return text
+      .replace(/\p{Surrogate}/gu, "")
+      .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+      .trim();
   }
 
-  function langValue(q) {
+  // true for text with nothing a person could read in it
+  function blank(text) {
+    return text.replace(/[\s\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Z}]/gu, "") === "";
+  }
+
+  function textField(q) {
+    return q.querySelector(q.dataset.type === "figure" ? "textarea" : "input[type=text]");
+  }
+
+  // The language chosen ("" if none) and whether what was typed is not a language code.
+  function langOf(q) {
     const select = q.querySelector("select");
-    const other = q.querySelector("input[type=text]");
-    const box = q.querySelector(".other");
-    const error = q.querySelector(".error");
-    box.hidden = select.value !== "other";
-    let value = select.value;
-    let bad = false;
-    if (value === "other") {
-      value = other.value.trim();
-      const pattern = new RegExp("^(?:" + other.dataset.pattern + ")$", "i");
-      bad = value !== "" && (value.length > 100 || !pattern.test(value));
-    }
-    error.hidden = !bad;
-    other.setAttribute("aria-invalid", bad ? "true" : "false");
-    return bad ? "" : value;
+    const other = textField(q);
+    if (select.value !== "other") return { value: select.value, bad: false };
+    const value = other.value.trim();
+    const pattern = new RegExp("^(?:" + other.dataset.pattern + ")$", "i");
+    const bad = value !== "" && (value.length > 100 || !pattern.test(value));
+    return { value: bad ? "" : value, bad: bad };
   }
 
-  // What the person answered in one fieldset: null if nothing.
-  function answerOf(q) {
-    if (q.dataset.type === "title") {
-      const title = oneLine(q.querySelector("input").value);
-      return title ? { title: title } : null;
-    }
+  // What the person answered in one fieldset: {answer}, {bad: field} or {}.
+  function read(q) {
     if (q.dataset.type === "lang") {
-      const lang = langValue(q);
-      return lang ? { lang: lang } : null;
+      const lang = langOf(q);
+      if (lang.bad) return { bad: textField(q) };
+      return lang.value ? { answer: { lang: lang.value } } : {};
     }
-    const decorative = q.querySelector("input[type=checkbox]").checked;
-    const text = q.querySelector("textarea");
-    text.disabled = decorative;
-    if (decorative) return { decorative: true };
-    const alt = oneLine(text.value);
-    return alt ? { alt: alt } : null;
+    if (q.dataset.type === "figure" && q.querySelector("input[type=checkbox]").checked) {
+      return { answer: { decorative: true } };
+    }
+    const value = oneLine(textField(q).value);
+    if (blank(value)) return {};
+    if (Array.from(value).length > LIMITS[q.dataset.type]) return { bad: textField(q) };
+    return { answer: q.dataset.type === "title" ? { title: value } : { alt: value } };
+  }
+
+  // Show what the fieldset's state means: hidden parts, disabled field, error message.
+  function refresh(q) {
+    if (q.dataset.type === "lang") {
+      q.querySelector(".other").hidden = q.querySelector("select").value !== "other";
+    }
+    if (q.dataset.type === "figure") {
+      textField(q).disabled = q.querySelector("input[type=checkbox]").checked;
+    }
+    const result = read(q);
+    q.querySelector(".error").hidden = !result.bad;
+    textField(q).setAttribute("aria-invalid", result.bad ? "true" : "false");
+    return result;
   }
 
   function build() {
     const files = new Map();
     for (const q of questions) {
-      const answer = answerOf(q);
+      const answer = read(q).answer;
       if (!answer) continue;
       const section = q.closest("section.file");
       const sha = section.dataset.sha;
@@ -63,9 +82,7 @@
       const file = files.get(sha);
       if (q.dataset.type === "figure") {
         file.figures = file.figures || [];
-        for (const id of q.dataset.ids.split(" ")) {
-          file.figures.push(Object.assign({ id: id }, answer));
-        }
+        file.figures.push(Object.assign({ ids: q.dataset.ids.split(" ") }, answer));
       } else {
         Object.assign(file, answer);
       }
@@ -76,7 +93,7 @@
   function progress() {
     let done = 0;
     for (const q of questions) {
-      const answered = answerOf(q) !== null;
+      const answered = Boolean(refresh(q).answer);
       q.classList.toggle("done", answered);
       if (answered) done += 1;
     }
@@ -85,20 +102,49 @@
     return text;
   }
 
+  // A draft holds every field, empty and unchecked ones too.
+  function keyOf(q) {
+    return [q.closest("section.file").dataset.sha, q.dataset.type, q.dataset.ids || ""].join("|");
+  }
+
+  function fieldsOf(q) {
+    return Array.from(q.querySelectorAll("input, textarea, select"));
+  }
+
   function saveDraft() {
+    const draft = {};
+    for (const q of questions) {
+      draft[keyOf(q)] = fieldsOf(q).map(function (field) {
+        return field.type === "checkbox" ? field.checked : field.value;
+      });
+    }
     try {
-      localStorage.setItem(storeKey, JSON.stringify(build()));
+      localStorage.setItem(storeKey, JSON.stringify(draft));
       return true;
     } catch (e) {
       return false;
     }
   }
 
+  function restoreDraft() {
+    const draft = JSON.parse(localStorage.getItem(storeKey) || "null");
+    if (!draft) return false;
+    for (const q of questions) {
+      const values = draft[keyOf(q)];
+      if (!Array.isArray(values)) continue;
+      fieldsOf(q).forEach(function (field, i) {
+        if (field.type === "checkbox") field.checked = values[i] === true;
+        else if (typeof values[i] === "string") field.value = values[i];
+      });
+    }
+    return true;
+  }
+
   function changed() {
     const text = progress();
+    const kept = saveDraft(); // at once: the page can be closed at any moment
     clearTimeout(timer);
     timer = setTimeout(function () {
-      const kept = saveDraft();
       const note = kept
         ? "Draft kept in this browser."
         : "This browser cannot keep a draft. Press Save answers before you close the page.";
@@ -109,7 +155,7 @@
     }, 800);
   }
 
-  // Put answers (a draft or a loaded file) into the page. Returns [used, not found].
+  // Put the answers of a loaded file into the page. Returns [used, not found].
   function fill(data) {
     const used = new Set();
     let missed = 0;
@@ -123,22 +169,21 @@
       if (typeof file.title === "string") parts.push(["title", file.title]);
       if (typeof file.lang === "string") parts.push(["lang", file.lang]);
       for (const figure of Array.isArray(file.figures) ? file.figures : []) {
-        if (figure && typeof figure.id === "string") parts.push(["figure", figure]);
+        if (figure && Array.isArray(figure.ids)) parts.push(["figure", figure]);
       }
       for (const [type, value] of parts) {
-        const q = section && find(section, type, value);
-        if (!q) {
-          missed += 1;
-          continue;
-        }
-        used.add(q);
-        if (type === "title") {
-          q.querySelector("input").value = value;
-        } else if (type === "lang") {
-          setLang(q, value);
-        } else {
-          q.querySelector("input[type=checkbox]").checked = value.decorative === true;
-          if (typeof value.alt === "string") q.querySelector("textarea").value = value.alt;
+        const found = section ? find(section, type, value) : [];
+        if (!found.length) missed += 1;
+        for (const q of found) {
+          used.add(q);
+          if (type === "title") {
+            textField(q).value = value;
+          } else if (type === "lang") {
+            setLang(q, value);
+          } else {
+            q.querySelector("input[type=checkbox]").checked = value.decorative === true;
+            textField(q).value = typeof value.alt === "string" ? value.alt : "";
+          }
         }
       }
     }
@@ -146,11 +191,13 @@
   }
 
   function find(section, type, value) {
-    for (const q of section.querySelectorAll("fieldset.question")) {
-      if (q.dataset.type !== type) continue;
-      if (type !== "figure" || q.dataset.ids.split(" ").includes(value.id)) return q;
-    }
-    return null;
+    return Array.from(section.querySelectorAll("fieldset.question")).filter(function (q) {
+      if (q.dataset.type !== type) return false;
+      if (type !== "figure") return true;
+      return q.dataset.ids.split(" ").some(function (id) {
+        return value.ids.includes(id);
+      });
+    });
   }
 
   function setLang(q, lang) {
@@ -159,7 +206,7 @@
       return o.value === lang && lang !== "other";
     });
     select.value = known ? lang : "other";
-    q.querySelector("input[type=text]").value = known ? "" : lang;
+    textField(q).value = known ? "" : lang;
   }
 
   function parse(text) {
@@ -203,7 +250,16 @@
     }, 1000);
     clearTimeout(timer);
     saveDraft();
-    say(progress() + ". Saved answers.json. Look for it in your Downloads folder.");
+    progress();
+    const bad = questions.map((q) => read(q).bad).filter(Boolean);
+    let message = "Saved answers.json. Look for it in your Downloads folder.";
+    if (bad.length) {
+      message +=
+        " " + bad.length + " answer(s) were left out because they are not valid. " +
+        "You are now at the first one; correct it and save again.";
+      bad[0].focus();
+    }
+    say(message);
   });
 
   document.getElementById("load").addEventListener("change", function (e) {
@@ -232,11 +288,7 @@
   });
 
   try {
-    const draft = localStorage.getItem(storeKey);
-    if (draft) {
-      const [used] = fill(parse(draft));
-      if (used) say("Your draft was restored.");
-    }
+    if (restoreDraft()) say("Your draft was restored.");
   } catch (e) {
     // no storage, or a damaged draft: start from the page as it is
   }

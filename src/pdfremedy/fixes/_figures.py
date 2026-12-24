@@ -22,6 +22,11 @@ from pdfremedy.fixes._util import MAX_DEPTH, get, inherited, is_dict, struct_roo
 
 Rect = tuple[float, float, float, float]
 
+_SHOW = frozenset({"Tj", "TJ", "'", '"'})
+_LINKS = frozenset({"/Link", "/Reference", "/Annot"})
+MAX_FORMS = 500  # reachable from one form; more counts as unreadable
+MAX_FORM_OPERATORS = 2_000_000
+
 
 @dataclass
 class Marks:
@@ -32,6 +37,10 @@ class Marks:
     nested: bool = False
     """It encloses another MCID, or another MCID encloses it."""
     digest: Any = field(default_factory=hashlib.sha256)
+    has_text: bool = False
+    """It shows text, itself or in a form it draws."""
+    hides_tags: bool = False
+    """It draws a form that holds tagged content, or that cannot be read."""
 
 
 @dataclass
@@ -50,12 +59,59 @@ def _mcid(operands: list[Any], resources: Any) -> int | None:
     return value if value is not None and value >= 0 else None
 
 
+def _tagged_object(obj: Any) -> bool:
+    return get(obj, "/StructParent") is not None or get(obj, "/StructParents") is not None
+
+
+def _inspect_drawn(obj: Any, resources: Any) -> tuple[bool, bool]:
+    """(holds tagged content or cannot be read, shows text) for an XObject drawn by ``Do``,
+    following the forms it draws. Each form is read once, so a cycle ends."""
+    if not isinstance(obj, pikepdf.Stream):
+        return True, False
+    todo: list[tuple[Any, Any]] = [(obj, resources)]
+    seen: set[tuple[int, int]] = set()
+    budget = MAX_FORM_OPERATORS
+    text = False
+    while todo:
+        form, outer = todo.pop()
+        if form.objgen in seen:
+            continue
+        seen.add(form.objgen)
+        if len(seen) > MAX_FORMS or _tagged_object(form):
+            return True, text
+        if get(form, "/Subtype") != pikepdf.Name.Form:
+            continue
+        own = get(form, "/Resources")
+        own = own if is_dict(own) else outer
+        try:
+            form.read_bytes()  # a stream that cannot be decoded may parse as empty
+            instructions: list[Any] = list(pikepdf.parse_content_stream(form))
+        except Exception:
+            return True, text
+        budget -= len(instructions)
+        if budget < 0:
+            return True, text
+        for instr in instructions:
+            op = name_of(instr)
+            if op in _SHOW:
+                text = True
+            elif op == "BDC" and _mcid(list(instr.operands), own) is not None:
+                return True, text
+            elif op == "Do":
+                inner = get(get(own, "/XObject"), str(instr.operands[0]))
+                if not isinstance(inner, pikepdf.Stream):
+                    return True, text
+                todo.append((inner, own))
+    return False, text
+
+
 def read_page(page: pikepdf.Page) -> PageContent:
     """The page's instructions and, for each MCID, its place and a digest of what it draws."""
     instructions: list[Any] = list(pikepdf.parse_content_stream(page))
     resources = inherited(page.obj, "/Resources")
     marks: dict[int, Marks] = {}
     stack: list[int | None] = []
+    drawn: dict[str, tuple[bool, bool]] = {}
     for i, instr in enumerate(instructions):
         op = name_of(instr)
         if op in ("BDC", "BMC"):
@@ -73,9 +129,20 @@ def read_page(page: pikepdf.Page) -> PageContent:
             if stack:
                 stack.pop()
         else:
-            inner = next((m for m in reversed(stack) if m is not None), None)
-            if inner is not None:
-                marks[inner].digest.update(pikepdf.unparse_content_stream([instr]) + b"\n")
+            around = [m for m in stack if m is not None]
+            if not around:
+                continue
+            marks[around[-1]].digest.update(pikepdf.unparse_content_stream([instr]) + b"\n")
+            hides, text = False, op in _SHOW
+            if op == "Do":
+                name = str(instr.operands[0]) if instr.operands else ""
+                if name not in drawn:
+                    obj = get(get(resources, "/XObject"), name)
+                    drawn[name] = _inspect_drawn(obj, resources)
+                hides, text = drawn[name]
+            for m in around:
+                marks[m].hides_tags |= hides
+                marks[m].has_text |= text
     return PageContent(instructions, marks)
 
 
@@ -95,6 +162,8 @@ class Figure:
     """Its /K holds only marked content of page streams."""
     unplaced: bool = False
     """Some of its content has no page, or is inside a form XObject."""
+    linked: bool = False
+    """An element above it is a link, a reference or an annotation."""
     bbox: Rect | None = None
     """The /BBox of its Layout attributes."""
     fingerprint: str = ""
@@ -165,6 +234,7 @@ class _Walk:
         path: tuple[int, ...],
         page: int | None,
         above: list[Figure],
+        linked: bool = False,
     ) -> None:
         self.nodes += 1
         if self.nodes > MAX_TREE_NODES or len(path) > MAX_DEPTH * 4:
@@ -177,8 +247,11 @@ class _Walk:
             self.seen.add(og)
         own = self.page_of(get(elem, "/Pg"))
         page = own if own is not None else page
-        if element_role(elem, self.roles) == "/Figure":
-            figure = Figure(elem, parent, path, _has_text(elem), bbox=_layout_bbox(elem))
+        role = element_role(elem, self.roles)
+        if role == "/Figure":
+            figure = Figure(
+                elem, parent, path, _has_text(elem), bbox=_layout_bbox(elem), linked=linked
+            )
             if own is not None:
                 figure.pages.append(own)
             self.tree.figures.append(figure)
@@ -206,7 +279,8 @@ class _Walk:
                 if kind != pikepdf.Name.MCR:
                     if here is not None:
                         here.plain = False
-                    self.visit(item, elem, (*path, i), page, above)
+                    below = linked or role in _LINKS
+                    self.visit(item, elem, (*path, i), page, above, below)
                     continue
                 mcid = plain_int(get(item, "/MCID"))
                 found = self.page_of(get(item, "/Pg"))

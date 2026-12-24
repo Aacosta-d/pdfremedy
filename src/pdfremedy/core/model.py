@@ -37,6 +37,8 @@ class Options:
     lang: str | None = None
     title: str | None = None
     answers: FileAnswers | None = None
+    pictures: bool = True
+    """``review`` only: draw the pictures. Off after the renderer crashed on a file."""
 
 
 @dataclass(frozen=True)

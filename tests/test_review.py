@@ -114,7 +114,10 @@ GOOD: dict[str, Any] = {
             "name": "a.pdf",
             "title": "A title",
             "lang": "es-MX",
-            "figures": [{"id": "b" * 64, "alt": "A\nchart‮"}, {"id": "c" * 64, "decorative": True}],
+            "figures": [
+                {"ids": ["b" * 64], "alt": "A\nchart‮"},
+                {"ids": ["c" * 64], "decorative": True},
+            ],
         }
     ],
 }
@@ -357,7 +360,7 @@ def test_second_round_after_a_language_shows_new_figures_and_keeps_answers(
 
     final = write_answers(
         tmp_path / "b.json",
-        entry(src, lang="en", figures=[{"id": ids[0], "alt": "A red square"}]),
+        entry(src, lang="en", figures=[{"ids": [ids[0]], "alt": "A red square"}]),
     )
     r = invoke("fix", src, "-o", tmp_path / "out2.pdf", "--answers", final)
     assert "still have no description" not in r.output and "match no picture" not in r.output
@@ -377,7 +380,9 @@ def test_fix_applies_alt_and_title_and_is_reproducible(tmp_path: Path) -> None:
     q = collect(src)
     given = write_answers(
         tmp_path / "a.json",
-        entry(src, title="Buses in 2026", figures=[{"id": q.figures[0].ids[0], "alt": "Niño ☂"}]),
+        entry(
+            src, title="Buses in 2026", figures=[{"ids": [q.figures[0].ids[0]], "alt": "Niño ☂"}]
+        ),
     )
     for name in ("one.pdf", "two.pdf"):
         r = invoke("fix", src, "-o", tmp_path / name, "--answers", given)
@@ -415,7 +420,7 @@ def test_a_changed_file_gets_nothing(tmp_path: Path) -> None:
     doc = figure_doc()
     src = doc.save(tmp_path / "in.pdf")
     ident = collect(src).figures[0].ids[0]
-    given = write_answers(tmp_path / "a.json", entry(src, figures=[{"id": ident, "alt": "x"}]))
+    given = write_answers(tmp_path / "a.json", entry(src, figures=[{"ids": [ident], "alt": "x"}]))
     set_info(doc.pdf, "Another title now")
     doc.save(src)
     r = invoke("fix", src, "-o", tmp_path / "o.pdf", "--answers", given)
@@ -432,7 +437,7 @@ def test_folder_reports_stale_and_unused_entries(tmp_path: Path) -> None:
     ident = collect(src).figures[0].ids[0]
     given = write_answers(
         tmp_path / "a.json",
-        entry(src, figures=[{"id": ident, "alt": "x"}]),
+        entry(src, figures=[{"ids": [ident], "alt": "x"}]),
         {"sha256": "0" * 64, "name": "b.pdf", "title": "Old"},
         {"sha256": "1" * 64, "name": "../../gone.pdf", "title": "Gone"},
     )
@@ -580,7 +585,7 @@ def test_identifier_is_added_once_a_person_answered_everything(tmp_path: Path) -
     q = collect(src)
     given = write_answers(
         tmp_path / "a.json",
-        entry(src, title="Buses", figures=[{"id": q.figures[0].ids[0], "alt": "A square"}]),
+        entry(src, title="Buses", figures=[{"ids": [q.figures[0].ids[0]], "alt": "A square"}]),
     )
     r = invoke("fix", src, "-o", tmp_path / "o.pdf", "--answers", given, "--json")
     data = json.loads(r.stdout)

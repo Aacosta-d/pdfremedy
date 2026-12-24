@@ -8,13 +8,15 @@ cannot be applied safely, is left for a person (docs/decisions/0010).
 
 from __future__ import annotations
 
+import re
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
 import pikepdf
 
 from pdfremedy.core.model import Context, FigureAnswer, FileAnswers, Note, PassResult
+from pdfremedy.core.pipeline import PipelineResult
 from pdfremedy.fixes import _structtree
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit
@@ -27,6 +29,21 @@ STALE = (
     "answers.json has no answers for this exact file (it changed since the review, or it was "
     "not reviewed). Nothing from it was applied; run review again."
 )
+
+
+# tag-basic's note; the answers step reports the pictures that are still without text
+_TAG_NOTE = re.compile(r"\d+ figure\(s\) have no alternative text; a person has to write it\.")
+
+
+def settle(result: PipelineResult) -> PipelineResult:
+    """Drop tag-basic's note about figures without text once this step has looked at every
+    figure: it was written before the answers were applied."""
+    mine = result.results.get(AnswersPass.name)
+    tags = result.results.get("tag-basic")
+    if mine is None or tags is None or mine.data is not True:
+        return result
+    kept = tuple(n for n in tags.pending if not _TAG_NOTE.fullmatch(n.message))
+    return replace(result, results={**result.results, "tag-basic": replace(tags, pending=kept)})
 
 
 @dataclass
@@ -50,6 +67,8 @@ def _mcid_problem(tree: Tree, page: int, mcid: int) -> str | None:
         return "its content is mixed with other tagged content"
     if tree.refs[(page, mcid)] != 1:
         return "its content is shared with another part of the document"
+    if marks.hides_tags:
+        return "it draws a part that holds tagged content or cannot be read"
     return None
 
 
@@ -77,6 +96,8 @@ def _parent_entries(
 
 
 def _decorative_problem(figure: Figure, tree: Tree) -> str | None:
+    if figure.linked:
+        return "it is inside a link, reference or annotation, which would be left empty"
     if not figure.plain or figure.unplaced:
         return "it holds more than page content (other elements, links or forms)"
     if figure.elem.objgen == (0, 0) or figure.elem.objgen in tree.repeated:
@@ -239,7 +260,7 @@ class AnswersPass:
                     _page_of(left[0]),
                 )
             )
-        return PassResult(tuple(run.changes), tuple(run.pending))
+        return PassResult(tuple(run.changes), tuple(run.pending), data=True)
 
     def _one(
         self, figure: Figure, answer: FigureAnswer, decorative: list[Figure], run: _Run
