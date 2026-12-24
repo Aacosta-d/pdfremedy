@@ -1,0 +1,296 @@
+"use strict";
+(function () {
+  const questions = Array.from(document.querySelectorAll("fieldset.question"));
+  const status = document.getElementById("status");
+  const count = document.getElementById("count");
+  const storeKey = "pdfremedy-answers-" + document.body.dataset.key;
+  let timer = 0;
+  let announced = "";
+
+  function say(text) {
+    status.textContent = text;
+  }
+
+  const LIMITS = { title: 200, figure: 2000 };
+
+  // one line of text: no control characters or lone surrogates, no space at the ends
+  function oneLine(text) {
+    return text
+      .replace(/\p{Surrogate}/gu, "")
+      .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+      .trim();
+  }
+
+  // true for text with nothing a person could read in it
+  function blank(text) {
+    return text.replace(/[\s\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Z}]/gu, "") === "";
+  }
+
+  function textField(q) {
+    return q.querySelector(q.dataset.type === "figure" ? "textarea" : "input[type=text]");
+  }
+
+  // The language chosen ("" if none) and whether what was typed is not a language code.
+  function langOf(q) {
+    const select = q.querySelector("select");
+    const other = textField(q);
+    if (select.value !== "other") return { value: select.value, bad: false };
+    const value = other.value.trim();
+    const pattern = new RegExp("^(?:" + other.dataset.pattern + ")$", "i");
+    const bad = value !== "" && (value.length > 100 || !pattern.test(value));
+    return { value: bad ? "" : value, bad: bad };
+  }
+
+  // What the person answered in one fieldset: {answer}, {bad: field} or {}.
+  function read(q) {
+    if (q.dataset.type === "lang") {
+      const lang = langOf(q);
+      if (lang.bad) return { bad: textField(q) };
+      return lang.value ? { answer: { lang: lang.value } } : {};
+    }
+    if (q.dataset.type === "figure" && q.querySelector("input[type=checkbox]").checked) {
+      return { answer: { decorative: true } };
+    }
+    const value = oneLine(textField(q).value);
+    if (blank(value)) return {};
+    if (Array.from(value).length > LIMITS[q.dataset.type]) return { bad: textField(q) };
+    return { answer: q.dataset.type === "title" ? { title: value } : { alt: value } };
+  }
+
+  // Show what the fieldset's state means: hidden parts, disabled field, error message.
+  function refresh(q) {
+    if (q.dataset.type === "lang") {
+      q.querySelector(".other").hidden = q.querySelector("select").value !== "other";
+    }
+    if (q.dataset.type === "figure") {
+      textField(q).disabled = q.querySelector("input[type=checkbox]").checked;
+    }
+    const result = read(q);
+    q.querySelector(".error").hidden = !result.bad;
+    textField(q).setAttribute("aria-invalid", result.bad ? "true" : "false");
+    return result;
+  }
+
+  function build() {
+    const files = new Map();
+    for (const q of questions) {
+      const answer = read(q).answer;
+      if (!answer) continue;
+      const section = q.closest("section.file");
+      const sha = section.dataset.sha;
+      if (!files.has(sha)) files.set(sha, { sha256: sha, name: section.dataset.name });
+      const file = files.get(sha);
+      if (q.dataset.type === "figure") {
+        file.figures = file.figures || [];
+        file.figures.push(Object.assign({ ids: q.dataset.ids.split(" ") }, answer));
+      } else {
+        Object.assign(file, answer);
+      }
+    }
+    return { schema_version: 1, files: Array.from(files.values()) };
+  }
+
+  function progress() {
+    let done = 0;
+    for (const q of questions) {
+      const answered = Boolean(refresh(q).answer);
+      q.classList.toggle("done", answered);
+      if (answered) done += 1;
+    }
+    const text = done + " of " + questions.length + " answered";
+    count.textContent = text;
+    return text;
+  }
+
+  // A draft holds every field, empty and unchecked ones too.
+  function keyOf(q) {
+    return [q.closest("section.file").dataset.sha, q.dataset.type, q.dataset.ids || ""].join("|");
+  }
+
+  function fieldsOf(q) {
+    return Array.from(q.querySelectorAll("input, textarea, select"));
+  }
+
+  function saveDraft() {
+    const draft = {};
+    for (const q of questions) {
+      draft[keyOf(q)] = fieldsOf(q).map(function (field) {
+        return field.type === "checkbox" ? field.checked : field.value;
+      });
+    }
+    try {
+      localStorage.setItem(storeKey, JSON.stringify(draft));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function restoreDraft() {
+    const draft = JSON.parse(localStorage.getItem(storeKey) || "null");
+    if (!draft) return false;
+    for (const q of questions) {
+      const values = draft[keyOf(q)];
+      if (!Array.isArray(values)) continue;
+      fieldsOf(q).forEach(function (field, i) {
+        if (field.type === "checkbox") field.checked = values[i] === true;
+        else if (typeof values[i] === "string") field.value = values[i];
+      });
+    }
+    return true;
+  }
+
+  function changed() {
+    const text = progress();
+    const kept = saveDraft(); // at once: the page can be closed at any moment
+    clearTimeout(timer);
+    timer = setTimeout(function () {
+      const note = kept
+        ? "Draft kept in this browser."
+        : "This browser cannot keep a draft. Press Save answers before you close the page.";
+      if (text + note !== announced) {
+        announced = text + note;
+        say(text + ". " + note);
+      }
+    }, 800);
+  }
+
+  // Put the answers of a loaded file into the page. Returns [used, not found].
+  function fill(data) {
+    const used = new Set();
+    let missed = 0;
+    const byFile = new Map();
+    for (const section of document.querySelectorAll("section.file")) {
+      byFile.set(section.dataset.sha, section);
+    }
+    for (const file of data.files) {
+      const section = byFile.get(file.sha256);
+      const parts = [];
+      if (typeof file.title === "string") parts.push(["title", file.title]);
+      if (typeof file.lang === "string") parts.push(["lang", file.lang]);
+      for (const figure of Array.isArray(file.figures) ? file.figures : []) {
+        if (figure && Array.isArray(figure.ids)) parts.push(["figure", figure]);
+      }
+      for (const [type, value] of parts) {
+        const found = section ? find(section, type, value) : [];
+        if (!found.length) missed += 1;
+        for (const q of found) {
+          used.add(q);
+          if (type === "title") {
+            textField(q).value = value;
+          } else if (type === "lang") {
+            setLang(q, value);
+          } else {
+            q.querySelector("input[type=checkbox]").checked = value.decorative === true;
+            textField(q).value = typeof value.alt === "string" ? value.alt : "";
+          }
+        }
+      }
+    }
+    return [used.size, missed];
+  }
+
+  function find(section, type, value) {
+    return Array.from(section.querySelectorAll("fieldset.question")).filter(function (q) {
+      if (q.dataset.type !== type) return false;
+      if (type !== "figure") return true;
+      return q.dataset.ids.split(" ").some(function (id) {
+        return value.ids.includes(id);
+      });
+    });
+  }
+
+  function setLang(q, lang) {
+    const select = q.querySelector("select");
+    const known = Array.from(select.options).some(function (o) {
+      return o.value === lang && lang !== "other";
+    });
+    select.value = known ? lang : "other";
+    textField(q).value = known ? "" : lang;
+  }
+
+  function parse(text) {
+    const data = JSON.parse(text);
+    if (!data || data.schema_version !== 1 || !Array.isArray(data.files)) {
+      throw new Error("not an answers file");
+    }
+    data.files = data.files.filter(function (f) {
+      return f && typeof f === "object";
+    });
+    return data;
+  }
+
+  document.addEventListener("input", function (e) {
+    if (e.target.id !== "load") changed();
+  });
+  document.addEventListener("change", function (e) {
+    if (e.target.id !== "load") changed();
+  });
+
+  for (const button of document.querySelectorAll("button.use")) {
+    button.addEventListener("click", function () {
+      const input = button.closest("fieldset").querySelector("input");
+      input.value = button.dataset.title;
+      input.focus();
+      changed();
+    });
+  }
+
+  document.getElementById("save").addEventListener("click", function () {
+    const data = build();
+    const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "answers.json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () {
+      URL.revokeObjectURL(link.href);
+    }, 1000);
+    clearTimeout(timer);
+    saveDraft();
+    progress();
+    const bad = questions.map((q) => read(q).bad).filter(Boolean);
+    let message = "Saved answers.json. Look for it in your Downloads folder.";
+    if (bad.length) {
+      message +=
+        " " + bad.length + " answer(s) were left out because they are not valid. " +
+        "You are now at the first one; correct it and save again.";
+      bad[0].focus();
+    }
+    say(message);
+  });
+
+  document.getElementById("load").addEventListener("change", function (e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function () {
+      let result;
+      try {
+        if (file.size > 5 * 1024 * 1024) throw new Error("too large");
+        result = fill(parse(String(reader.result)));
+      } catch (err) {
+        say("That file could not be read. Choose an answers.json saved from this page.");
+        return;
+      }
+      progress();
+      saveDraft();
+      const [used, missed] = result;
+      say(
+        "Loaded the answers to " + used + " question(s)." +
+          (missed ? " " + missed + " answer(s) are for questions that are not on this page." : "")
+      );
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  });
+
+  try {
+    if (restoreDraft()) say("Your draft was restored.");
+  } catch (e) {
+    // no storage, or a damaged draft: start from the page as it is
+  }
+  progress();
+})();

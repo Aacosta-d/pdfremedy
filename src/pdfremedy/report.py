@@ -27,14 +27,27 @@ FOOTER = (
 )
 
 
-def clean(text: object, limit: int = MAX_LINE) -> str:
+JOINERS = "\u200c\u200d"
+"""Zero width non-joiner and joiner: part of the spelling in Persian, Indic scripts and emoji."""
+
+
+def clean(text: object, limit: int = MAX_LINE, keep: str = "") -> str:
     """Printable text only: control, format (including bidi overrides), surrogate, private-use
-    and unassigned characters are dropped, other whitespace becomes a space. Cut at ``limit``."""
+    and unassigned characters are dropped, other whitespace becomes a space. Cut at ``limit``.
+    The characters in ``keep`` stay."""
     out: list[str] = []
     for ch in str(text):
         if ch.isspace():
             out.append(" ")
-        elif unicodedata.category(ch) not in {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}:
+        elif ch in keep or unicodedata.category(ch) not in {
+            "Cc",
+            "Cf",
+            "Cs",
+            "Co",
+            "Cn",
+            "Zl",
+            "Zp",
+        }:
             out.append(ch)
     s = " ".join("".join(out).split())
     return s if len(s) <= limit else s[: limit - 3] + "..."

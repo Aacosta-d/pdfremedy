@@ -20,6 +20,7 @@ dependencies = [
     "pdfminer-six>=20251230",  # 20251107 and 20251230 fix CVE-2025-64512 and CVE-2025-70559
     "pikepdf>=9",
     "py3langid>=0.4.0",
+    "pypdfium2>=5",  # renders the pictures of the review page; BSD-3-Clause and Apache-2.0
     "typer>=0.12",
 ]
 

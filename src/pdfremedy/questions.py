@@ -1,0 +1,194 @@
+"""What is left for a person in one file, collected from the document the passes produced.
+
+:class:`CollectPass` runs last, in the isolated child, and changes nothing. Its questions go
+back in the ``data`` of its result.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import ClassVar
+
+import pikepdf
+
+from pdfremedy.answers import MAX_FIGURES
+from pdfremedy.core.model import Context, PassResult
+from pdfremedy.fixes import _pdfminer, _title
+from pdfremedy.fixes._bounds import bounds_of
+from pdfremedy.fixes._content import ScanLimit
+from pdfremedy.fixes._figures import Figure, find_figures
+from pdfremedy.fixes.lang import existing_lang
+from pdfremedy.render import Rect, Renderer
+
+MAX_IMAGES = 100  # pictures per file
+MAX_IMAGE_BYTES = 12 * 1024 * 1024  # of PNG per file
+
+
+@dataclass(frozen=True)
+class FigureQuestion:
+    ids: tuple[str, ...]
+    """Fingerprints: more than one when identical cut-outs are asked once."""
+    pages: tuple[int, ...]
+    """1-based."""
+    png: bytes | None = None
+    whole_page: bool = False
+    missing: str | None = None
+    """Why there is no picture."""
+    has_text: bool = False
+
+
+@dataclass(frozen=True)
+class Questions:
+    has_lang: bool
+    suggestion: str | None
+    figures: tuple[FigureQuestion, ...] = ()
+    notes: tuple[str, ...] = field(default=())
+
+
+def _suggestion(pdf: pikepdf.Pdf, ctx: Context) -> str | None:
+    try:
+        if bounds_of(pdf, ctx).problem([0]) is not None:
+            return None
+        lines, height = _pdfminer.first_page_lines(ctx.source)
+        return _title.pick_candidate(lines, height, ctx.source.stem)
+    except Exception:
+        return None
+
+
+def _union(rects: list[Rect]) -> Rect:
+    return (
+        min(r[0] for r in rects),
+        min(r[1] for r in rects),
+        max(r[2] for r in rects),
+        max(r[3] for r in rects),
+    )
+
+
+def _area(renderer: Renderer, figure: Figure, page: int) -> Rect | None:
+    """The figure's rectangle on ``page``: what its marked content and annotations draw there,
+    or else the /BBox it declares. None if neither says."""
+    rects = [box for p, box in figure.objects if p == page]
+    if not figure.unplaced:
+        drawn = renderer.boxes(page)
+        rects += [r for p, mcid in figure.content if p == page for r in drawn.get(mcid, [])]
+    if rects:
+        return _union(rects)
+    return figure.bbox if len(figure.pages) == 1 else None
+
+
+def _picture(renderer: Renderer, figure: Figure, ident: str) -> tuple[FigureQuestion, bool]:
+    """The question for one figure, and whether its picture may be merged with equal ones."""
+    pages = tuple(p + 1 for p in figure.pages)
+    none = FigureQuestion((ident,), pages)
+    if not figure.pages:
+        return replace(none, missing="The document does not say which page this picture is on."), (
+            False
+        )
+    page = figure.pages[0]
+    if not renderer.safe(page):
+        return replace(none, missing="This page is too large to draw here."), False
+    try:
+        shot = renderer.shot(page, _area(renderer, figure, page))
+    except Exception:
+        return replace(none, missing="The page could not be drawn."), False
+    made = replace(none, png=shot.png, whole_page=shot.whole_page)
+    # only the first page is drawn: two longer figures can look the same there
+    return made, len(figure.pages) == 1 and not shot.whole_page and not shot.uniform
+
+
+def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuestion], list[str]]:
+    try:
+        tree = find_figures(pdf, bounds_of(pdf, ctx))
+    except ScanLimit:
+        return [], [
+            "The structure of this document is too large to read, so its pictures are not "
+            "listed here."
+        ]
+    lacking = [f for f in tree.figures if not f.described]
+    if not lacking:
+        return [], []
+    notes: list[str] = []
+    ids: dict[str, int] = {}
+    for f in lacking:
+        ids[f.fingerprint] = ids.get(f.fingerprint, 0) + 1
+    lacking = [f for f in lacking if ids[f.fingerprint] == 1]
+    if len(lacking) < sum(ids.values()):
+        notes.append(
+            f"{sum(ids.values()) - len(lacking)} picture(s) cannot be told apart from each other, "
+            "so they cannot be answered here."
+        )
+    if len(lacking) > MAX_FIGURES:
+        notes.append(
+            f"This document has {len(lacking)} pictures without a description. Only the first "
+            f"{MAX_FIGURES} are listed."
+        )
+        lacking = lacking[:MAX_FIGURES]
+    try:
+        renderer = Renderer(pdf, bounds_of(pdf, ctx)) if ctx.options.pictures else None
+    except Exception:
+        renderer = None
+    questions: list[FigureQuestion] = []
+    same: dict[bytes, int] = {}
+    shown = size = 0
+    try:
+        for figure in lacking:
+            ident = figure.fingerprint
+            pages = tuple(p + 1 for p in figure.pages)
+            text = any(
+                (read := tree.pages.get(page)) is not None
+                and mcid in read.marks
+                and read.marks[mcid].has_text
+                for page, mcid in figure.content
+            )
+            if renderer is None:
+                why = "The page could not be drawn."
+                questions.append(FigureQuestion((ident,), pages, missing=why, has_text=text))
+                continue
+            full = shown >= MAX_IMAGES or size >= MAX_IMAGE_BYTES
+            made, mergeable = _picture(renderer, figure, ident)
+            made = replace(made, has_text=text)
+            if mergeable and made.png is not None and made.png in same:
+                at = same[made.png]
+                old = questions[at]
+                questions[at] = replace(
+                    old,
+                    ids=(*old.ids, ident),
+                    pages=tuple(sorted({*old.pages, *made.pages})),
+                    has_text=old.has_text or text,
+                )
+                continue
+            if made.png is not None:
+                if full:
+                    made = replace(
+                        made,
+                        png=None,
+                        missing="Picture left out to keep this page small. Open the PDF to see it.",
+                    )
+                else:
+                    shown += 1
+                    size += len(made.png)
+                    if mergeable:
+                        same[made.png] = len(questions)
+            questions.append(made)
+    finally:
+        if renderer is not None:
+            renderer.close()
+    return questions, notes
+
+
+class CollectPass:
+    """Collect the questions for a person. Changes nothing."""
+
+    name: ClassVar[str] = "review"
+    rules: ClassVar[tuple[str, ...]] = ()
+
+    def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
+        figures, notes = _figure_questions(pdf, ctx)
+        return PassResult(
+            data=Questions(
+                existing_lang(pdf) is not None,
+                _suggestion(pdf, ctx),
+                tuple(figures),
+                tuple(notes),
+            )
+        )

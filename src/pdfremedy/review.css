@@ -1,0 +1,43 @@
+/* Added to the report's stylesheet (html_report.CSS) for the review page. */
+/* the sticky toolbar must not cover what has the focus */
+html{scroll-padding-top:11rem}
+.toolbar{position:sticky;top:0;z-index:1;background:#fff;border-bottom:2px solid var(--line);
+margin:0 -1rem 1rem;padding:.5rem 1rem;display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.toolbar p{margin:0}
+.count{font-weight:600;margin-right:auto;font-variant-numeric:tabular-nums}
+.file h2{margin:0 0 .75rem;padding:0;border:0}
+#status{flex-basis:100%;color:var(--muted);font-size:.9rem}
+button,.filebutton{font:inherit;font-weight:600;min-height:2.75rem;padding:.4rem .9rem;
+margin:0;border:2px solid var(--link);border-radius:.35rem;background:#fff;color:var(--link);
+cursor:pointer}
+button.primary{background:var(--link);color:#fff}
+.filebutton{display:inline-flex;align-items:center}
+.filebutton input{position:absolute;width:1px;height:1px;opacity:0}
+button:focus-visible,.filebutton:focus-within,input:focus-visible,textarea:focus-visible,
+select:focus-visible{outline:3px solid #0b4fb3;outline-offset:2px}
+fieldset{border:1px solid var(--line);border-radius:.4rem;margin:0 0 1rem;padding:.75rem 1rem 1rem;
+min-width:0}
+fieldset.done{border-color:#0f5132;border-left-width:.4rem}
+legend{font-weight:600;padding:0 .35rem}
+label{display:block;margin:.5rem 0 .25rem}
+input[type=text],textarea,select{font:inherit;color:var(--fg);background:#fff;width:100%;
+max-width:40rem;padding:.5rem .6rem;border:2px solid #6b7280;border-radius:.3rem}
+textarea{min-height:5rem;resize:vertical;display:block}
+textarea:disabled{background:#eef1f4;border-style:dashed}
+input[aria-invalid=true],textarea[aria-invalid=true]{border-color:#8a1c1c}
+label.check{display:flex;gap:.6rem;align-items:center;min-height:2.75rem;margin:.25rem 0 0}
+label.check input{width:1.4rem;height:1.4rem;flex:none;margin:0}
+.picture{margin:.25rem 0 .5rem}
+.picture img{display:block;max-width:100%;height:auto;border:1px solid var(--line);
+background:#fff}
+.hint{margin:.25rem 0;color:var(--muted)}
+.error{margin:.25rem 0;color:#8a1c1c;font-weight:600}
+.suggestion{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.5rem 0 0}
+.suggestion p{margin:0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f4f6;border:1px solid var(--line);
+border-radius:.3rem;padding:.6rem .75rem}
+ol.steps{padding-left:1.4rem}
+@media (max-width:30rem){.toolbar{margin:0 -.75rem 1rem;padding:.4rem .75rem;gap:.35rem}
+.count{flex-basis:100%}.toolbar button,.toolbar .filebutton{flex:1;justify-content:center}
+fieldset{padding:.6rem .7rem .8rem}}
+@media print{.toolbar{position:static}}

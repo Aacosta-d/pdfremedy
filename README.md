@@ -74,7 +74,7 @@ pdfremedy fix report.pdf --dry-run       # show the changes only
 
 Options for `fix`: `--lang TAG`, `--title TEXT` (up to 200 characters; `check` takes both too),
 `--skip NAME` (repeatable), `--dry-run`, `--force` (overwrite an existing output), `--no-verify` (skip veraPDF), `--json`, `--max-pages N`, `--max-mb N`, `--timeout SECONDS`
-(0 means no limit; it must be a finite number). `--timeout` (also on `check`, and per file for a folder) stops a file that takes too long and rejects it, with nothing written. The default, `auto`, allows 120 seconds plus 5 seconds per page. Each file runs in a child process. A single file pays about half a second for its start; a folder shares one child between files, so the cost is paid once per 200 files. The output can never be the input file, also through a link. A new output file gets the permissions a new file normally gets. With `--force` the file keeps its old permissions.
+(0 means no limit; it must be a finite number). `--answers FILE` applies what a person answered (see below). `--timeout` (also on `check`, and per file for a folder) stops a file that takes too long and rejects it, with nothing written. The default, `auto`, allows 120 seconds plus 5 seconds per page. Each file runs in a child process. A single file pays about half a second for its start; a folder shares one child between files, so the cost is paid once per 200 files. The output can never be the input file, also through a link. A new output file gets the permissions a new file normally gets. With `--force` the file keeps its old permissions.
 
 Files with a signature that has a value are rejected, wherever it sits: in the form fields or in a widget on a page. An empty signature field is fine. If the form is too deep to search, the file is rejected too. Pages with an unusually large amount of content (many nested form draws, or content that inflates to hundreds of megabytes) are not read, and the report says so. A file whose fonts, CMaps or metadata inflate past 128 MB (512 MB together) is rejected as a decompression bomb; no real file comes close.
 
@@ -160,6 +160,26 @@ veraPDF rule numbers appear in small print. If veraPDF is missing or `--no-verif
 report says it did not check and does not count passes. It never says a file is accessible: a
 person still has to check reading order and alternative text. With `--json`, stdout holds one
 JSON document with an entry per file.
+
+## Questions for a person
+
+Some things only a person can decide: a title, the language when it cannot be detected, and what each picture tells the reader.
+
+```sh
+pdfremedy review reports/ -o review.html --recursive      # writes no PDF
+# open review.html in a browser, answer, press "Save answers"
+pdfremedy fix reports/ -o fixed/ --recursive --answers answers.json
+```
+
+`review` also takes a single PDF. It runs the same passes as `fix` and lists what is left in one HTML file that works from disk, makes no network request and shows a cut-out of each picture. A title found on page 1 is offered with a button; nothing is filled in for you. Identical pictures in a document are asked once. Options: `--recursive`, `--lang`, `--force`, `--max-pages`, `--max-mb`, `--timeout`, and `--answers`. Pictures are limited to 100 per file and 40 MB per page; the questions stay when a picture is left out.
+
+`fix --answers` applies the answers and nothing else:
+
+- An entry is used only for the file whose SHA-256 it holds. A file that changed since the review gets nothing from it, and this is reported.
+- A description becomes the picture's alternative text. "Decorative" turns the picture into an artifact, only when its element holds nothing but page content of its own; otherwise it is left for you. The page looks the same and the text extracts the same.
+- `--lang` and `--title` win over the answers.
+- When an answered language lets `fix` tag an untagged document, new pictures appear. Run `review` again with `--answers answers.json`: the page keeps your earlier answers and adds the new questions.
+- The PDF/UA identifier is added under the rules above. A file tagged by `tag-basic` never gets it.
 
 ## Scope
 

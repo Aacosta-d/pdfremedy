@@ -10,11 +10,35 @@ import pikepdf
 
 
 @dataclass(frozen=True)
+class FigureAnswer:
+    """A person's answer about one figure, found by its fingerprint. ``alt`` None means the
+    figure is decorative."""
+
+    id: str
+    alt: str | None = None
+
+
+@dataclass(frozen=True)
+class FileAnswers:
+    """What a person answered about one file (docs/decisions/0010). ``stale`` means answers.json
+    was given but has nothing for this exact file."""
+
+    name: str = ""
+    title: str | None = None
+    lang: str | None = None
+    figures: tuple[FigureAnswer, ...] = ()
+    stale: bool = False
+
+
+@dataclass(frozen=True)
 class Options:
     """What the user asked for."""
 
     lang: str | None = None
     title: str | None = None
+    answers: FileAnswers | None = None
+    pictures: bool = True
+    """``review`` only: draw the pictures. Off after the renderer crashed on a file."""
 
 
 @dataclass(frozen=True)
@@ -41,6 +65,8 @@ class PassResult:
 
     changes: tuple[Note, ...] = ()
     pending: tuple[Note, ...] = ()
+    data: object = None
+    """Anything a pass has to hand back besides notes (the questions of ``review``)."""
 
     @property
     def changed(self) -> bool:

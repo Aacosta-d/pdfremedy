@@ -35,6 +35,7 @@ FIXED = {
     "artifacts-graphics": "Marked lines and shapes as decoration",
     "tag-basic": "Added basic tags (headings, paragraphs, lists) to an untagged document",
     declare.NAME: declare.MESSAGE,
+    "answers": "Applied your answers about pictures",
 }
 PERSON = {
     "lang": "Document language",
@@ -46,6 +47,7 @@ PERSON = {
     "link-struct": "Links outside the document structure",
     "artifacts-graphics": "Graphics that were left alone",
     "tag-basic": "Tags that still need checking",
+    "answers": "Pictures and answers",
 }
 
 
@@ -56,6 +58,8 @@ class RunInfo:
     vera: VeraMode
     vera_version: str | None
     generated: datetime
+    unused_answers: tuple[str, ...] = ()
+    """Files named in answers.json that are not in this run."""
 
 
 @dataclass(frozen=True)
@@ -228,6 +232,16 @@ def _vera_sentence(info: RunInfo) -> str:
     )
 
 
+def _unused(names: Sequence[str]) -> str:
+    if not names:
+        return ""
+    items = "".join(f"<li>{_e(n, 300)}</li>" for n in names)
+    return (
+        '<p class="warn">The answers file has answers for files that are not here or have '
+        f"changed. They were not applied:</p><ul>{items}</ul>"
+    )
+
+
 def render(outcomes: Sequence[FileOutcome], info: RunInfo) -> str:
     statuses = [status_of(o) for o in outcomes]
     n = len(outcomes)
@@ -273,7 +287,7 @@ def render(outcomes: Sequence[FileOutcome], info: RunInfo) -> str:
 <p class="note">The original files were not changed. pdfremedy wrote fixed copies to the folder
 above. It only makes changes that need no judgment. A person still has to check the reading
 order and the alternative text of images, and decide whether each file is usable.</p>
-<h2>Summary</h2>
+{_unused(info.unused_answers)}<h2>Summary</h2>
 <p>{_vera_sentence(info)}</p>
 <table class="summary"><caption class="visually-hidden">Totals for this run</caption>
 <tbody>{summary}</tbody></table>
