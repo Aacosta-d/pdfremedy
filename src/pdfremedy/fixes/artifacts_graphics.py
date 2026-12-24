@@ -7,7 +7,9 @@ marked content becomes ``/Artifact`` marked content only when it is
    2 pt across;
 2. a filled rectangle at most 2 pt across, at least 6 pt long and at least 5 times longer
    than it is thick (squares and dots are not rules);
-3. a filled rectangle (axis-aligned, thicker than 2 pt) with text inside, all of it tagged.
+3. a filled rectangle (axis-aligned, thicker than 2 pt) with text inside, all of it tagged, or
+   one with no text that continues such a rectangle sideways with the same top, bottom and
+   colour (the empty cells of a shaded table row).
 
 "Across" is measured after the current matrix, in default user space. The line width comes
 from ``w`` or an ExtGState ``/LW`` (restored by ``Q``, 1 by default) and is scaled by the
@@ -46,6 +48,7 @@ from pdfremedy.fixes._artifact_scan import (
     MAX_OPERATORS,
     Budget,
     Counts,
+    Fill,
     PageScan,
     Span,
     scan_page,
@@ -64,6 +67,9 @@ _BETWEEN = frozenset(
 
 _NEAR_CAPPED = "Too many marks to compare on this page: every line and rectangle was left alone."
 _TOO_MUCH = "Page left alone: too much content to read safely."
+
+ROW_TOL = 0.1  # points: how much the top and bottom of two cells of a row may differ
+ROW_GAP = 1.0  # points: how far apart, or how much over each other, their sides may be
 
 
 @dataclass
@@ -356,17 +362,55 @@ def _check_page(pdf: pikepdf.Pdf, p: PageAnalysis, chars: PageChars | None) -> s
             p.decorative.remove(span)
             p.left.append(span.bbox)
             p.through_text += 1
+    held: list[Span] = []  # hold tagged text
+    empty: list[Span] = []
     for span in p.scan.boxes:
         got = chars.inside(span.bbox, budget)
         if got is None:
             return "Page left alone: too much text to check."
         total, untagged = got
         if total and not untagged:
-            p.decorative.append(span)
-        else:
+            held.append(span)
+        elif total:
             p.left.append(span.bbox)
-            if total:
-                p.rects_untagged_text += 1
-            else:
-                p.rects_no_text += 1
+            p.rects_untagged_text += 1
+        else:
+            empty.append(span)
+    more, alone = _continue_rows(held, empty, p.scan.fills)
+    p.decorative.extend(sorted(held + more, key=lambda s: s.start))
+    p.left.extend(s.bbox for s in alone)
+    p.rects_no_text += len(alone)
     return None
+
+
+def _continue_rows(
+    held: list[Span], empty: list[Span], fills: dict[int, Fill]
+) -> tuple[list[Span], list[Span]]:
+    """Split the rectangles with no text into those that continue one that holds tagged text,
+    side by side, with the same top, bottom and colour (the empty cells of a shaded table row,
+    which look like one rectangle with the rest), and the others. An empty one that continues
+    another counts too."""
+    rows: dict[Fill, list[tuple[Span, bool]]] = {}
+    for span, holds in [(s, True) for s in held] + [(s, False) for s in empty]:
+        rows.setdefault(fills[span.start], []).append((span, holds))
+    joined: set[int] = set()
+    for same_colour in rows.values():
+        # rectangles of one row sort together; the chain breaks at the first difference
+        same_colour.sort(key=lambda x: (round(x[0].bbox[1]), round(x[0].bbox[3]), x[0].bbox[0]))
+        for step in (same_colour, same_colour[::-1]):
+            last: Span | None = None  # part of a row with text
+            for span, holds in step:
+                if holds or (last is not None and _side_by_side(last.bbox, span.bbox)):
+                    last = span
+                    if not holds:
+                        joined.add(span.start)
+                else:
+                    last = None
+    return [s for s in empty if s.start in joined], [s for s in empty if s.start not in joined]
+
+
+def _side_by_side(a: Rect, b: Rect) -> bool:
+    if a[0] > b[0]:
+        a, b = b, a
+    level = abs(a[1] - b[1]) <= ROW_TOL and abs(a[3] - b[3]) <= ROW_TOL
+    return level and abs(b[0] - a[2]) <= ROW_GAP

@@ -102,3 +102,6 @@ No regression of any kind (visual, text, structure including `broken_annot_refs`
 - No new file passes every check.
 - The two slowest files, catalogs of 2,008 and 2,663 pages, took 72 and 76 minutes in the bench, within the 7,200 s limit. Most of that is the bench's own text extraction. The passes themselves took 6 and 30 minutes on them, 1 to 2 minutes more than with six passes.
 
+## Empty cells of shaded rows (2026-12-23)
+
+Rule 3 marks a filled rectangle that holds tagged text. In tables with shaded rows, the empty cells of those rows are rectangles of their own with no text, so they were left alone. In nine catalogs they were the last thing that failed besides the identifier. A rectangle with no text is now an artifact too when it continues one that rule 3 marks: beside it (at most 1 pt apart or over it), with the same top and bottom within 0.1 pt, and the same colour space, colour and ExtGState. It may do so through other empty ones. On the page they look like one rectangle with text in it. Bars of a chart, cells of another colour, and rectangles above or below are still left alone.

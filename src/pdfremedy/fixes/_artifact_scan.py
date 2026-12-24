@@ -45,8 +45,17 @@ _STROKE = frozenset({"S", "s"})
 _PAINT = _FILL | _FILL_STROKE | _STROKE
 _BUILD = frozenset({"m", "l", "c", "v", "y", "h", "re"})
 _SHOW = frozenset({"Tj", "TJ", "'", '"'})
-_NEEDS_OPERANDS = _BUILD | {"w", "gs", "cm", "Do"}
+_FILL_COLOUR = frozenset({"g", "rg", "k"})
+_NEEDS_OPERANDS = _BUILD | _FILL_COLOUR | {"cs", "sc", "scn", "w", "gs", "cm", "Do"}
 _NO_OPERANDS: list[Any] = []
+
+
+# what decides the fill colour: colour space, colour, and the last ExtGState (transparency)
+Fill = tuple[str, str, str]
+
+
+def _words(ops: Sequence[Any]) -> str:
+    return " ".join(str(x) for x in ops)
 
 
 def is_name(obj: Any) -> bool:
@@ -128,6 +137,8 @@ class PageScan:
     """Decorative without looking at text (rules 1 and 2)."""
     boxes: list[Span] = field(default_factory=lambda: [])
     """Filled rectangles thicker than 2 pt: decorative if only tagged text is in them."""
+    fills: dict[int, Fill] = field(default_factory=lambda: {})
+    """For each of ``boxes``, by its ``start``: its fill colour."""
     counts: Counts = field(default_factory=Counts)
     left: list[Rect] = field(default_factory=lambda: [])
     """Boxes of the paths counted in ``counts`` (curves, other paths); for the review tool."""
@@ -259,7 +270,15 @@ def line_scale(ctm: Matrix) -> float:
     return max(math.sqrt(abs(a * d - b * c)), math.hypot(a, b), math.hypot(c, d))
 
 
-def _classify(path: _Path, op: str, index: int, scan: PageScan, ctm: Matrix, width: float) -> None:
+def _classify(
+    path: _Path,
+    op: str,
+    index: int,
+    scan: PageScan,
+    ctm: Matrix,
+    width: float,
+    fill: Fill,
+) -> None:
     """Decide what a painted path outside marked content is, and record it."""
     if path.subs == 0:
         return
@@ -306,6 +325,7 @@ def _classify(path: _Path, op: str, index: int, scan: PageScan, ctm: Matrix, wid
                 leave("other_paths", "short" if long >= LINE_RATIO * short - _EPS else "sliver")
         elif _is_rectangle(pts):
             scan.boxes.append(span)  # rule 3 needs the text on the page
+            scan.fills[span.start] = fill
         else:
             leave("other_paths")  # a re under a rotation or shear
         return
@@ -387,8 +407,9 @@ def scan_page(
     when the content cannot be trusted (unbalanced marked content, unreadable operands)."""
     scan = PageScan()
     ctm = IDENTITY
-    stack: list[tuple[Matrix, float]] = []
+    stack: list[tuple[Matrix, float, Fill]] = []
     width = 1.0  # line width, in the units of the matrix at the time of painting
+    fill: Fill = ("", "", "")
     mc = 0
     in_text = False
     path: _Path | None = None
@@ -421,19 +442,26 @@ def scan_page(
                 finished, path = path, None
                 if op == "n" or mc or finished.in_text or in_text:
                     continue
-                _classify(finished, op, index, scan, ctm, width)
+                _classify(finished, op, index, scan, ctm, width, fill)
                 continue
             path.broken = True  # something other than path building inside a path
         if op == "q":
-            stack.append((ctm, width))
+            stack.append((ctm, width, fill))
         elif op == "Q":
             if stack:
-                ctm, width = stack.pop()
+                ctm, width, fill = stack.pop()
         elif op == "w":
             v = _numbers(ops, 1)
             if v is not None:
                 width = v[0]
+        elif op in _FILL_COLOUR:
+            fill = ("", f"{op} {_words(ops)}", fill[2])
+        elif op == "cs":
+            fill = (_words(ops), "", fill[2])
+        elif op in ("sc", "scn"):
+            fill = (fill[0], _words(ops), fill[2])
         elif op == "gs":
+            fill = (fill[0], fill[1], _words(ops))  # it can set transparency
             lw = _ext_line_width(resources, ops)
             if lw is not None:
                 width = lw

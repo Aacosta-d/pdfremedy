@@ -136,6 +136,36 @@ def test_cell_with_a_mix_of_tagged_and_untagged_text_is_left(tmp_path: Path) -> 
     assert res.changes == ()
 
 
+@pytest.mark.parametrize(
+    ("empty", "marked"),
+    [
+        ("240 680 40 30 re f", 2),  # the empty cell of a shaded row
+        ("240 680 40 30 re f 280 680 40 30 re f", 3),  # two of them
+        ("10 680 30 30 re f", 2),  # before the text
+        ("q 0.9 g 240.8 680 40 30 re f Q", 2),
+        ("242 680 40 30 re f", 1),  # not touching
+        ("240 680 40 29 re f", 1),  # another height
+        ("240 650 40 30 re f", 1),  # another row
+        ("40 650 200 30 re f", 1),  # below, not beside
+        ("0.8 g 240 680 40 30 re f", 1),  # another colour
+        ("0.9 0.9 0.9 rg 240 680 40 30 re f", 1),  # cannot tell that it is the same colour
+        ("/GS0 gs 240 680 40 30 re f", 1),  # maybe transparent
+        ("0.8 g 240 680 40 30 re f 0.9 g 280 680 40 30 re f", 1),  # the chain is broken
+    ],
+)
+def test_empty_cells_of_a_shaded_row(tmp_path: Path, empty: str, marked: int) -> None:
+    pytest.importorskip("pdfminer")
+    res, _ = run(make(tmp_path, [f"{CELL}\n{empty}\n{CELL_TEXT}"]))
+    assert [n.message for n in res.changes] == [f"Marked {marked} decorative path(s) as artifacts."]
+    assert bool(res.pending) == (marked == 1)
+
+
+def test_an_empty_cell_beside_untagged_text_is_left(tmp_path: Path) -> None:
+    pytest.importorskip("pdfminer")
+    text = loose_run("Cell", 50, 690)
+    assert run(make(tmp_path, [f"{CELL}\n240 680 40 30 re f\n{text}"]))[0].changes == ()
+
+
 def test_bars_curves_and_loose_text_are_left_and_counted(tmp_path: Path) -> None:
     src = make(tmp_path, [f"{BARS}\n{CURVE}\n{LOOSE}\n{tagged_run('Hi', 50, 700)}"])
     res, out = run(src)
