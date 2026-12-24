@@ -112,3 +112,5 @@ Rule 3 marks a filled rectangle that holds tagged text. In tables with shaded ro
 - another such run of the same colour on the page has the same left and right ends, to the point. Tables with alternate rows shaded have this. Labelled bars of a schedule or a chart end where their value says.
 
 The rule applies to 140 rectangles, all in those nine files. Drawn on their pages, the ones looked at were empty cells of a "Hours" column. Known limit: a schedule in which two labelled bars of the same colour have equal ends is taken for a table.
+
+The bench run of 2026-12-24 (`bench/results/2026-12-24-8af03cc-*.json`: 0 regressions, 64 of 333 files pass) used a looser first version of this rule: no twin row, and gaps up to 1 pt. The nine files were then fixed again with the rule above. All nine still have no failed checks, and the same text and pixels as their originals.

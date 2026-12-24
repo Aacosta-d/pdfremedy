@@ -6,7 +6,7 @@ decided without guessing, and asks a person about the rest in a form that opens 
 It targets PDF/UA-1, the ISO standard for accessible PDF. There is no AI and no upload: your files
 stay on your computer.
 
-**@@PASS_AFTER@@ of 333 real PDFs from 41 US public universities pass every automated PDF/UA-1 check after
+**64 of 333 real PDFs from 41 US public universities pass every automated PDF/UA-1 check after
 `pdfremedy fix`. Before, 2 did.** No file changed how it looks or what its text says.
 
 Status: pre-alpha. It is not on PyPI yet.
@@ -46,7 +46,7 @@ by file, what was fixed and what is left.
 
 - Links with no description
 - Missing document language, when the text makes it clear
-- Titles stored in the wrong place or in a form screen readers cannot use
+- Titles that are there but stored in the wrong place or in a form the standard rejects
 - Table headers that do not say whether they belong to a column or a row
 - Lines, borders and shading that a screen reader would announce as content
 - Untagged documents, when the reading order can be proven on every page
@@ -59,11 +59,26 @@ each pass, every option and the exit codes.
 
 Run on 333 PDFs with no options given and no answers from a person:
 
-| | Before | After |
+| PDFs | Before | After |
 |---|---|---|
-@@TABLE@@
+| **Pass every automated PDF/UA-1 check** | **2** | **64** |
+| Links with no description | 170 | 9 |
+| Text in an unknown language | 71 | 9 |
+| No title in the form the standard asks for | 160 | 86 |
+| Content neither tagged nor marked as decoration | 218 | 124 |
+| Font lists (`CIDSet`) that do not match the font | 159 | 0 |
+| Table headers with no scope | 22 | 15 |
 
-@@TEXT@@
+292 of the 333 files improved. In no file did the look, the text or the tag structure get worse, and
+no rule failed more often. 39 more files are held back only by a title or picture descriptions,
+which is what the form asks for. The rest mostly need fonts, tags or table repairs that
+pdfremedy does not do.
+
+Counting every failed check, the drop is 40.4% without the unknown-language rule, and 25.8% if the
+five longest files are left out too. With that rule it is 90.4%, but one file accounts for 40% of
+all failed checks. 11 of the 50 untagged PDFs that contain text get basic tags; the others are left
+alone because their reading order cannot be proven. The figures for two catalogs of more than 2,000
+pages come from an earlier run. The data of each run is in [bench/results](bench/results/).
 
 ## What it does not do
 
