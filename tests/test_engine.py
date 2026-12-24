@@ -257,3 +257,18 @@ def test_cancel_kills_verapdf_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     status = Path(f"/proc/{pid_file.read_text().strip()}/status")
     if status.parent.parent.exists():  # Linux: gone, or a zombie nobody has collected yet
         assert not status.exists() or "State:\tZ" in status.read_text()
+
+
+def test_what_is_left_is_said_in_plain_words() -> None:
+    from pdfremedy import engine, rules
+
+    told = {"9.9-1": "A rule we have no words for"}
+    after = {"5-1": 1, "7.2-42": 3, "7.2-43": 1, "7.21.4.1-1": 2, "9.9-1": 1}
+    said = rules.explain(after, told)
+    assert len(said) == 3  # both table rules say the same, and 5-1 follows from the others
+    assert any("font is not embedded" in line for line in said)
+    assert "A rule we have no words for (9.9-1)" in said
+    assert len(rules.explain({"5-1": 1}, {})) == 1
+    assert rules.explain({}, {}) == []
+    for note in ("No language was detected. Use --lang.", "x (use --lang or the lang pass)."):
+        assert "--" not in engine._no_options(note)

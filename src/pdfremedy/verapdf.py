@@ -260,11 +260,24 @@ def validate(
         raise VeraError("veraPDF ran out of memory") from e
 
 
+_versions: dict[str, str] = {}
+
+
 def version(launcher: str | None = None) -> str | None:
-    """veraPDF's version string, or None if it cannot be read."""
+    """veraPDF's version string, or None if it cannot be read. Asking starts Java, so an answer
+    is kept for the rest of the run."""
     exe = launcher or find()
     if exe is None:
         return None
+    if exe not in _versions:
+        found = _read_version(exe)
+        if found is None:
+            return None
+        _versions[exe] = found
+    return _versions[exe]
+
+
+def _read_version(exe: str) -> str | None:
     try:
         r = _execute([*_command(exe, None)[0], "--version"], 60)
     except (OSError, subprocess.TimeoutExpired):

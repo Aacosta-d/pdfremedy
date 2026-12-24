@@ -30,6 +30,7 @@ from pdfremedy import (
     isolated,
     report,
     review_html,
+    rules,
     verapdf,
 )
 from pdfremedy.core.model import Context, Note, PassResult
@@ -259,20 +260,28 @@ def _sentences(notes: Sequence[Note]) -> list[str]:
     return [f"{where}: {text}" if where else text for where, text in html_report.grouped(notes)]
 
 
+def _no_options(line: str) -> str:
+    """The notes are written for the terminal; in the app the language is a field."""
+    line = line.replace("(use --lang or the lang pass)", "(choose the document language)")
+    return line.replace("Use --lang.", "Choose the document language.")
+
+
 def _left(o: folder.FileOutcome) -> list[str]:
     if o.result is None:
         return []
     v = o.verification
-    left = _sentences([n for r in o.result.results.values() for n in r.pending])
+    left = [
+        _no_options(line)
+        for line in _sentences([n for r in o.result.results.values() for n in r.pending])
+    ]
     extra: list[str] = []
     if v.worse:
         extra.append(html_report.WORSE)
     if v.error is not None:
         extra.append(f"veraPDF could not check this file: {report.clean(v.error, 300)}")
-    elif v.after is not None and v.after.rules:
-        n = len(v.after.rules)
-        rules = "rule" if n == 1 else "rules"
-        extra.append(f"veraPDF still reports {n} failed {rules} in this file.")
+    elif v.after is not None:
+        found = rules.explain(v.after.rules, v.after.descriptions)
+        extra += [report.clean(line, 300) for line in found]
     return _capped([*extra, *left])
 
 

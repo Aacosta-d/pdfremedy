@@ -117,9 +117,34 @@ def jlink() -> str:
     return found or sys.exit("jlink was not found: install a JDK 21 and set JAVA_HOME")
 
 
+def verapdf() -> None:
+    from pdfremedy import setup_verapdf, verapdf
+
+    out = fresh(BUNDLE / "verapdf")
+    tool = Path(jlink())
+    java = verapdf.java_in(out)
+    run(
+        *(tool, "--add-modules", JAVA_MODULES, "--include-locales", "en"),
+        *("--strip-debug", "--no-header-files", "--no-man-pages", "--compress", "zip-9"),
+        *("--output", out / "java"),
+    )
+    full = tool.with_name(java.name)  # the installer needs more modules than veraPDF does
+    setup_verapdf.put_verapdf(full, out, print)
+    with (out / "SOURCE.txt").open("a", encoding="utf-8") as f:
+        f.write(
+            "\njava/ is a runtime made with jlink from the JDK described in java/release. Its "
+            "licences are in java/legal.\nSource: https://github.com/adoptium/jdk21u\n"
+        )
+    found = verapdf.version(str(out))
+    if found != setup_verapdf.VERAPDF_VERSION:
+        sys.exit(f"the bundled veraPDF does not run (got {found})")
+
+
 def main(parts: list[str]) -> None:
     if not parts or "engine" in parts:
         engine()
+    if not parts or "verapdf" in parts:
+        verapdf()
 
 
 if __name__ == "__main__":
