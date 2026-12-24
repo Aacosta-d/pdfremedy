@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -295,7 +296,8 @@ def test_review_escapes_what_comes_from_the_pdf(tmp_path: Path) -> None:
     pdf = new_pdf()
     add_page(pdf, title_page('<img src=x onerror=1> "Report"'))
     pdf.Root.Lang = String("en")
-    src = save(pdf, tmp_path / "<b>&.pdf")
+    # Windows does not allow < and > in a file name
+    src = save(pdf, tmp_path / ("&amp.pdf" if os.name == "nt" else "<b>&.pdf"))
     previous = write_answers(tmp_path / "a.json", entry(src, title='"><script>alert(1)</script>‮'))
     r = invoke("review", src, "-o", tmp_path / "r.html", "--answers", previous)
     assert r.exit_code == 1, r.output

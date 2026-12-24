@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import html
+import os
 import shlex
 import unicodedata
 from collections.abc import Sequence
@@ -69,6 +70,15 @@ def stylesheet() -> str:
     return _asset("review.css")
 
 
+def shell_quote(word: str, *, windows: bool) -> str:
+    """``word`` for the shell of the reader. ``cmd.exe`` only knows double quotes; PowerShell
+    expands ``$`` and backticks inside them, so a word with those gets single ones."""
+    quoted = shlex.quote(word)
+    if windows and quoted != word and not set('$`"') & set(word):
+        return f'"{word}"'
+    return quoted
+
+
 def _command(words: Sequence[str]) -> str:
     """A shell command, HTML-escaped. Spaces inside a path stay as they are."""
     safe: list[str] = []
@@ -79,7 +89,7 @@ def _command(words: Sequence[str]) -> str:
             if ch in report.JOINERS
             or unicodedata.category(ch) not in {"Cc", "Cf", "Cs", "Zl", "Zp"}
         )
-        safe.append(shlex.quote(kept))
+        safe.append(shell_quote(kept, windows=os.name == "nt"))
     return html.escape(" ".join(safe))
 
 

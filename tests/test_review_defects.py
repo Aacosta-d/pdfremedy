@@ -168,6 +168,19 @@ def commands(page: str) -> list[list[str]]:
     return [shlex.split(html.unescape(x)) for x in re.findall(r"<pre>(.*?)</pre>", page, re.S)]
 
 
+@pytest.mark.parametrize(
+    ("word", "windows", "expected"),
+    [
+        (r"C:\Users\Ana\My reports", True, r'"C:\Users\Ana\My reports"'),
+        ("reports", True, "reports"),
+        ("a $(x)", True, "'a $(x)'"),
+        ("my reports", False, "'my reports'"),
+    ],
+)
+def test_quotes_for_the_shell_of_the_reader(word: str, windows: bool, expected: str) -> None:
+    assert review_html.shell_quote(word, windows=windows) == expected
+
+
 def test_the_commands_keep_recursive_and_lang(tmp_path: Path) -> None:
     folder = tmp_path / "my  files; $(x)"
     folder.mkdir()
