@@ -112,3 +112,53 @@ def test_batch_launcher_never_gets_a_path_cmd_would_parse(
     monkeypatch.setattr("pdfremedy.verapdf.subprocess.run", fail)
     with pytest.raises(verapdf.VeraError, match="not safe"):
         verapdf.validate(name, launcher="C:/verapdf/verapdf.BAT")
+
+
+def fake_home(folder: Path, body: str) -> Path:
+    """A home whose "java" is a shell script."""
+    java = folder / "java" / "bin" / "java"
+    java.parent.mkdir(parents=True)
+    java.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    java.chmod(java.stat().st_mode | stat.S_IXUSR)
+    (folder / verapdf.JAR).write_bytes(b"")
+    return folder
+
+
+def test_a_home_runs_java_directly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = report("a&b.pdf", [("7.1", 8, 1, "x")])
+    body = f"printf '%s\\n' \"$@\" > {tmp_path}/args\ncat <<'EOF'\n{out}\nEOF\n"
+    home = fake_home(tmp_path / "home", body)
+    monkeypatch.delenv(verapdf.ENV_VAR, raising=False)
+    monkeypatch.setenv(verapdf.HOME_ENV_VAR, str(home))
+    assert verapdf.find() == str(home)
+    # no cmd.exe in between, so the characters it would parse are fine
+    assert verapdf.validate("a&b.pdf").rules == {"7.1-8": 1}
+    args = (tmp_path / "args").read_text().splitlines()
+    assert args[0] == "-Xmx2g"
+    assert args[args.index("-cp") + 1 : args.index("-cp") + 3] == [
+        str(home / verapdf.JAR),
+        "org.verapdf.apps.GreenfieldCliWrapper",
+    ]
+    assert args[-6:] == ["--flavour", "ua1", "--format", "json", "--", "a&b.pdf"]
+
+
+def test_discovery_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    launcher = fake(tmp_path, "exit 0\n")
+    named = fake_home(tmp_path / "named", "exit 0\n")
+    installed = fake_home(verapdf.installed_home(), "exit 0\n")
+    path = tmp_path / "bin"
+    path.mkdir()
+    (path / "verapdf").write_text("#!/bin/sh\n")
+    (path / "verapdf").chmod(0o755)
+    monkeypatch.setenv("PATH", str(path))
+    monkeypatch.setenv(verapdf.ENV_VAR, launcher)
+    monkeypatch.setenv(verapdf.HOME_ENV_VAR, str(named))
+    assert verapdf.find() == launcher
+    monkeypatch.delenv(verapdf.ENV_VAR)
+    assert verapdf.find() == str(named)
+    monkeypatch.setenv(verapdf.HOME_ENV_VAR, str(tmp_path / "nothing"))
+    assert verapdf.find() is None
+    monkeypatch.delenv(verapdf.HOME_ENV_VAR)
+    assert verapdf.find() == str(installed)
+    (installed / verapdf.JAR).unlink()
+    assert verapdf.find() == str(path / "verapdf")
