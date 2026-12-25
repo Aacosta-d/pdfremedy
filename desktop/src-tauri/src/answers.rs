@@ -145,6 +145,32 @@ impl Answers {
         }
     }
 
+    /// True when everything `other` says is in these answers too. Blank text says nothing.
+    pub fn covers(&self, other: &Answers) -> bool {
+        let blank = |text: &Option<String>| text.as_deref().is_none_or(|t| t.trim().is_empty());
+        other.files.iter().all(|file| {
+            let mine = self.files.iter().find(|f| f.sha256 == file.sha256);
+            (blank(&file.title) || mine.is_some_and(|m| m.title == file.title))
+                && (blank(&file.lang) || mine.is_some_and(|m| m.lang == file.lang))
+                && file.figures.iter().all(|new| {
+                    (blank(&new.alt) && new.decorative.is_none())
+                        || new.ids.iter().all(|id| {
+                            mine.is_some_and(|m| {
+                                m.figures.iter().any(|f| {
+                                    f.ids.contains(id)
+                                        && f.alt == new.alt
+                                        && f.decorative == new.decorative
+                                })
+                            })
+                        })
+                })
+                && file
+                    .orders
+                    .iter()
+                    .all(|o| mine.is_some_and(|m| m.orders.contains(o)))
+        })
+    }
+
     /// The hashes of the files that have at least one answer.
     pub fn answered(&self) -> HashSet<&str> {
         self.files

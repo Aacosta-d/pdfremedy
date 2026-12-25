@@ -14,11 +14,14 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use tauri::http::{header, Response, StatusCode};
-use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, FilePath};
+use tauri::{
+    AppHandle, CloseRequestApi, DragDropEvent, Emitter, Manager, RunEvent, State, Window,
+    WindowEvent,
+};
+use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::session::{Action, Added, Session, Snapshot};
+use crate::session::{Action, Added, Session, Snapshot, Step};
 
 /// The custom protocol that serves the questions page, and nothing else.
 const SCHEME: &str = "pdfreview";
@@ -47,6 +50,95 @@ fn dialog(app: &AppHandle) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry>
     match app.get_webview_window("main") {
         Some(window) => builder.set_parent(&window),
         None => builder,
+    }
+}
+
+/// The answer to a question. Dropped without one, which the dialog plugin does when it
+/// cannot show the dialog, it says so with None.
+struct Said<F: FnOnce(Option<bool>)>(Option<F>);
+
+impl<F: FnOnce(Option<bool>)> Said<F> {
+    fn give(mut self, said: Option<bool>) {
+        if let Some(then) = self.0.take() {
+            then(said);
+        }
+    }
+}
+
+impl<F: FnOnce(Option<bool>)> Drop for Said<F> {
+    fn drop(&mut self) {
+        if let Some(then) = self.0.take() {
+            then(None);
+        }
+    }
+}
+
+/// Asks about answers that are in no copy, without blocking. `then` gets true only for the
+/// `discard` button: Escape and closing the dialog keep the answers.
+fn ask(
+    app: &AppHandle,
+    before: &str,
+    discard: &str,
+    then: impl FnOnce(Option<bool>) + Send + 'static,
+) {
+    let mut builder = app
+        .dialog()
+        .message(format!(
+            "You have answers that are not in the copies yet. If you {before}, they are lost."
+        ))
+        .title("Your answers are not applied yet")
+        .kind(MessageDialogKind::Warning)
+        // Escape and closing count as the second button, so that one keeps the answers
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            discard.into(),
+            "Keep my answers".into(),
+        ));
+    if let Some(window) = app.get_webview_window("main") {
+        builder = builder.parent(&window);
+    }
+    let said = Said(Some(then));
+    builder.show(move |yes| said.give(Some(yes)));
+}
+
+/// True when the list may be cleared, or `removing` taken out of it, after asking if needed.
+async fn may_discard(app: &AppHandle, removing: Option<&str>) -> Reply<bool> {
+    let step = app.state::<Session>().lock().before_discard(removing)?;
+    match step {
+        Step::Go => Ok(true),
+        Step::Wait => Ok(false),
+        Step::Ask => {
+            let (send, mut receive) = tauri::async_runtime::channel(1);
+            ask(app, "clear the list", "Clear list", move |said| {
+                let _ = send.try_send(said);
+            });
+            let said = receive.recv().await.flatten();
+            let agreed = app.state::<Session>().lock().asked(said);
+            if said.is_none() {
+                return Err("The app could not ask you first, so your answers were kept.".into());
+            }
+            Ok(agreed)
+        }
+    }
+}
+
+fn on_close(window: &Window, api: &CloseRequestApi) {
+    let app = window.app_handle();
+    let step = app.state::<Session>().lock().close_requested();
+    if step != Step::Go {
+        api.prevent_close();
+    }
+    if step == Step::Ask {
+        let window = window.clone();
+        ask(app, "close the app", "Close anyway", move |said| {
+            let session = window.state::<Session>();
+            let mut state = session.lock();
+            // a running job is cancelled first; the window closes when the engine stops
+            let close_now = state.asked(said) && !state.close();
+            drop(state);
+            if close_now {
+                let _ = window.destroy();
+            }
+        });
     }
 }
 
@@ -84,16 +176,24 @@ async fn choose_output(app: AppHandle) -> Reply<Snapshot> {
 }
 
 #[tauri::command]
-fn remove_file(session: State<'_, Session>, id: String) -> Reply<Snapshot> {
+async fn remove_file(app: AppHandle, id: String) -> Reply<Snapshot> {
+    let may = may_discard(&app, Some(&id)).await?;
+    let session = app.state::<Session>();
     let mut state = session.lock();
-    state.remove(&id)?;
+    if may {
+        state.remove(&id)?;
+    }
     Ok(state.snapshot())
 }
 
 #[tauri::command]
-fn clear_list(session: State<'_, Session>) -> Reply<Snapshot> {
+async fn clear_list(app: AppHandle) -> Reply<Snapshot> {
+    let may = may_discard(&app, None).await?;
+    let session = app.state::<Session>();
     let mut state = session.lock();
-    state.clear()?;
+    if may {
+        state.clear()?;
+    }
     Ok(state.snapshot())
 }
 
@@ -228,12 +328,7 @@ fn main() {
         })
         .on_window_event(|window, event| match event {
             WindowEvent::DragDrop(drag) => on_drag(window.app_handle(), drag),
-            WindowEvent::CloseRequested { api, .. } => {
-                // a running job is cancelled first; the window closes when the engine stops
-                if window.app_handle().state::<Session>().lock().close() {
-                    api.prevent_close();
-                }
-            }
+            WindowEvent::CloseRequested { api, .. } => on_close(window, api),
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
