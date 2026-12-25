@@ -234,22 +234,26 @@ def _from_server(exe: str, path: Path, timeout: float) -> VeraResult | None:
     """The result for ``path``, or None if veraPDF has to be started for it alone."""
     if _servers is None or not Path(exe).is_dir():
         return None
+    path = path.absolute()  # what veraPDF calls it in the report
     if exe not in _servers:
 
         def command(folder: Path) -> list[str]:
             java, *rest = _command(exe, DEFAULT_XMX)[0]
             options = ("--servermode", "--flavour", FLAVOUR, "--format", "json", "--")
-            return [java, f"-Djava.io.tmpdir={folder}", *rest, *options]
+            # the paths it writes back are otherwise in the code page of Windows
+            settings = (f"-Djava.io.tmpdir={folder}", "-Dstdout.encoding=UTF-8")
+            return [java, *settings, *rest, *options]
 
         _servers[exe] = Server(command, _NO_WINDOW)
     try:
         text = _servers[exe].report(path, timeout)
-        found = None if text is None else parse_report(text).get(str(path))
+        report = {} if text is None else parse_report(text)
     except ServerTimeout as e:
         raise VeraError(f"veraPDF timed out after {timeout:.0f} s") from e
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
-    return found if isinstance(found, VeraResult) else None
+    found = [result for name, result in report.items() if Path(name) == path]
+    return found[0] if len(found) == 1 and isinstance(found[0], VeraResult) else None
 
 
 def _run(launcher: str, path: Path, xmx: str, timeout: float) -> VeraResult:

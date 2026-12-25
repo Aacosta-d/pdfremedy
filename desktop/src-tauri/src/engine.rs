@@ -77,6 +77,9 @@ pub struct FileEvent {
     /// Failed because someone else's file has the output's name now.
     #[serde(default)]
     pub name_taken: bool,
+    /// Something the person answered is not in the copy.
+    #[serde(default)]
+    pub answers_left: bool,
 }
 
 #[derive(Debug, Deserialize)]

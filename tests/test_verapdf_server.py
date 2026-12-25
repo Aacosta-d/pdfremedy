@@ -30,7 +30,8 @@ with open(home + "/pids", "a") as f:
 folder = next((a.split("=", 1)[1] for a in args if a.startswith("-Djava.io.tmpdir=")), None)
 
 def report(path):
-    name = path if "wrongname" not in path else "/other.pdf"
+    # the real one gives the absolute path
+    name = os.path.abspath(path) if "wrongname" not in path else "/other.pdf"
     rule = dict(clause="7.1", testNumber=3, status="failed", failedChecks=len(path))
     result = dict(compliant=False, details=dict(ruleSummaries=[rule]))
     job = dict(itemDetails=dict(name=name), validationResult=[result])
@@ -105,6 +106,15 @@ def test_one_start_for_many_files(home: Path) -> None:
     assert gone(home)
     check(home, "e.pdf")
     assert starts(home)[1:] == ["alone e.pdf"]
+
+
+@posix_only
+def test_a_relative_path_uses_the_same_one(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(home)
+    with verapdf.kept_open():
+        for name in ("a.pdf", "./b.pdf", "sub/c é.pdf"):
+            verapdf.validate(name, launcher=str(home))
+    assert starts(home) == ["server a.pdf"]
 
 
 @posix_only

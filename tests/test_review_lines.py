@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from test_review import collect, draw, figure_doc
 
-from pdfremedy import review_html
+from pdfremedy import questions, review_html
 from pdfremedy.questions import FigureQuestion
 
 
@@ -43,6 +43,7 @@ def test_a_thin_long_path_is_a_line(tmp_path: Path, drawn: str) -> None:
         figure(1, "60 300 200 12 re f"),  # a bar
         figure(1, "60 300 12 12 re S"),  # a box to tick
         figure(1, "0.5 w 60 300 m 70 300 l S"),  # too short
+        line(1, x1=101),  # long enough to strike out a word
         draw(1, 60, 200),  # an image
         figure(1, "q 300 0 0 2 60 300 cm /Im0 Do Q"),  # a thin image can hold words
         figure(1, "0.5 w 60 300 m 400 300 l S BT /F1 10 Tf 60 302 Td (Sign here) Tj ET"),
@@ -51,6 +52,15 @@ def test_a_thin_long_path_is_a_line(tmp_path: Path, drawn: str) -> None:
 )
 def test_everything_else_is_not_a_line(tmp_path: Path, drawn: str) -> None:
     assert lines_of(tmp_path, drawn) == [False]
+
+
+def test_a_line_that_cannot_be_shown_is_not_in_the_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(questions, "MAX_IMAGES", 1)
+    path = figure_doc(2, content=line(1) + line(2, x1=300, y=200)).save(tmp_path / "a.pdf")
+    found = [(q.png is not None, q.line) for q in collect(path).figures]
+    assert found == [(True, True), (False, False)]
 
 
 def file_with(*figures: FigureQuestion) -> str:

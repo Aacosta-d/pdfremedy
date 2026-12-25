@@ -27,7 +27,7 @@ from pdfremedy.fixes.title import TitlePass
 from pdfremedy.questions import CollectPass, Questions
 
 FILE_NAME = "It looks like a file name."
-YEARS = "Its year is not the one on page 1."
+YEARS = "Its year is not the one in the heading of page 1."
 
 
 def cover(*lines: str) -> list[_pdfminer.Line]:

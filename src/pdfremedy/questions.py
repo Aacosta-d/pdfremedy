@@ -196,7 +196,8 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
                 continue
             full = shown >= MAX_IMAGES or size >= MAX_IMAGE_BYTES
             made, mergeable = _picture(renderer, figure, ident)
-            line = not text and _is_line(renderer, figure)
+            # one that cannot be seen here is not in the group that is marked with one click
+            line = not text and made.png is not None and _is_line(renderer, figure)
             made = replace(made, has_text=text, line=line, text=words.get(ident))
             if mergeable and made.png is not None and made.png in same:
                 at = same[made.png]
@@ -215,6 +216,7 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
                     made = replace(
                         made,
                         png=None,
+                        line=False,
                         missing="Picture left out to keep this page small. Open the PDF to see it.",
                     )
                 else:

@@ -207,7 +207,7 @@ def pick_candidate(lines: Sequence[Line], page_height: float, source_stem: str =
 # A title that passes the check can still be wrong. Saying so is a warning for a person: the
 # title is kept and written as it is.
 FILE_NAME = "It looks like a file name."
-OTHER_YEAR = "Its year is not the one on page 1."
+OTHER_YEAR = "Its year is not the one in the heading of page 1."
 _FILE_NAMES = [
     re.compile(p)
     for p in (

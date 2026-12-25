@@ -98,7 +98,8 @@ PLAIN: dict[str, str] = {
     "7.2-43": _TABLE_ROWS,
     "7.3-1": "A picture has no description. Describe it, or say that it is decoration.",
     "7.4.2-1": _HEADINGS,
-    "7.4.4-1": _MIXED_HEADINGS,
+    "7.4.4-1": "A section has more than one heading without a level. Give each heading its level "
+    "in the original, then export it again.",
     "7.4.4-2": _MIXED_HEADINGS,
     "7.4.4-3": _MIXED_HEADINGS,
     "7.5-1": (

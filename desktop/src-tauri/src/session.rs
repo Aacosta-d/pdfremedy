@@ -698,7 +698,7 @@ impl State {
                     .files
                     .iter()
                     .find(|f| Some(&f.sha256) == entry.sha256.as_ref());
-                if let Some(file) = answered {
+                if let Some(file) = answered.filter(|_| !event.answers_left) {
                     self.applied.merge(&Answers {
                         files: vec![file.clone()],
                         ..Answers::default()
@@ -1284,6 +1284,34 @@ mod tests {
         run(&mut state, &["1"]);
         assert_eq!(state.before_discard(None), Ok(Step::Go));
         assert_eq!(state.close_requested(), Step::Go);
+    }
+
+    #[test]
+    fn an_answer_the_engine_could_not_write_is_not_applied() {
+        let (_dir, session, docs) = session(&["ask.pdf"]);
+        let mut state = session.lock();
+        run(&mut state, &["1"]);
+        let text = answers_for(&docs.join("ask.pdf"));
+        state.answers = Answers::parse(&text).unwrap();
+        state.entries[0].sha256 = Some(state.answers.files[0].sha256.clone());
+        let ids = ["1".to_string()];
+        for (left, step) in [(true, Step::Ask), (false, Step::Go)] {
+            let job = state.fix_job(&ids).unwrap();
+            let (engine, _events) =
+                Engine::start(crate::engine::tests::fake("normal"), &job).unwrap();
+            state.job = Some(Running {
+                engine,
+                action: job.action,
+                done: 0,
+                total: 1,
+            });
+            let mut event = state.entries[0].result.clone().unwrap();
+            event.answers_left = left;
+            state.on_file(event, &job).unwrap();
+            state.finish(&job, &Outcome::Cancelled);
+            assert_eq!(state.before_discard(None), Ok(step));
+            state.asked(Some(false));
+        }
     }
 
     #[test]

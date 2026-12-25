@@ -34,9 +34,9 @@ from pdfremedy import (
     rules,
     verapdf,
 )
-from pdfremedy.core.model import Context, Note, Pass, PassResult
+from pdfremedy.core.model import Context, FileAnswers, Note, Pass, PassResult
 from pdfremedy.core.pipeline import PipelineResult
-from pdfremedy.fixes.answers import STALE, AnswersPass
+from pdfremedy.fixes.answers import STALE, AnswersPass, Outcome
 from pdfremedy.fixes.lang import is_valid_lang
 from pdfremedy.fixes.pdfua_id import PdfUaIdPass
 from pdfremedy.questions import CollectPass, Questions
@@ -360,6 +360,16 @@ def _needs_answers(o: folder.FileOutcome) -> bool:
     return orders or not asked.has_lang or bool(asked.figures)
 
 
+def _answers_left(o: folder.FileOutcome, found: FileAnswers | None) -> bool:
+    """True if the person answered something that is not in the copy."""
+    if o.result is None or found is None:
+        return False
+    applied = o.result.results.get(AnswersPass.name)
+    return not (
+        applied is not None and isinstance(applied.data, Outcome) and applied.data.all_applied
+    )
+
+
 class _TwoTries(isolated.Worker):
     """A worker with :class:`AskPass`. If the child is stopped, the file is tried once more
     without it: looking for questions must not cost anyone a file that can be fixed."""
@@ -434,6 +444,7 @@ def _fix(job: Job, events: _Events) -> None:
                 fixed=_capped(_sentences([n for r in changes for n in r.changes])),
                 left=_left(o),
                 needs_answers=_needs_answers(o),
+                **({"answers_left": True} if _answers_left(o, found) else {}),
                 **({"name_taken": True} if o.error == cli.NAME_TAKEN else {}),
             )
     cancel.check()

@@ -41,10 +41,18 @@ def settle(result: PipelineResult) -> PipelineResult:
     figure: it was written before the answers were applied."""
     mine = result.results.get(AnswersPass.name)
     tags = result.results.get("tag-basic")
-    if mine is None or tags is None or mine.data is not True:
+    if mine is None or tags is None or not isinstance(mine.data, Outcome):
         return result
     kept = tuple(n for n in tags.pending if not _TAG_NOTE.fullmatch(n.message))
     return replace(result, results={**result.results, "tag-basic": replace(tags, pending=kept)})
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """The data of :class:`AnswersPass` once it has looked at every figure."""
+
+    all_applied: bool
+    """Everything the person answered is in the file."""
 
 
 @dataclass
@@ -258,6 +266,7 @@ class AnswersPass:
                     "not applied. Run review again."
                 )
             )
+        outcome = Outcome(all_applied=not run.pending)
         left = [f for f in tree.figures if not f.described and f.fingerprint not in answered]
         if left:
             run.pending.append(
@@ -268,7 +277,7 @@ class AnswersPass:
                     _page_of(left[0]),
                 )
             )
-        return PassResult(tuple(run.changes), tuple(run.pending), data=True)
+        return PassResult(tuple(run.changes), tuple(run.pending), data=outcome)
 
     def _one(
         self, figure: Figure, answer: FigureAnswer, decorative: list[Figure], run: _Run

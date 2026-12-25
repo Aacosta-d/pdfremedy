@@ -86,7 +86,7 @@ class Server:
             return None
         assert self._folder is not None  # noqa: S101  (made by _start)
         # only the name is taken from the answer: the report is in our folder
-        made = Path(self._folder.name, Path(os.fsdecode(answer.strip())).name)
+        made = Path(self._folder.name, Path(answer.decode("utf-8", "replace").strip()).name)
         text = made.read_text("utf-8", "replace")
         made.unlink()
         return text
