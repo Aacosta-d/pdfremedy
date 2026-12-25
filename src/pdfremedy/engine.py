@@ -326,6 +326,9 @@ def _left(o: folder.FileOutcome) -> list[str]:
     elif v.after is not None:
         found = rules.explain(v.after.rules, v.after.descriptions)
         extra += [report.clean(line, 300) for line in found]
+    warning = html_report.title_warning(o.result.results)
+    if warning is not None:
+        extra.append(warning)
     return _capped([*extra, *left])
 
 
@@ -344,7 +347,7 @@ def _needs_answers(o: folder.FileOutcome) -> bool:
     if o.result is None:
         return False
     results = o.result.results
-    if results["title"].pending:
+    if results["title"].pending or html_report.title_warning(results) is not None:
         return True
     if AskPass.name not in results:  # not known: the form will tell
         return True
