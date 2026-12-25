@@ -77,6 +77,9 @@ cd desktop/src-tauri
 cargo tauri build
 ```
 
+For an AppImage, set `LD_LIBRARY_PATH` to `desktop/bundle/verapdf/java/lib/server` (absolute path)
+and `NO_STRIP=1` first. Without them linuxdeploy does not find Java's own library and stops.
+
 A release build ignores `PDFREMEDY_ENGINE`.
 
 To make the icons again after changing `icon/icon.svg`, run

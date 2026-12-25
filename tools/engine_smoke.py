@@ -1,11 +1,17 @@
 """Run ``pdfremedy engine`` on one blank page and check the events. CI runs it on every OS.
 
+    python tools/engine_smoke.py [FOLDER]
+
+FOLDER holds ``engine/`` and ``verapdf/`` as the desktop app carries them. Then that engine is
+used, and its veraPDF must have checked the file.
+
 Standard input stays open until the engine is done, because closing it cancels the job.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -15,10 +21,15 @@ from pathlib import Path
 import pikepdf
 
 
-def main() -> int:
-    command = shutil.which("pdfremedy")
+def main(bundle: Path | None) -> int:
+    env = dict(os.environ)
+    if bundle is None:
+        command = shutil.which("pdfremedy")
+    else:
+        command = shutil.which("pdfremedy", path=str(bundle.resolve() / "engine"))
+        env["PDFREMEDY_VERAPDF_HOME"] = str(bundle.resolve() / "verapdf")
     if command is None:
-        print("pdfremedy is not on PATH")
+        print("pdfremedy was not found")
         return 1
     with tempfile.TemporaryDirectory() as tmp:
         src, out = Path(tmp) / "smoke.pdf", Path(tmp) / "out" / "smoke.pdf"
@@ -34,7 +45,9 @@ def main() -> int:
             "report": str(Path(tmp) / "out" / "report.html"),
         }
         pipe = subprocess.PIPE
-        with subprocess.Popen([command, "engine"], stdin=pipe, stdout=pipe) as proc:  # noqa: S603
+        with subprocess.Popen(  # noqa: S603
+            [command, "engine"], stdin=pipe, stdout=pipe, env=env
+        ) as proc:
             assert proc.stdin is not None and proc.stdout is not None  # noqa: S101
             proc.stdin.write(json.dumps(job).encode() + b"\n")
             proc.stdin.flush()
@@ -48,10 +61,12 @@ def main() -> int:
             code = proc.wait(timeout=60)
         names = [e["event"] for e in events]
         ok = names == ["hello", "start", "file", "done"] and code == 0 and out.is_file()
-        ok = ok and events[2]["status"] != "failed"
+        ok = ok and events[2]["status"] not in (
+            ("failed",) if bundle is None else ("failed", "unchecked")
+        )
     print("ok" if ok else f"failed: events {names}, exit {code}")
     return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(Path(sys.argv[1]) if len(sys.argv) > 1 else None))

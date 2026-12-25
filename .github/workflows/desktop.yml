@@ -45,12 +45,26 @@ jobs:
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev librsvg2-dev patchelf xdg-utils file
       - name: Build the engine and the veraPDF runtime
         run: uv run --locked --no-dev --group bundle python tools/build_bundle.py
+      - name: Try the engine and veraPDF as the app carries them
+        run: uv run --locked --no-dev python tools/engine_smoke.py desktop/bundle
       - name: Test the Rust code
         working-directory: desktop/src-tauri
         run: cargo test --locked
       - name: Build the installers
         working-directory: desktop
+        env:
+          # for the AppImage: linuxdeploy looks up the libraries of the bundled Java, and its old
+          # strip breaks newer ones
+          LD_LIBRARY_PATH: ${{ runner.os == 'Linux' && format('{0}/desktop/bundle/verapdf/java/lib/server', github.workspace) || '' }}
+          NO_STRIP: "1"
         run: npx --yes @tauri-apps/cli@2.13.1 build --bundles ${{ matrix.bundles }}
+      - name: Try the engine inside the AppImage, whose libraries linuxdeploy changes
+        if: runner.os == 'Linux'
+        run: |
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE"/desktop/src-tauri/target/release/bundle/appimage/*.AppImage --appimage-extract > /dev/null
+          uv run --project "$GITHUB_WORKSPACE" --locked --no-dev \
+            python "$GITHUB_WORKSPACE/tools/engine_smoke.py" squashfs-root/usr/lib/pdfremedy
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pdfremedy-${{ runner.os }}
