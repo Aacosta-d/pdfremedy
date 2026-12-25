@@ -435,10 +435,10 @@ def fix(
 
     v = report.Verification(False)
     if target is not None and not no_verify:
-        v = _verify(file, target, result.changed)
-        if declaring:
+        with verapdf.kept_open(), isolated.Worker([PdfUaIdPass()]) as declarer:
+            v = _verify(file, target, result.changed)
             # inside the Worker a SIGTERM raises, so the undeclared copy is removed
-            with isolated.Worker([PdfUaIdPass()]) as declarer:
+            if declaring:
 
                 def run(src: Path, dst: Path) -> PipelineResult:
                     return declarer.run(src, dst, options=Options(), limits=limits, timeout=limit)
@@ -695,7 +695,11 @@ def _fix_folder(
     out_dir.mkdir(exist_ok=True)
     outcomes: list[folder.FileOutcome] = []
     # a Worker starts its child on first use, so this costs nothing until a file is declared
-    with isolated.Worker(passes) as worker, isolated.Worker([PdfUaIdPass()]) as declarer:
+    with (
+        verapdf.kept_open(),
+        isolated.Worker(passes) as worker,
+        isolated.Worker([PdfUaIdPass()]) as declarer,
+    ):
         for i, name in enumerate(names, 1):
             o = _fix_one(
                 src / name,
@@ -798,7 +802,11 @@ def _review_one(
     found = result.results[CollectPass.name].data
     if not isinstance(found, Questions):
         raise isolated.WorkerError("missing questions")
-    ask_title = bool(result.results["title"].pending) or previous.title is not None
+    ask_title = (
+        bool(result.results["title"].pending)
+        or previous.title is not None
+        or found.title_doubt is not None
+    )
     notes = found.notes
     if crashed:
         notes = ("Pictures could not be drawn for this file. Open the PDF to see them.", *notes)
@@ -813,6 +821,7 @@ def _review_one(
         sha,
         ask_title=ask_title,
         suggestion=found.suggestion,
+        title_doubt=found.title_doubt,
         ask_lang=not found.has_lang or previous.lang is not None,
         figures=found.figures,
         orders=found.orders,

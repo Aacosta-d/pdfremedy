@@ -128,6 +128,23 @@ def test_review_then_fix_with_the_answers(tmp_path: Path) -> None:
     events, code = run(fix_job(("1", src, tmp_path / "second.pdf"), answers=str(answered)))
     assert code == 0 and events[2]["needs_answers"] is False
     assert "Added your description to a picture." in " ".join(events[2]["fixed"])
+    assert "answers_left" not in events[2]
+
+
+@pytest.mark.parametrize("figures", [[], [{"ids": ["0" * 64], "alt": "Another file's picture"}]])
+def test_an_answer_that_is_not_in_the_copy_is_reported(
+    tmp_path: Path, figures: list[dict[str, Any]]
+) -> None:
+    src = tmp_path / "in.pdf"
+    with pikepdf.new() as pdf:  # no text, so no language: a title cannot be written
+        pdf.add_blank_page()
+        pdf.save(src)
+    entry = {"sha256": answers.sha256_of(src), "name": "in.pdf", "title": "A title"}
+    given = tmp_path / "answers.json"
+    files = [{**entry, "figures": figures}]
+    given.write_text(json.dumps({"schema_version": 1, "files": files}), encoding="utf-8")
+    events, _ = run(fix_job(("1", src, tmp_path / "out.pdf"), answers=str(given)))
+    assert events[2]["status"] != "failed" and events[2]["answers_left"] is True
 
 
 def assert_refused(job: dict[str, Any] | bytes, words: str) -> None:

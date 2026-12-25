@@ -224,7 +224,23 @@
     return { schema_version: 1, files: Array.from(files.values()) };
   }
 
+  // The lines of a group that its button may mark: those without a description.
+  function free(group) {
+    return Array.from(group.querySelectorAll("fieldset.question")).filter(function (q) {
+      return blank(textField(q).value);
+    });
+  }
+
+  function marked(q) {
+    return q.querySelector("input[type=checkbox]").checked;
+  }
+
   function progress() {
+    for (const group of document.querySelectorAll("fieldset.lines")) {
+      const lines = free(group);
+      const all = lines.length > 0 && lines.every(marked);
+      group.querySelector(".all-lines").setAttribute("aria-pressed", String(all));
+    }
     let done = 0;
     for (const q of questions) {
       const answered = Boolean(refresh(q).answer);
@@ -395,12 +411,44 @@
     if (isAnswer(e.target)) changed();
   });
 
+  // Mark every line of a group as decoration, or take the marks away again. A line the person
+  // described is left as it is.
+  for (const button of document.querySelectorAll("button.all-lines")) {
+    button.addEventListener("click", function () {
+      const group = button.closest("fieldset.lines");
+      const lines = free(group);
+      const on = button.getAttribute("aria-pressed") !== "true";
+      for (const q of lines) q.querySelector("input[type=checkbox]").checked = on;
+      clearTimeout(timer);
+      const text = progress();
+      saveDraft();
+      const kept = group.querySelectorAll("fieldset.question").length - lines.length;
+      const what = on ? "marked as decoration" : "no longer marked";
+      say(
+        lines.length + " " + what + "." +
+          (kept ? " " + kept + " with a description left as before." : "") +
+          " " + text + "."
+      );
+    });
+  }
+
   for (const button of document.querySelectorAll("button.use")) {
     button.addEventListener("click", function () {
       const input = button.closest("fieldset").querySelector("input");
       input.value = button.dataset.title;
       input.focus();
       changed();
+    });
+  }
+
+  // Put the words of a picture into its description, when the person asks for it.
+  for (const button of document.querySelectorAll("button.take")) {
+    button.addEventListener("click", function () {
+      const q = button.closest("fieldset.question");
+      q.querySelector("input[type=checkbox]").checked = false;
+      textField(q).value = button.dataset.text;
+      changed();
+      textField(q).focus();
     });
   }
 

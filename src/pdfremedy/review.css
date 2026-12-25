@@ -40,7 +40,9 @@ background:#fff}
 .hint{margin:.25rem 0;color:var(--muted)}
 .error{margin:.25rem 0;color:var(--failed);font-weight:600}
 .suggestion{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.5rem 0 0}
-.suggestion p{margin:0}
+.suggestion p{margin:0;min-width:0}
+.lines>button{margin:.25rem 0 .75rem}
+button[aria-pressed=true]{background:var(--link);color:var(--on-link)}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);border:1px solid var(--line);
 border-radius:.3rem;padding:.6rem .75rem}
 ol.steps{padding-left:1.4rem}

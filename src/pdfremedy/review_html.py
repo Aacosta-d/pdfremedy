@@ -23,6 +23,7 @@ from pdfremedy.answers import MAX_ALT, MAX_NAME
 from pdfremedy.core.model import FileAnswers
 from pdfremedy.fixes._tagplan_ask import OrderQuestion
 from pdfremedy.fixes._title import MAX_LENGTH as MAX_TITLE
+from pdfremedy.fixes._title import Doubt
 from pdfremedy.fixes.lang import LANG_PATTERN
 from pdfremedy.questions import FigureQuestion
 
@@ -59,6 +60,8 @@ class ReviewFile:
     previous: FileAnswers = field(default_factory=FileAnswers)
     error: str | None = None
     same_as: str | None = None
+    title_doubt: Doubt | None = None
+    """The title the file has now, when it looks wrong."""
 
     @property
     def questions(self) -> int:
@@ -122,8 +125,21 @@ def _title_question(i: int, f: ReviewFile) -> str:
             '<p class="hint">The title can only be saved if the document also has a language, '
             "so answer that question too.</p>"
         )
+    now = ""
+    doubt = f.title_doubt
+    if doubt is not None:
+        title = _e(doubt.title, MAX_TITLE, report.JOINERS)
+        keep = ""
+        if len(doubt.title) <= MAX_TITLE:
+            keep = (
+                f'<button type="button" class="use" data-title="{title}">Keep this title</button>'
+            )
+        now = (
+            f'<div class="suggestion"><p>The title now is <strong>{title}</strong>. '
+            f"{_e(doubt.why)} Keep it, or write a better one.</p>{keep}</div>"
+        )
     suggestion = ""
-    if f.suggestion:
+    if f.suggestion and (doubt is None or f.suggestion != doubt.title):
         text = _e(f.suggestion, MAX_TITLE)
         suggestion = (
             f'<div class="suggestion"><p>Text on page 1 that may be the title: '
@@ -132,6 +148,7 @@ def _title_question(i: int, f: ReviewFile) -> str:
         )
     return (
         '<fieldset class="question" data-type="title"><legend>Document title</legend>'
+        f"{now}"
         f'<label for="{field_id}">A short name that says what the document is</label>'
         f'<input type="text" id="{field_id}" maxlength="{MAX_TITLE}" value="{value}" '
         f'autocomplete="off" aria-describedby="{field_id}-error">'
@@ -164,6 +181,29 @@ def _lang_question(i: int, f: ReviewFile) -> str:
     )
 
 
+def _figures(i: int, f: ReviewFile) -> str:
+    """The questions about pictures. Those that are only a line go together at the end."""
+    plain = [q for q in f.figures if not q.line]
+    lines = [q for q in f.figures if q.line]
+    out = [_figure_question(i, n, f, q) for n, q in enumerate(plain, 1)]
+    if lines:
+        total = len(lines)
+        head, button = (
+            ("1 picture is only a line", "Mark it as decoration")
+            if total == 1
+            else (f"{total} pictures are only lines", f"Mark all {total} as decoration")
+        )
+        items = "".join(_figure_question(i, n, f, q) for n, q in enumerate(lines, len(plain) + 1))
+        out.append(
+            f'<fieldset class="lines"><legend>{head}</legend>'
+            '<p class="hint">Lines like these are often decoration. Mark them all at once, or '
+            "answer each one.</p>"
+            f'<button type="button" class="all-lines" aria-pressed="false">{button}</button>'
+            f"{items}</fieldset>"
+        )
+    return "".join(out)
+
+
 def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion) -> str:
     where = _pages(q.pages)
     previous = {a.id: a for a in f.previous.figures}
@@ -191,6 +231,13 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion) -> str:
         again += (
             '<p class="hint"><strong>This picture contains text.</strong> If the text says '
             "something the reader needs, put it in the description.</p>"
+        )
+    if q.text:
+        words = _e(q.text, 400, report.JOINERS)
+        again += (
+            f'<div class="suggestion"><p>Text in this picture: <q>{words}</q></p>'
+            f'<button type="button" class="take" data-text="{words}">Use as description</button>'
+            "</div>"
         )
     if len(q.ids) == 1 and len(q.pages) > 1:
         again += (
@@ -411,7 +458,7 @@ def _sections(files: Sequence[ReviewFile]) -> str:
             body.append(_lang_question(i, f))
         body.append(_order_intro(f))
         body += [_order_question(i, f, q) for q in f.orders]
-        body += [_figure_question(i, n, f, q) for n, q in enumerate(f.figures, 1)]
+        body.append(_figures(i, f))
         out.append(
             f'<section class="file" data-sha="{_e(f.sha, 64)}" '
             f'data-name="{_e(f.name, MAX_NAME)}">{"".join(body)}</section>'

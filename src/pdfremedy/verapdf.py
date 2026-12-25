@@ -20,11 +20,13 @@ import shutil
 import signal
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
 from pdfremedy import cancel
+from pdfremedy.verapdf_server import Server, ServerTimeout
 
 FLAVOUR = "ua1"
 DEFAULT_XMX = "2g"
@@ -208,6 +210,52 @@ def _execute(
     return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
 
 
+_servers: dict[str, Server] | None = None
+
+
+@contextlib.contextmanager
+def kept_open() -> Iterator[None]:
+    """Inside, :func:`validate` keeps one veraPDF open instead of starting it for each file.
+    Only for a home folder: a launcher can be of any version. One thread at a time."""
+    global _servers
+    if _servers is not None:
+        yield
+        return
+    _servers = {}
+    try:
+        yield
+    finally:
+        servers, _servers = _servers, None
+        for server in servers.values():
+            server.stop()
+
+
+def _from_server(exe: str, path: Path, timeout: float) -> VeraResult | None:
+    """The result for ``path``, or None if veraPDF has to be started for it alone."""
+    if _servers is None or not Path(exe).is_dir():
+        return None
+    path = path.absolute()  # what veraPDF calls it in the report
+    if exe not in _servers:
+
+        def command(folder: Path) -> list[str]:
+            java, *rest = _command(exe, DEFAULT_XMX)[0]
+            options = ("--servermode", "--flavour", FLAVOUR, "--format", "json", "--")
+            # the paths it writes back are otherwise in the code page of Windows
+            settings = (f"-Djava.io.tmpdir={folder}", "-Dstdout.encoding=UTF-8")
+            return [java, *settings, *rest, *options]
+
+        _servers[exe] = Server(command, _NO_WINDOW)
+    try:
+        text = _servers[exe].report(path, timeout)
+        report = {} if text is None else parse_report(text)
+    except ServerTimeout as e:
+        raise VeraError(f"veraPDF timed out after {timeout:.0f} s") from e
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    found = [result for name, result in report.items() if Path(name) == path]
+    return found[0] if len(found) == 1 and isinstance(found[0], VeraResult) else None
+
+
 def _run(launcher: str, path: Path, xmx: str, timeout: float) -> VeraResult:
     if launcher.lower().endswith((".bat", ".cmd")) and _CMD_SPECIAL & set(str(path)):
         raise VeraError("the file path has characters that are not safe to pass to veraPDF here")
@@ -254,6 +302,9 @@ def validate(
     if exe is None:
         raise VeraError("veraPDF was not found; run: pdfremedy setup-verapdf")
     p = Path(path)
+    known = _from_server(exe, p, timeout)
+    if known is not None:
+        return known
     try:
         return _run(exe, p, DEFAULT_XMX, timeout)
     except _OutOfMemory:

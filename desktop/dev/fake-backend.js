@@ -57,6 +57,10 @@
       state.files = waiting();
       return { said: "Added 6 PDFs.", notice: "", snapshot: snapshot() };
     },
+    clear_list() {
+      state.files = [];
+      return snapshot();
+    },
     start_fix() {
       state.job = { action: "fix", done: 0, total: state.files.length };
       return snapshot();

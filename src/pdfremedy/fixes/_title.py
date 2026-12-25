@@ -7,6 +7,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from pdfremedy.fixes._pdfminer import Line
@@ -201,3 +202,81 @@ def pick_candidate(lines: Sequence[Line], page_height: float, source_stem: str =
     if not (MIN_LENGTH <= len(text) <= MAX_LENGTH) or _has_junk(text):
         return None
     return text if is_good_title(text, source_stem) else None
+
+
+# A title that passes the check can still be wrong. Saying so is a warning for a person: the
+# title is kept and written as it is.
+FILE_NAME = "It looks like a file name."
+OTHER_YEAR = "Its year is not the one in the heading of page 1."
+_FILE_NAMES = [
+    re.compile(p)
+    for p in (
+        r"%20",
+        r"[^\W_]_[^\W_]",
+        # the rest only for a title written as one word
+        r"^(?=\S*$)\S*%[0-9A-Fa-f]{2}",
+        r"^(?=\S*$)\S*[A-Za-z]{3}(?:19|20)\d\d",
+        r"^(?=\S*$)\S*\dv\d{1,2}$",
+        r"^[A-Za-z]{5,}(?:-[A-Za-z]{5,})+$",
+    )
+]
+# 2026, 2026-27, 2026/2027; the second part is checked in _years
+_YEARS = re.compile(r"(?<!\d)((?:19|20)\d\d)(?:\s?[-/\u2010-\u2015]\s?(\d{4}|\d\d))?(?!\d)")
+_MAX_SPAN = 10  # years of the longest range read as one
+
+
+@dataclass(frozen=True)
+class Doubt:
+    """Why a title that is kept may be wrong."""
+
+    title: str
+    why: str
+
+
+def _years(text: str) -> set[tuple[int, int]]:
+    """The years a text names: (first, last) of each year or range of years."""
+    found: set[tuple[int, int]] = set()
+    for match in _YEARS.finditer(text):
+        first = int(match[1])
+        second = match[2]
+        if second is None:
+            found.add((first, first))
+        elif len(second) == 2:
+            last = first + 1 if int(second) == (first + 1) % 100 else first
+            found.add((first, last))
+        elif 0 <= int(second) - first <= _MAX_SPAN:
+            found.add((first, int(second)))
+        else:
+            found |= {(first, first)}
+            if second.startswith(("19", "20")):
+                found.add((int(second), int(second)))
+    return found
+
+
+def _same_years(a: tuple[int, int], b: tuple[int, int]) -> bool:
+    """Two ranges must be equal; a single year also fits a range that holds it."""
+    if a == b:
+        return True
+    one, other = (a, b) if a[0] == a[1] else (b, a)
+    return one[0] == one[1] and other[0] <= one[0] <= other[1]
+
+
+def names_years(title: str) -> bool:
+    return bool(_years(title))
+
+
+def title_doubt(title: str, lines: Sequence[Line] = (), page_height: float = 0.0) -> str | None:
+    """Why ``title`` is doubtful, or None. ``lines`` are those of page 1, needed only for a
+    title that names years."""
+    one_word = " " not in title
+    if any(p.search(title) for p in _FILE_NAMES) or (one_word and title.islower()):
+        return FILE_NAME
+    named = _years(title)
+    top = [ln for ln in lines if (ln.y0 + ln.y1) / 2 >= page_height / 2]
+    if not named or not top:
+        return None
+    biggest = max(ln.size for ln in top)
+    cover = _years(" ".join(ln.text for ln in top if ln.size == biggest))
+    if cover and not any(_same_years(a, b) for a in named for b in cover):
+        return OTHER_YEAR
+    return None

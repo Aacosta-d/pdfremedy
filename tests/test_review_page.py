@@ -16,7 +16,7 @@ import pikepdf
 import pytest
 from builders import EN, StructDoc, add_page, new_pdf, paragraph, save, text_at, text_ops
 from pikepdf import Array, Dictionary, Name, String
-from test_review import draw, image, invoke
+from test_review import draw, figure_doc, image, invoke
 
 from pdfremedy import review_html
 from pdfremedy.core.model import Context
@@ -438,3 +438,68 @@ def test_the_buttons_are_named_with_the_new_position(order_tab: Any) -> None:
     order_tab.locator('li[data-n="6"] button.up').click()
     assert order_tab.get_by_role("button", name="Move up, block 5: Paragraph 3 here").count() == 1
     assert order_tab.locator('li[data-n="5"] .pos').inner_text() == "6."
+
+
+@pytest.fixture
+def lines_tab(tmp_path: Path) -> Iterator[Any]:
+    """Two lines and a picture."""
+    rules = "".join(
+        f"/Figure <</MCID {m}>> BDC 0.5 w 60 {y} m 400 {y} l S EMC\n"
+        for m, y in [(2, 300), (3, 250)]
+    )
+    doc = figure_doc(3, content=draw(1, 60, 500) + rules)
+    path = doc.save(tmp_path / "lines.pdf")
+    out = tmp_path / "lines.html"
+    invoke("review", path, "-o", out)
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch()
+        tab = browser.new_page(viewport={"width": 390, "height": 700}, accept_downloads=True)
+        problems: list[str] = []
+        tab.on("console", lambda m: problems.append(m.text))
+        tab.on("pageerror", lambda e: problems.append(str(e)))
+        tab.goto(out.as_uri())
+        yield tab
+        assert not problems
+        browser.close()
+
+
+def test_one_button_marks_the_lines_and_leaves_a_described_one(lines_tab: Any) -> None:
+    group = lines_tab.locator("fieldset.lines")
+    button = group.locator("button.all-lines")
+    assert button.inner_text() == "Mark all 2 as decoration"
+    assert lines_tab.inner_text("#count") == "0 of 3 answered"
+    button.focus()
+    lines_tab.keyboard.press("Enter")
+    assert button.get_attribute("aria-pressed") == "true"
+    assert lines_tab.inner_text("#count") == "2 of 3 answered"
+    data = saved(lines_tab, lambda: lines_tab.click("#save"))
+    figures = data["files"][0]["figures"]
+    assert [f["decorative"] for f in figures] == [True, True] and len(figures[0]["ids"]) == 1
+    button.click()
+    assert lines_tab.inner_text("#count") == "0 of 3 answered"
+    group.locator("textarea").first.fill("A rule with a meaning")
+    button.click()
+    assert group.locator("input[type=checkbox]").evaluate_all("l => l.map(c => c.checked)") == [
+        False,
+        True,
+    ]
+    assert "with a description left as before" in lines_tab.inner_text("#status")
+
+
+def test_the_text_of_a_picture_is_used_only_when_asked(tmp_path: Path) -> None:
+    words = "/Figure <</MCID 1>> BDC BT /F1 12 Tf 60 300 Td (Open house May 1) Tj ET EMC\n"
+    path = figure_doc(1, content=words).save(tmp_path / "words.pdf")
+    out = tmp_path / "words.html"
+    invoke("review", path, "-o", out)
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch()
+        tab = browser.new_page(viewport={"width": 390, "height": 700})
+        tab.goto(out.as_uri())
+        field = tab.locator("textarea")
+        assert field.input_value() == "" and tab.inner_text("#count") == "0 of 1 answered"
+        tab.check("fieldset[data-type=figure] input[type=checkbox]")
+        tab.locator("button.take").press("Enter")
+        assert field.input_value() == "Open house May 1" and field.is_enabled()
+        assert field.evaluate("e => e === document.activeElement")
+        assert tab.inner_text("#count") == "1 of 1 answered"
+        browser.close()

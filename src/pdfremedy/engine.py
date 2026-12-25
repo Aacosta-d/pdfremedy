@@ -34,9 +34,9 @@ from pdfremedy import (
     rules,
     verapdf,
 )
-from pdfremedy.core.model import Context, Note, Pass, PassResult
+from pdfremedy.core.model import Context, FileAnswers, Note, Pass, PassResult
 from pdfremedy.core.pipeline import PipelineResult
-from pdfremedy.fixes.answers import STALE, AnswersPass
+from pdfremedy.fixes.answers import STALE, AnswersPass, Outcome
 from pdfremedy.fixes.lang import is_valid_lang
 from pdfremedy.fixes.pdfua_id import PdfUaIdPass
 from pdfremedy.questions import CollectPass, Questions
@@ -326,6 +326,9 @@ def _left(o: folder.FileOutcome) -> list[str]:
     elif v.after is not None:
         found = rules.explain(v.after.rules, v.after.descriptions)
         extra += [report.clean(line, 300) for line in found]
+    warning = html_report.title_warning(o.result.results)
+    if warning is not None:
+        extra.append(warning)
     return _capped([*extra, *left])
 
 
@@ -344,7 +347,7 @@ def _needs_answers(o: folder.FileOutcome) -> bool:
     if o.result is None:
         return False
     results = o.result.results
-    if results["title"].pending:
+    if results["title"].pending or html_report.title_warning(results) is not None:
         return True
     if AskPass.name not in results:  # not known: the form will tell
         return True
@@ -355,6 +358,16 @@ def _needs_answers(o: folder.FileOutcome) -> bool:
     tags = results.get("tag-basic")
     orders = bool(asked.orders) and (tags is None or not tags.changed)
     return orders or not asked.has_lang or bool(asked.figures)
+
+
+def _answers_left(o: folder.FileOutcome, found: FileAnswers | None) -> bool:
+    """True if the person answered something that is not in the copy."""
+    if o.result is None or found is None:
+        return False
+    applied = o.result.results.get(AnswersPass.name)
+    return not (
+        applied is not None and isinstance(applied.data, Outcome) and applied.data.all_applied
+    )
 
 
 class _TwoTries(isolated.Worker):
@@ -386,7 +399,11 @@ def _fix(job: Job, events: _Events) -> None:
     names = _names(job.files)
     shas: dict[str, str | None] = {}
     outcomes: list[folder.FileOutcome] = []
-    with _TwoTries(passes) as worker, isolated.Worker([PdfUaIdPass()]) as declarer:
+    with (
+        verapdf.kept_open(),
+        _TwoTries(passes) as worker,
+        isolated.Worker([PdfUaIdPass()]) as declarer,
+    ):
         for index, (f, name) in enumerate(zip(job.files, names, strict=True), 1):
             cancel.check()
             events.send("start", id=f.id, index=index, total=len(job.files))
@@ -427,6 +444,7 @@ def _fix(job: Job, events: _Events) -> None:
                 fixed=_capped(_sentences([n for r in changes for n in r.changes])),
                 left=_left(o),
                 needs_answers=_needs_answers(o),
+                **({"answers_left": True} if _answers_left(o, found) else {}),
                 **({"name_taken": True} if o.error == cli.NAME_TAKEN else {}),
             )
     cancel.check()
