@@ -31,7 +31,7 @@ const SCHEME: &str = "pdfreview";
 
 /// Sent with that page on top of its own policy: sandboxed, and no network whatever it says.
 const PAGE_POLICY: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; \
-     style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
+     style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
 
 type Reply<T> = Result<T, String>;
 

@@ -9,20 +9,20 @@ margin:0 -1rem 1rem;padding:.5rem 1rem;display:flex;flex-wrap:wrap;gap:.5rem;ali
 .file h2{margin:0 0 .75rem;padding:0;border:0}
 #status{flex-basis:100%;color:var(--muted);font-size:.9rem}
 button,.filebutton{font:inherit;font-weight:600;min-height:2.75rem;padding:.4rem .9rem;
-margin:0;border:2px solid var(--link);border-radius:.35rem;background:var(--bg);color:var(--link);
+margin:0;border:1px solid var(--control);border-radius:6px;background:var(--bg);color:var(--fg);
 cursor:pointer}
-button.primary{background:var(--link);color:var(--on-link)}
+button.primary{border-color:var(--link);background:var(--link);color:var(--on-link)}
 .filebutton{display:inline-flex;align-items:center}
 .filebutton input{position:absolute;width:1px;height:1px;opacity:0}
 button:focus-visible,.filebutton:focus-within,input:focus-visible,textarea:focus-visible,
 select:focus-visible{outline:3px solid var(--link);outline-offset:2px}
-fieldset{border:1px solid var(--line);border-radius:.4rem;margin:0 0 1rem;padding:.75rem 1rem 1rem;
+fieldset{border:1px solid var(--line);border-radius:10px;margin:0 0 1rem;padding:.75rem 1rem 1rem;
 min-width:0}
 fieldset.done{border-color:var(--passes);border-left-width:.4rem}
 legend{font-weight:600;padding:0 .35rem}
 label{display:block;margin:.5rem 0 .25rem}
 input[type=text],textarea,select{font:inherit;color:var(--fg);background:var(--bg);width:100%;
-max-width:40rem;padding:.5rem .6rem;border:2px solid var(--control);border-radius:.3rem}
+max-width:40rem;padding:.5rem .6rem;border:1px solid var(--control);border-radius:6px}
 textarea{min-height:5rem;resize:vertical;display:block}
 textarea:disabled{background:var(--unchanged-bg);border-style:dashed}
 input[aria-invalid=true],textarea[aria-invalid=true]{border-color:var(--failed)}
@@ -43,9 +43,9 @@ background:#fff}
 .suggestion{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.5rem 0 0}
 .suggestion p{margin:0;min-width:0}
 .lines>button{margin:.25rem 0 .75rem}
-button[aria-pressed=true]{background:var(--link);color:var(--on-link)}
+button[aria-pressed=true]{border:2px solid var(--link);background:var(--soft);color:var(--link)}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--soft);border:1px solid var(--line);
-border-radius:.3rem;padding:.6rem .75rem}
+border-radius:6px;padding:.6rem .75rem}
 ol.steps{padding-left:1.4rem}
 .sheet{overflow:auto;margin:.5rem 0;border:1px solid var(--line);max-width:40rem}
 .sheet.zoomed{max-width:none;max-height:80vh}
@@ -59,7 +59,7 @@ ol.steps{padding-left:1.4rem}
 .page .box.current{fill:rgba(255,196,0,.3);stroke:#8a1c1c;stroke-width:4}
 .page .badge.current rect{fill:#8a1c1c}
 ol.order{list-style:none;margin:.5rem 0;padding:0;max-width:48rem}
-ol.order li{border:1px solid var(--line);border-radius:.3rem;margin:0 0 .4rem;padding:.4rem .6rem}
+ol.order li{border:1px solid var(--line);border-radius:6px;margin:0 0 .4rem;padding:.4rem .6rem}
 ol.order li:focus-within{border-color:var(--link);border-width:2px}
 .what{margin:0 0 .35rem;overflow-wrap:anywhere}
 .pos{font-weight:700;font-variant-numeric:tabular-nums}
@@ -67,7 +67,7 @@ ol.order li:focus-within{border-color:var(--link);border-width:2px}
 .jump{margin-left:auto;flex-wrap:nowrap}
 .jump label{margin:0}
 .jump input{font:inherit;color:var(--fg);background:var(--bg);width:4rem;min-height:2.75rem;
-padding:.3rem .5rem;border:2px solid var(--control);border-radius:.3rem}
+padding:.3rem .5rem;border:1px solid var(--control);border-radius:6px}
 .moves button{min-width:2.75rem}
 button[aria-disabled=true]{border-color:var(--control);color:var(--muted);border-style:dashed}
 .sheet:focus-visible{outline:3px solid var(--link);outline-offset:2px}

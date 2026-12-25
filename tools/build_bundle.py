@@ -85,7 +85,7 @@ def licences(target: Path) -> None:
             if not text:
                 sys.exit(f"no licence found for {name}")
             (folder / "LICENSE.txt").write_text(f"{name} {dist.version}: {text}\n", "utf-8")
-    # the fonts the engine puts into PDFs (ADR 0015)
+    # the fonts the engine puts into PDFs (ADR 0015) and the one of the screen and its pages
     (target / "fonts").mkdir()
     for text in (ROOT / "src" / "pdfremedy" / "fonts").glob("LICENSE-*"):
         shutil.copy(text, target / "fonts" / text.name)

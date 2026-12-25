@@ -37,12 +37,12 @@
     file(5, ...names[4], "failed", { error: "The file is password-protected." }),
     file(6, ...names[5], "unchecked", { changed: true, has_copy: true, fixed }),
   ];
-  const state = { files: [], job: null };
+  const state = { files: [], job: null, output: "/home/maria/Documents/Accessible copies" };
   const snapshot = () => ({
     seq: seq++,
     report_id: state.files.some((f) => !["waiting", "working"].includes(f.state)) ? "1" : null,
     files: state.files,
-    output: state.files.length ? "/home/maria/Documents/Accessible copies" : null,
+    output: state.files.length ? state.output : null,
     output_locked: state.files.some((f) => !["waiting", "working"].includes(f.state)),
     job: state.job,
     no_verapdf: false,
@@ -74,6 +74,20 @@
   };
   window.__fake = {
     dialogs: 0,
+    longPath() {
+      state.output =
+        "/home/maria/Documents/Department of Student Services/Accessibility office/Spring term 2027/Accessible copies";
+    },
+    // "count" files of every result, or all waiting, as a long list
+    many(count, finished) {
+      const all = finished ? results() : waiting();
+      state.files = Array.from({ length: count }, (_, i) => {
+        const like = all[finished ? i % all.length : 0];
+        return { ...like, id: String(i + 1), name: "Handout " + (i + 1) + ".pdf", folder: "", needs_answers: like.needs_answers };
+      });
+      state.job = null;
+      emit("ended", { action: "fix", outcome: "done", message: null, detail: null, page: null, snapshot: snapshot() });
+    },
     looking() {
       state.files = [];
       state.job = { action: "look", done: 0, total: 0 };
