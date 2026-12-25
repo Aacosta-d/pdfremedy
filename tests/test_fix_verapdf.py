@@ -135,3 +135,84 @@ def test_table_scope_and_layer_names(tmp_path: Path) -> None:
     out = tmp_path / "out.pdf"
     fix(src, ["table-scope", "layer-names"], out)
     assert not {"7.5-1", "7.10-1"} & failed_rules(out)
+
+
+def test_table_span(tmp_path: Path) -> None:
+    texts = ["Courses", "Term", "Days", "Fall", "10"]
+    places = [(40, 700), (40, 680), (150, 680), (40, 660), (150, 660)]
+    tags = ["TH", "TH", "TH", "TD", "TD"]
+    content = "".join(
+        tagged_at(m, x, y, s, t)
+        for m, ((x, y), s, t) in enumerate(zip(places, texts, tags, strict=True))
+    )
+    pdf = tagged_pdf([content])
+    doc = pdf.Root.StructTreeRoot.K[0]
+
+    def elem(tag: str, **extra: Any) -> pikepdf.Object:
+        return pdf.make_indirect(
+            Dictionary(Type=Name.StructElem, S=Name(f"/{tag}"), Pg=pdf.pages[0].obj, **extra)
+        )
+
+    table = elem("Table", P=doc)
+    rows = [elem("TR", P=table, K=Array()) for _ in range(3)]
+    for m, tag in enumerate(tags):
+        row = rows[(m + 1) // 2]
+        row.K = Array([*row.K, elem(tag, P=row, K=m)])
+    table.K = Array(rows)
+    doc.K = Array([table])
+    src = save(pdf, tmp_path / "doc.pdf")
+    assert "7.2-42" in failed_rules(src)
+    out = tmp_path / "out.pdf"
+    fix(src, ["table-span", "table-scope"], out)
+    assert not {"7.2-15", "7.2-41", "7.2-42", "7.2-43", "7.5-1"} & failed_rules(out)
+
+
+def test_fonts(tmp_path: Path) -> None:
+    fonts = {
+        "A": ("Helvetica", "Type1", {}),
+        "B": ("Times-Roman", "Type1", {"Encoding": Name.WinAnsiEncoding}),
+        "C": (
+            "Courier-BoldOblique",
+            "Type1",
+            {"Encoding": Dictionary(Differences=Array([65, Name.Euro, Name("/lslash")]))},
+        ),
+        "D": ("ZapfDingbats", "Type1", {}),
+        "E": (
+            "ArialMT",
+            "TrueType",
+            {
+                "Encoding": Name.WinAnsiEncoding,
+                "FirstChar": 65,
+                "LastChar": 66,
+                "Widths": [667, 667],
+            },
+        ),
+        "F": (
+            "TimesNewRomanPS-ItalicMT",
+            "TrueType",
+            {
+                "Encoding": Name.MacRomanEncoding,
+                "FirstChar": 65,
+                "LastChar": 66,
+                "Widths": [611, 611],
+            },
+        ),
+    }
+    content = " ".join(
+        f"BT /{k} 12 Tf 40 {700 - 20 * i} Td (AB) Tj ET" for i, k in enumerate(fonts)
+    )
+    pdf = tagged_pdf([f"/P <</MCID 0>> BDC {content} EMC"])
+    for k, (base, subtype, extra) in fonts.items():
+        d = Dictionary(Type=Name.Font, Subtype=Name("/" + subtype), BaseFont=Name("/" + base))
+        for key, value in extra.items():
+            d["/" + key] = value
+        if subtype == "TrueType":
+            d.FontDescriptor = pdf.make_indirect(
+                Dictionary(Type=Name.FontDescriptor, FontName=Name("/" + base), Flags=32)
+            )
+        pdf.pages[0].Resources.Font[f"/{k}"] = pdf.make_indirect(d)
+    src = save(pdf, tmp_path / "f.pdf")
+    assert "7.21.4.1-1" in failed_rules(src)
+    out = tmp_path / "out.pdf"
+    fix(src, ["fonts"], out)
+    assert not {r for r in failed_rules(out) if r.startswith("7.21")}

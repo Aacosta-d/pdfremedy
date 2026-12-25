@@ -167,6 +167,19 @@ def _has_junk(text: str) -> bool:
     return "(cid:" in text or any(unicodedata.category(ch) in {"Co", "Cs", "Cn"} for ch in text)
 
 
+def is_candidate(text: str, source_stem: str = "") -> bool:
+    """True if text read from the page is fit to be offered as a title."""
+    if not (MIN_LENGTH <= len(text) <= MAX_LENGTH) or _has_junk(text):
+        return False
+    return is_good_title(text, source_stem)
+
+
+def same_words(one: str, other: str) -> bool:
+    """The same words in the same order, whatever the case, the punctuation and the ligatures."""
+    a, b = (re.findall(r"\w+", unicodedata.normalize("NFKC", t).casefold()) for t in (one, other))
+    return bool(a) and a == b
+
+
 def pick_candidate(lines: Sequence[Line], page_height: float, source_stem: str = "") -> str | None:
     """The page-1 title, or None unless one block of text clearly stands out.
 
@@ -199,9 +212,7 @@ def pick_candidate(lines: Sequence[Line], page_height: float, source_stem: str =
     if len(runs) != 1:
         return None
     text = normalize_title(" ".join(ln.text for ln in runs[0]))
-    if not (MIN_LENGTH <= len(text) <= MAX_LENGTH) or _has_junk(text):
-        return None
-    return text if is_good_title(text, source_stem) else None
+    return text if is_candidate(text, source_stem) else None
 
 
 # A title that passes the check can still be wrong. Saying so is a warning for a person: the

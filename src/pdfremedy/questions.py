@@ -6,6 +6,7 @@ back in the ``data`` of its result.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field, replace
 from typing import ClassVar
 
@@ -13,7 +14,7 @@ import pikepdf
 
 from pdfremedy.answers import MAX_FIGURES
 from pdfremedy.core.model import Context, PassResult
-from pdfremedy.fixes import _figtext, _pdfminer, _title
+from pdfremedy.fixes import _figtext, _heading, _pdfminer, _title
 from pdfremedy.fixes._bounds import Bounds, bounds_of
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._figures import Figure, Tree, find_figures
@@ -49,6 +50,9 @@ class FigureQuestion:
     """It draws only a thin, long line. Asked together with the others like it."""
     text: str | None = None
     """The words the picture draws, to offer as its description."""
+    cutout: str | None = None
+    """A short hash of the picture, for one that may be merged with equal ones. The page uses
+    it to offer an answer to other files, also when the picture itself is left out."""
 
 
 @dataclass(frozen=True)
@@ -66,7 +70,8 @@ def _suggestion(pdf: pikepdf.Pdf, ctx: Context) -> str | None:
         if bounds_of(pdf, ctx).problem([0]) is not None:
             return None
         lines, height = _pdfminer.first_page_lines(ctx.source)
-        return _title.pick_candidate(lines, height, ctx.source.stem)
+        candidate = _title.pick_candidate(lines, height, ctx.source.stem)
+        return _heading.suggestion(pdf, ctx, candidate)
     except Exception:
         return None
 
@@ -141,9 +146,10 @@ def _picture(renderer: Renderer, figure: Figure, ident: str) -> tuple[FigureQues
         shot = renderer.shot(page, _area(renderer, figure, page))
     except Exception:
         return replace(none, missing="The page could not be drawn."), False
-    made = replace(none, png=shot.png, whole_page=shot.whole_page)
     # only the first page is drawn: two longer figures can look the same there
-    return made, len(figure.pages) == 1 and not shot.whole_page and not shot.uniform
+    mergeable = len(figure.pages) == 1 and not shot.whole_page and not shot.uniform
+    key = hashlib.sha256(shot.png).hexdigest()[:16] if mergeable else None
+    return replace(none, png=shot.png, whole_page=shot.whole_page, cutout=key), mergeable
 
 
 def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuestion], list[str]]:

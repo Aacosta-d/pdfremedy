@@ -131,9 +131,14 @@ def resolve_role(name: str, roles: dict[str, str]) -> str:
 
 def element_role(elem: Any, roles: dict[str, str]) -> str | None:
     """The standard type of a structure element (``/Link``, ``/P``...), or None if its /S is
-    not a name."""
+    not a name that can be read."""
     kind = get(elem, "/S")
-    return resolve_role(str(kind), roles) if isinstance(kind, pikepdf.Name) else None
+    if not isinstance(kind, pikepdf.Name):
+        return None
+    try:
+        return resolve_role(str(kind), roles)
+    except UnicodeDecodeError:
+        return None
 
 
 def kids_of(elem: Any) -> list[Any]:

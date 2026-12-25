@@ -27,7 +27,7 @@
     file(1, ...names[0], "passes", { ...done, failed_after: 0 }),
     file(2, ...names[1], "improved", {
       ...done, failed_after: 2, needs_answers: true,
-      left: ["veraPDF still reports 2 failed rules in this file.", "Page 2: a picture has no description."],
+      left: ["A table has rows with different numbers of columns. Correct the table in the original or in a PDF tag editor.", "Page 2: a picture has no description."],
     }),
     file(3, ...names[2], "improved", { ...done, failed_after: 1, left: ["A font is not embedded."] }),
     file(4, ...names[3], "unchanged", {

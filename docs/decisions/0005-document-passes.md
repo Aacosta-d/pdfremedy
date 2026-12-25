@@ -60,7 +60,7 @@ An independent review then tried about 8,000 texts and led to these changes, mad
 ### `title`
 
 - Keep a good existing title, from `dc:title` or `Info/Title`. Placeholders such as `Microsoft Word - doc1.docx`, `untitled` or a bare file name do not count.
-- Otherwise the user can give one with `--title`. If one block of text at the top of page 1 clearly stands out, the report suggests it, but the tool does not write it.
+- Otherwise the user can give one with `--title`. If one block of text at the top of page 1 clearly stands out, the report suggests it, but the tool does not write it, except in the case described under "A title from the only main heading".
 - The first version did write it. Reading the 74 titles it took from page 1 in the corpus, about a quarter were wrong: "Texas", "AGENDA", "FLORIDA STATE UNIVERSITY", "Ripple Geometric Pattern". veraPDF accepts any of them, because it checks that a title exists and not that it fits. A wrong title also hides the problem from the next person who checks the file.
 - If `dc:title` has entries in several languages, a good one written by a person is never ignored because the default entry is a placeholder.
 - `dc:title` and `Info/Title` are kept equal, other XMP content is preserved, and `DisplayDocTitle` is set. Malformed XMP is left alone and reported.
@@ -117,3 +117,21 @@ pikepdf writes a random `/ID` by default. The output is saved with `deterministi
 ## Titles in the wrong form (2026-12-23)
 
 XMP asks for `dc:title` as a list of alternatives by language (`rdf:Alt`). In 74 of the 160 corpus files that still failed 7.1-9 it was plain text (`<dc:title>Academic Regulations</dc:title>`), with the same good title in Info. The pass read the text, found nothing to change and reported nothing. Now a good title in any other form (plain text, an attribute, another kind of list) is written again as an `rdf:Alt` with the same words, if it holds a single text. With several texts or unknown markup nothing is written, because a title could be lost, and the report asks for `--title`. On those 74 files, 37 pass every automated check after the change (none before), with 0 regressions. A placeholder in the wrong form is still reported, not kept.
+
+## A title from the only main heading (2026-12-25)
+
+The page-1 guess alone is wrong too often to write. A tagged file can hold a second witness: what its author marked as the main heading. `title` now writes the text that stands out on page 1 when all of this holds:
+
+1. The structure tree has exactly one element whose role, after `/RoleMap`, is `H1` or `Title`, counting those with no text.
+2. All of its content is on page 1 itself, not in a form, and some of it is in the largest font size of the page.
+3. Its words are the words of the page-1 candidate, ignoring case and punctuation.
+
+The spelling is the one of the page-1 candidate, and the report names the source. `--title`, a usable existing title and the need for a valid `/Lang` are as before. Tags written by `tag-basic` do not count, since they come from the same font sizes as the guess. A tree that is too large (200,000 items) or meets a node twice gives only a suggestion.
+
+In the corpus all three hold in 64 files. 57 of them already have a title with the same text. In 3 more the existing title says the same in other words or is a file name. The other 4 have no title, and the text is right. None was wrong.
+
+When there is exactly one such heading on page 1 and nothing stands out, its text is suggested, not written, if it passes the checks of a candidate. That adds 2 suggestions in the corpus.
+
+Limit: in a catalog export the heading can be generic, such as "Policies". Those files' own titles are just as generic.
+
+The answers form does not ask about a title written this way, the same as a title kept from the file, unless it looks wrong (ADR 0014).

@@ -7,7 +7,7 @@ from typing import Any, ClassVar
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
-from pdfremedy.fixes import _pdfminer, _title
+from pdfremedy.fixes import _heading, _pdfminer, _title
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._util import get, is_dict, is_true
 from pdfremedy.fixes.lang import existing_lang
@@ -73,8 +73,13 @@ class TitlePass:
     PDF/UA-1 7.1 wants a title in XMP (``dc:title``) and ``DisplayDocTitle`` true. A good
     existing title is kept, from ``dc:title`` or Info /Title; placeholders such as
     "Microsoft Word - doc1.docx" or the file name do not count. ``--title`` overrides
-    everything. Text found on page 1 is only a suggestion in the report: it is never written,
-    since about a quarter of such guesses were wrong in the corpus.
+    everything.
+
+    Text that stands out on page 1 is only a suggestion in the report, since about a quarter of
+    such guesses were wrong in the corpus. It is written in one case: the structure tree has
+    exactly one H1 or Title, and that heading is the same text, on page 1, in the largest font
+    size of the page (``_heading``). A heading that is alone on page 1 where nothing stands out
+    is only suggested.
 
     ``dc:title`` must be a list of alternatives by language (``rdf:Alt``). Some producers write
     plain text, which 7.1-9 rejects; the same title is then written again in the right form,
@@ -198,20 +203,28 @@ class TitlePass:
                     Note(f"No usable title and page 1 could not be read ({type(e).__name__}).", 1)
                 )
                 return PassResult((), tuple(pending))
-            suggestion = _title.pick_candidate(lines, height, stem)
-            if suggestion is None:
-                pending.append(
-                    Note("No usable title, and no text on page 1 clearly stands out as one.", 1)
-                )
+            candidate = _title.pick_candidate(lines, height, stem)
+            if candidate is not None and _heading.confirms(pdf, ctx, candidate):
+                title, source = _title.normalize_title(candidate), "the only main heading"
+                doubt = _doubt(pdf, ctx, title)  # as the next run will judge it
             else:
-                pending.append(
-                    Note(
-                        f"No usable title. Page 1 suggests '{suggestion}'; to use it, run "
-                        f"again with --title '{suggestion}'.",
-                        1,
+                suggestion = _heading.suggestion(pdf, ctx, candidate)
+                if suggestion is None:
+                    pending.append(
+                        Note(
+                            "No usable title, and no text on page 1 clearly stands out as one.",
+                            1,
+                        )
                     )
-                )
-            return PassResult((), tuple(pending))
+                else:
+                    pending.append(
+                        Note(
+                            f"No usable title. Page 1 suggests '{suggestion}'; to use it, run "
+                            f"again with --title '{suggestion}'.",
+                            1,
+                        )
+                    )
+                return PassResult((), tuple(pending))
 
         if form == "unclear" and explicit is None:
             pending.append(

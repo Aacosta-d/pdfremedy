@@ -36,8 +36,10 @@ FIXED = {
     "link-struct": "Placed links in the document structure",
     "artifacts-graphics": "Marked lines and shapes as decoration",
     "tag-basic": "Added basic tags (headings, paragraphs, lists) to an untagged document",
+    "table-span": "Widened table cells that fill a whole row",
     "table-scope": "Said which table headers are for columns and which for rows",
     "layer-names": "Named the layer settings",
+    "fonts": "Embedded free fonts in place of missing ones",
     declare.NAME: declare.MESSAGE,
     "answers": "Applied your answers about pictures",
 }
@@ -51,8 +53,10 @@ PERSON = {
     "link-struct": "Links outside the document structure",
     "artifacts-graphics": "Graphics that were left alone",
     "tag-basic": "Tags that still need checking",
+    "table-span": "Table rows",
     "table-scope": "Table headers",
     "layer-names": "Layer settings",
+    "fonts": "Fonts that are not in the file",
     "answers": "Pictures and answers",
 }
 

@@ -3,8 +3,8 @@ name = "pdfremedy"
 version = "0.1.0"
 description = "Deterministic fixes for PDF/UA-1 failures that need no human judgment."
 readme = "README.md"
-license = "Apache-2.0"
-license-files = ["LICENSE"]
+license = "Apache-2.0 AND OFL-1.1 AND BSD-3-Clause"
+license-files = ["LICENSE", "src/pdfremedy/fonts/LICENSE-*"]
 authors = [{ name = "Angel Guerra", email = "aguerraacosta.dev@gmail.com" }]
 requires-python = ">=3.11"
 keywords = ["accessibility", "pdf", "pdf-ua", "a11y", "tagged-pdf", "remediation"]
@@ -39,6 +39,10 @@ build-backend = "uv_build"
 bundle = [
     "packaging>=24",
     "pyinstaller==6.22.3",
+]
+fonts = [
+    "fonttools==4.60.1",  # only for tools/build_fonts.py, never at run time
+    "pdfminer.six>=20251230",
 ]
 bench = [
     "pdfminer.six>=20251230",

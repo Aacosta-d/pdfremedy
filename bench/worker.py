@@ -15,6 +15,7 @@ import time
 import traceback
 from collections.abc import Callable
 from functools import partial
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,8 @@ from bench.text import error_pages, pdfminer_page_texts, pdftotext_page_texts
 from bench.tools import MEMORY_LIMITS, poppler_page_count
 from pdfremedy.core.model import Rejected
 from pdfremedy.core.pipeline import run_pipeline
+
+FONTS = "fonts"  # the one pass that may change the look of a page
 
 
 def _set_limits(rlimit_as: int) -> None:
@@ -92,6 +95,44 @@ def measure_side(path: Path, label: str, dpi: int, scratch: Path, timer: _Timer)
     }
 
 
+def fonts_only(
+    src: Path, side_in: dict[str, Any], dpi: int, scratch: Path, timer: _Timer
+) -> tuple[Path, dict[str, Any], list[int]] | None:
+    """The input with only its missing fonts embedded, when the ``fonts`` pass changes it.
+
+    A new font cannot render to the same pixels, so for those files this is what the output is
+    compared with: every difference that another pass makes still counts. Returns its path, the
+    input side with the render and the pdfminer text of that file, and the pages (from 1) where
+    the fonts alone changed a word that pdfminer reads. ``pdftotext`` is still compared with the
+    untouched input (docs/decisions/0015).
+    """
+    ref = scratch / "fonts-only.pdf"
+    made = timer.run(
+        "fonts_only", lambda: run_pipeline(passes_mod.build_passes(["fonts"]), src, ref)
+    )
+    if not made.changed:
+        return None
+    count = max(side_in["pages"], side_in["poppler"] or 0)
+    rendered = timer.run("render_ref", lambda: render.render_side(ref, count, dpi, scratch))
+    before: list[str] = timer.run("words_in", lambda: pdfminer_page_texts(src))
+    after: list[str] = timer.run("words_ref", lambda: pdfminer_page_texts(ref))
+    lost = [
+        i
+        for i, (a, b) in enumerate(zip_longest(before, after), 1)
+        if a is None or b is None or sorted(a.split()) != sorted(b.split())
+    ]
+    text = {
+        "hashes": [sha256_hex(t.encode("utf-8")) for t in after],
+        "error_pages": error_pages(after),
+    }
+    side = {
+        **side_in,
+        "render": rendered.to_json(),
+        "text": {**side_in["text"], "pdfminer": text},
+    }
+    return ref, side, lost
+
+
 def process(job: dict[str, Any]) -> dict[str, Any]:
     t_start = time.perf_counter()
     src = Path(job["input"])
@@ -144,6 +185,13 @@ def process(job: dict[str, Any]) -> dict[str, Any]:
     out["structure"] = {"before": side_in["structure"], "after": side_out["structure"]}
     out["qpdf"] = {"before": side_in["qpdf"], "after": side_out["qpdf"]}
 
+    look = src
+    if FONTS in names and not out["bytes_identical"]:
+        reference = fonts_only(src, side_in, dpi, scratch, timer)
+        if reference is not None:
+            look, side_in, lost = reference
+            out["fonts_only"] = {"pages_with_other_words": lost}
+
     r_in, r_out = (render.RenderSide.from_json(s["render"]) for s in (side_in, side_out))
     comp, counters = render.compare_sides(r_in, r_out)
     diffs = Path(job["diffs_dir"]) if job.get("diffs_dir") else None
@@ -151,7 +199,7 @@ def process(job: dict[str, Any]) -> dict[str, Any]:
         timer.run(
             "render_diff_images",
             lambda: render.save_diff_pages(
-                src, dst, len(r_in.hashes), len(r_out.hashes), comp.differing, dpi, diffs, scratch
+                look, dst, len(r_in.hashes), len(r_out.hashes), comp.differing, dpi, diffs, scratch
             ),
         )
     out["render"] = {

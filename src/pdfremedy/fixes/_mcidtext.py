@@ -36,6 +36,9 @@ class Glyph:
     """The character's box in layout space."""
     artifact: bool = False
     """Drawn inside an /Artifact sequence."""
+    text: str = ""
+    size: float = 0.0
+    """Font size, as ``_pdfminer`` measures it."""
 
 
 class _Aggregator(PDFPageAggregator):
@@ -139,6 +142,8 @@ def _glyphs(agg: _Aggregator) -> list[Glyph]:
                     mcid,
                     (float(node.x0), float(node.y0), float(node.x1), float(node.y1)),
                     artifact,
+                    text,
+                    float(node.size),
                 )
             )
         elif isinstance(node, LTFigure):
