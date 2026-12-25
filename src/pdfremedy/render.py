@@ -180,7 +180,9 @@ class Renderer:
             compress_streams=False,  # decode nothing while copying
             stream_decode_level=pikepdf.StreamDecodeLevel.none,
         )
-        self._doc = pdfium.PdfDocument(buffer.getvalue())
+        self.data = buffer.getvalue()
+        """The document as the passes left it, not encrypted."""
+        self._doc = pdfium.PdfDocument(self.data)
         self._pdf = pdf
         self._bounds = bounds
         self._safe: dict[int, bool] = {}

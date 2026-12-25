@@ -484,3 +484,22 @@ def test_one_button_marks_the_lines_and_leaves_a_described_one(lines_tab: Any) -
         True,
     ]
     assert "with a description left as before" in lines_tab.inner_text("#status")
+
+
+def test_the_text_of_a_picture_is_used_only_when_asked(tmp_path: Path) -> None:
+    words = "/Figure <</MCID 1>> BDC BT /F1 12 Tf 60 300 Td (Open house May 1) Tj ET EMC\n"
+    path = figure_doc(1, content=words).save(tmp_path / "words.pdf")
+    out = tmp_path / "words.html"
+    invoke("review", path, "-o", out)
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch()
+        tab = browser.new_page(viewport={"width": 390, "height": 700})
+        tab.goto(out.as_uri())
+        field = tab.locator("textarea")
+        assert field.input_value() == "" and tab.inner_text("#count") == "0 of 1 answered"
+        tab.check("fieldset[data-type=figure] input[type=checkbox]")
+        tab.locator("button.take").press("Enter")
+        assert field.input_value() == "Open house May 1" and field.is_enabled()
+        assert field.evaluate("e => e === document.activeElement")
+        assert tab.inner_text("#count") == "1 of 1 answered"
+        browser.close()

@@ -441,6 +441,17 @@
     });
   }
 
+  // Put the words of a picture into its description, when the person asks for it.
+  for (const button of document.querySelectorAll("button.take")) {
+    button.addEventListener("click", function () {
+      const q = button.closest("fieldset.question");
+      q.querySelector("input[type=checkbox]").checked = false;
+      textField(q).value = button.dataset.text;
+      changed();
+      textField(q).focus();
+    });
+  }
+
   function download(data) {
     const blob = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
     const link = document.createElement("a");

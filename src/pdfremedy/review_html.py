@@ -215,6 +215,13 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion) -> str:
             '<p class="hint"><strong>This picture contains text.</strong> If the text says '
             "something the reader needs, put it in the description.</p>"
         )
+    if q.text:
+        words = _e(q.text, 400, report.JOINERS)
+        again += (
+            f'<div class="suggestion"><p>Text in this picture: <q>{words}</q></p>'
+            f'<button type="button" class="take" data-text="{words}">Use as description</button>'
+            "</div>"
+        )
     if len(q.ids) == 1 and len(q.pages) > 1:
         again += (
             f'<p class="hint">This picture runs over several pages; only the part on page '
