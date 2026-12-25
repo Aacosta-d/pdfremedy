@@ -19,7 +19,9 @@ use tauri::{
     AppHandle, CloseRequestApi, DragDropEvent, Emitter, Manager, RunEvent, State, Window,
     WindowEvent,
 };
-use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, FilePath, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::session::{Action, Added, Session, Snapshot, Step};
@@ -75,7 +77,7 @@ impl<F: FnOnce(Option<bool>)> Drop for Said<F> {
 }
 
 /// Asks about answers that are in no copy, without blocking. `then` gets true only for the
-/// `discard` button: Escape and closing the dialog keep the answers.
+/// `discard` button: Enter, Escape and closing the dialog keep the answers.
 fn ask(
     app: &AppHandle,
     before: &str,
@@ -89,16 +91,20 @@ fn ask(
         ))
         .title("Your answers are not applied yet")
         .kind(MessageDialogKind::Warning)
-        // Escape and closing count as the second button, so that one keeps the answers
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            discard.into(),
+        // Enter presses the first button. Escape is Cancel, which on macOS needs that name.
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
             "Keep my answers".into(),
+            discard.into(),
+            "Cancel".into(),
         ));
     if let Some(window) = app.get_webview_window("main") {
         builder = builder.parent(&window);
     }
     let said = Said(Some(then));
-    builder.show(move |yes| said.give(Some(yes)));
+    let discard = discard.to_string();
+    builder.show_with_result(move |button| {
+        said.give(Some(button == MessageDialogResult::Custom(discard)));
+    });
 }
 
 /// True when the list may be cleared, or `removing` taken out of it, after asking if needed.

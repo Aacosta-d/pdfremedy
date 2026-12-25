@@ -17,6 +17,8 @@ Every file needs two or three checks (the input, the copy, the copy with the PDF
 | Input and copy in one start | 28 s | still one or two starts per file |
 | `--servermode` | 11 s | chosen |
 
+In the app, the 12 PDFs of the test went from two minutes to 43 s. A check of 317 corpus files with veraPDF kept open gave the same failed rules and counts as the stored results of one run per file.
+
 `--servermode` is what veraPDF uses for its own `--processes` option. It is not in the help text. After the files on the command line it reads one path per line and answers with the path of a report. We pin the version of veraPDF in the app and in `setup-verapdf`, so the mode cannot change without us noticing. A launcher found on `PATH` can be any version and is still started for each file.
 
 The server never decides what an error means. If it gives no plain result for exactly the path we asked about, that file is checked with a start of its own, as before. A timeout is an error, as before. The process is replaced after 200 files, and given up for the rest of the run after three crashes.
@@ -40,4 +42,4 @@ A title that looks like a file name, or names other years than the cover, is kep
 
 ## Answers in the app
 
-The app asks before it throws away answers that are in no copy yet, when the list is cleared or the window closed. They are not saved to disk outside the app's temporary folder, because they can be private. A crash still loses them.
+The app asks before it throws away answers that are in no copy yet, when the list is cleared or the window closed. The question has three buttons, with "Keep my answers" first: with two, Enter threw the answers away. They are not saved to disk outside the app's temporary folder, because they can be private. A crash still loses them.
