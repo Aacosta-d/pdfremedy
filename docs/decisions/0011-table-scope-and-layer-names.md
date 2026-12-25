@@ -166,6 +166,9 @@ failing 7.5-1. 7fdc0665 and f449afe8 fail 7.2-42 or 7.2-43 less, with no rule fa
 68d19a7e, 7.2-42 goes from 8 to 4 and 7.2-43 stays at 10: the tables with a wrapped line are left
 whole.
 
+The bench run `2026-12-25-b2dacb4` is from before that rule and shows 1 and 1 for this file. It was
+measured again alone with the rule: 4 and 10, every other rule as in the run, and no regression.
+
 33a5e343, 896ce4bf and b4bf62f1 are left as they were. Their divider or footnote rows are tagged
 `TH` where `table-scope` cannot give a scope.
 
