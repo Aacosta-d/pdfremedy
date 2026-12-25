@@ -23,9 +23,10 @@ from typing import Any
 
 import pikepdf
 from pdfminer.layout import LAParams, LTChar, LTTextLine
-from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
+from pdfminer.pdfinterp import PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 
+from pdfremedy.fixes._fasttokens import FastInterpreter
 from pdfremedy.fixes._util import get
 
 # A screen reader reads /Contents aloud in full. 300 characters is already about 20 seconds.
@@ -429,7 +430,7 @@ def extract(path: Path, requests: Sequence[Request]) -> dict[tuple[int, int], li
         return out
     rsrc = PDFResourceManager()
     device = PDFPageAggregator(rsrc, laparams=_LAPARAMS)
-    interp = PDFPageInterpreter(rsrc, device)
+    interp = FastInterpreter(rsrc, device)
     with path.open("rb") as fh:
         try:
             for index, page in enumerate(PDFPage.get_pages(fh, check_extractable=False)):

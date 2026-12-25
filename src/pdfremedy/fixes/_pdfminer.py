@@ -13,8 +13,10 @@ from pathlib import Path
 
 from pdfminer.converter import PDFPageAggregator, TextConverter
 from pdfminer.layout import LAParams, LTChar, LTTextContainer, LTTextLine
-from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
+from pdfminer.pdfinterp import PDFResourceManager
 from pdfminer.pdfpage import PDFPage
+
+from pdfremedy.fixes._fasttokens import FastInterpreter
 
 MAX_SAMPLE_PAGES = 30
 MAX_PAGE_CHARS = 2_000  # per sampled page, so the first pages cannot use up the whole sample
@@ -35,7 +37,7 @@ def sample_text(path: Path, page_count: int) -> str:
     out = io.StringIO()
     rsrc = PDFResourceManager()
     device = TextConverter(rsrc, out, laparams=_LAPARAMS)
-    interp = PDFPageInterpreter(rsrc, device)
+    interp = FastInterpreter(rsrc, device)
     parts: list[str] = []
     with path.open("rb") as fh:
         for page in PDFPage.get_pages(fh, pagenos=wanted, check_extractable=False):
@@ -64,7 +66,7 @@ def first_page_lines(path: Path) -> tuple[list[Line], float]:
     """Text lines of page 1 in top-to-bottom order, and the page height."""
     rsrc = PDFResourceManager()
     device = PDFPageAggregator(rsrc, laparams=_LAPARAMS)
-    interp = PDFPageInterpreter(rsrc, device)
+    interp = FastInterpreter(rsrc, device)
     with path.open("rb") as fh:
         for page in PDFPage.get_pages(fh, pagenos={0}, maxpages=1, check_extractable=False):
             interp.process_page(page)
