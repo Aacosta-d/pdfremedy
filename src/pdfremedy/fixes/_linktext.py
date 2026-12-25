@@ -373,8 +373,36 @@ def _text_lines(layout: Any) -> Iterator[LTTextLine]:
             stack.extend(reversed(list(node)))
 
 
-def rows_in_regions(lines: Iterable[LTTextLine], regions: Sequence[Rect]) -> list[Row]:
-    return _rows([r for line in lines if (r := _line_row(line, regions)) is not None])
+@dataclass(frozen=True)
+class PlacedLine:
+    """A text line and the box around the centres of its characters. A line whose box touches
+    no region has no character in it, and most lines of a page are ruled out that way."""
+
+    line: LTTextLine
+    centres: Rect
+
+
+def placed(lines: Iterable[LTTextLine]) -> list[PlacedLine]:
+    out: list[PlacedLine] = []
+    for line in lines:
+        middles = [((c.x0 + c.x1) / 2, (c.y0 + c.y1) / 2) for c in line if isinstance(c, LTChar)]
+        # a centre that is not a number is in no region
+        xs = [x for x, y in middles if x == x and y == y]
+        ys = [y for x, y in middles if x == x and y == y]
+        if xs:
+            out.append(PlacedLine(line, (min(xs), min(ys), max(xs), max(ys))))
+    return out
+
+
+def _touches(a: Rect, b: Rect) -> bool:
+    return a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
+def rows_in_regions(lines: Iterable[PlacedLine], regions: Sequence[Rect]) -> list[Row]:
+    found = (
+        _line_row(p.line, regions) for p in lines if any(_touches(p.centres, r) for r in regions)
+    )
+    return _rows([row for row in found if row is not None])
 
 
 @dataclass(frozen=True)
@@ -414,7 +442,7 @@ def extract(path: Path, requests: Sequence[Request]) -> dict[tuple[int, int], li
                     continue
                 try:
                     interp.process_page(page)
-                    lines = list(_text_lines(device.get_result()))
+                    lines = placed(_text_lines(device.get_result()))
                     rotate = page.rotate if page.rotate in (90, 180, 270) else 0
                     mediabox = page.mediabox
                     for i, regions in enumerate(req.regions):
