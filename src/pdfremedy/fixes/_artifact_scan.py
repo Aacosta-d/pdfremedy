@@ -5,6 +5,9 @@ It tracks only what the ``artifacts-graphics`` pass needs: the transformation ma
 runs anything from the file; the operands are only read as numbers.
 
 Positions are in default user space: every point goes through the current matrix.
+
+For the invisible-rectangle rule it also tracks whether the fill colour is plain white, which
+ExtGStates could make white show, and the box of everything painted so far, marked or not.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from typing import Any
 
 import pikepdf
 
+from pdfremedy.fixes._artifact_shapes import Underlay, grown
 from pdfremedy.fixes._content import MAX_FORM_DEPTH, ScanLimit
 from pdfremedy.fixes._linktext import number
 from pdfremedy.fixes._util import get, is_dict
@@ -23,6 +27,7 @@ from pdfremedy.fixes._util import get, is_dict
 THIN = 2.0  # points
 MIN_LINE = 6.0  # points: a shorter mark is a dot or a speck, not a rule
 LINE_RATIO = 5.0  # a rule is at least this many times longer than it is thick
+FRAME_MIN = 12.0  # points: both sides of a frame are longer than this
 
 
 MAX_OPERATORS = 1_000_000  # per page; parsing and interpreting cost about 5 us an operator
@@ -46,7 +51,19 @@ _PAINT = _FILL | _FILL_STROKE | _STROKE
 _BUILD = frozenset({"m", "l", "c", "v", "y", "h", "re"})
 _SHOW = frozenset({"Tj", "TJ", "'", '"'})
 _FILL_COLOUR = frozenset({"g", "rg", "k"})
-_NEEDS_OPERANDS = _BUILD | _FILL_COLOUR | {"cs", "sc", "scn", "w", "gs", "cm", "Do"}
+_NEEDS_OPERANDS = _BUILD | _FILL_COLOUR | {"cs", "sc", "scn", "w", "M", "gs", "cm", "Do"}
+_WHITE = {
+    "/DeviceGray": (1.0,),
+    "/DeviceRGB": (1.0, 1.0, 1.0),
+    "/DeviceCMYK": (0.0, 0.0, 0.0, 0.0),
+}
+_COLOUR_SPACE = {"g": "/DeviceGray", "rg": "/DeviceRGB", "k": "/DeviceCMYK"}
+_DEFAULTS = {
+    "/DeviceGray": "/DefaultGray",
+    "/DeviceRGB": "/DefaultRGB",
+    "/DeviceCMYK": "/DefaultCMYK",
+}
+MITER = 10.0  # the default miter limit
 _NO_OPERANDS: list[Any] = []
 
 
@@ -153,6 +170,64 @@ class PageScan:
     rejected_lines: int = 0
     """Straight lines that are too wide once the line width counts, or too short: rule 1."""
     problem: str | None = None
+    tiny: list[Span] = field(default_factory=lambda: [])
+    """Filled ``re`` rectangles at most 2 pt across both ways: corners of borders, or dots."""
+    frames: list[Span] = field(default_factory=lambda: [])
+    """``re`` rectangles only stroked, more than 12 pt across both ways."""
+    white: list[tuple[Span, bool]] = field(default_factory=lambda: [])
+    """Untagged white rectangles with no paint under them. The flag is True when something was
+    painted before, so the pass must also check that no text is under them."""
+    reach: dict[int, float] = field(default_factory=lambda: {})
+    """Half the line width of each stroked line of ``thin``, by its ``start``."""
+    artifact_lines: list[Rect] = field(default_factory=lambda: [])
+    """Boxes of the rules that are already inside ``/Artifact``."""
+
+
+@dataclass(frozen=True)
+class _Look:
+    """The part of the graphics state that only the invisible-rectangle rule reads."""
+
+    space: str = ""  # a device colour space chosen for filling, or "" for any other
+    white: bool = False
+    changed: frozenset[str] = frozenset()  # ExtGState settings that may make white show
+    miter: float = MITER
+
+
+def _is_white(space: str, ops: Sequence[Any]) -> bool:
+    want = _WHITE.get(space)
+    return want is not None and _numbers(ops, len(want)) == list(want)
+
+
+def _with_state(look: _Look, resources: Any, ops: Sequence[Any]) -> _Look:
+    """``look`` after ``gs``."""
+    state: Any = None
+    if len(ops) == 1 and isinstance(ops[0], pikepdf.Name):
+        state = get(get(resources, "/ExtGState"), str(ops[0]))
+    if not is_dict(state):
+        return _Look(look.space, look.white, look.changed | {"unreadable"}, look.miter)
+    changed = set(look.changed)
+
+    def note(key: str, value: Any, plain: bool) -> None:
+        if value is not None:
+            (changed.discard if plain else changed.add)(key)
+
+    blend = get(state, "/BM")
+    note("/BM", blend, is_name(blend) and str(blend) in ("/Normal", "/Compatible"))
+    for key in ("/CA", "/ca"):
+        value = get(state, key)
+        note(key, value, number(value) == 1)
+    mask = get(state, "/SMask")
+    note("/SMask", mask, is_name(mask) and str(mask) == "/None")
+    over_stroke = get(state, "/OP")
+    over_fill = get(state, "/op")
+    note("/OP", over_stroke, over_stroke is False)
+    fill = over_stroke if over_fill is None else over_fill
+    note("/op", fill, fill is False)
+    for key in ("/TR", "/TR2"):
+        value = get(state, key)
+        note(key, value, is_name(value) and str(value) in ("/Identity", "/Default"))
+    limit = number(get(state, "/ML"))
+    return _Look(look.space, look.white, frozenset(changed), look.miter if limit is None else limit)
 
 
 @dataclass
@@ -167,6 +242,8 @@ class _Path:
     curve: bool = False
     clip: bool = False
     broken: bool = False
+    marked: bool = False  # begun inside marked content, so not ours to mark
+    blind: bool = False  # a point could not be read, so the box may be too small
     box: Rect | None = None  # hull of every point, control points included
 
     def _grow(self, x: float, y: float) -> None:
@@ -179,10 +256,12 @@ class _Path:
         count = {"m": 2, "l": 2, "c": 6, "v": 4, "y": 4}.get(op)
         if count is not None:
             nums = _numbers(ops, count) or []
+            self.blind = self.blind or not nums
             for i in range(0, len(nums), 2):
                 self._grow(*_apply(ctm, nums[i], nums[i + 1]))
         elif op == "re":
             nums = _numbers(ops, 4)
+            self.blind = self.blind or nums is None
             if nums is not None:
                 x, y, w, h = nums
                 for cx, cy in ((x, y), (x + w, y), (x + w, y + h), (x, y + h)):
@@ -290,7 +369,7 @@ def _classify(
             scan.left.append(path.box)
             scan.left_spans.append((Span(path.start, index, path.box), label))
 
-    if path.broken or path.clip or path.subs != 1:
+    if path.broken or path.marked or path.clip or path.subs != 1:
         leave("other_paths")
         return
     if path.curve:
@@ -311,6 +390,7 @@ def _classify(
             leave("other_paths", "short" if thin else "other")
             return
         scan.thin.append(Span(path.start, index, box))
+        scan.reach[path.start] = abs(width) * line_scale(ctm) / 2
         return
     fill_ok = op in _FILL | _FILL_STROKE if path.is_re else op in _FILL
     if fill_ok and (path.is_re or _is_rectangle(pts)):
@@ -322,6 +402,8 @@ def _classify(
             if long >= LINE_RATIO * short - _EPS and long >= MIN_LINE - _EPS:
                 scan.thin.append(span)  # rule 2: line-like, whatever its direction
             else:
+                if path.is_re and op in _FILL and long <= THIN + _EPS and _is_rectangle(pts):
+                    scan.tiny.append(span)
                 scan.rejected_rects += 1  # a dot or a square, maybe part of a code
                 leave("other_paths", "short" if long >= LINE_RATIO * short - _EPS else "sliver")
         elif _is_rectangle(pts):
@@ -331,7 +413,65 @@ def _classify(
         else:
             leave("other_paths")  # a re under a rotation or shear
         return
-    leave("other_paths", "frame" if path.is_re and op in _STROKE else "other")
+    frame = path.is_re and op in _STROKE
+    if frame and _is_rectangle(pts):
+        x0, y0, x1, y1 = _bbox(pts)
+        if min(x1 - x0, y1 - y0) > FRAME_MIN:
+            scan.frames.append(Span(path.start, index, (x0, y0, x1, y1)))
+    leave("other_paths", "frame" if frame else "other")
+
+
+def _rule_box(path: _Path, op: str, ctm: Matrix, width: float) -> Rect | None:
+    """The painted box of a path that looks like a rule: a straight stroked line or a thin
+    filled rectangle, at least 6 pt long. None for any other shape."""
+    if path.broken or path.clip or path.curve or path.subs != 1 or not path.pts:
+        return None
+    box = _bbox(path.pts)
+    short = min(box[2] - box[0], box[3] - box[1])
+    long = max(box[2] - box[0], box[3] - box[1])
+    if short > THIN + _EPS or long < MIN_LINE - _EPS:
+        return None
+    if not path.is_re and len(path.pts) == 2 and op in _STROKE:
+        half = abs(width) * line_scale(ctm) / 2
+        return grown(box, half) if half * 2 <= THIN + _EPS else None
+    if path.is_re and op in _FILL | _FILL_STROKE and long >= LINE_RATIO * short - _EPS:
+        return box
+    return None
+
+
+def _painted_box(path: _Path, op: str, ctm: Matrix, width: float, miter: float) -> Rect | None:
+    """A box that holds everything the painted path marks, or None when that is not known."""
+    if path.blind or path.box is None:
+        return None
+    if op in _FILL:
+        return path.box
+    line = width * line_scale(ctm)
+    # twice the half width of a right angle; a mitred joint of a free shape reaches further
+    simple = path.subs == 1 and not path.curve and (path.is_re or len(path.pts) <= 2)
+    return grown(path.box, max(abs(line) * (1.0 if simple else max(miter / 2, 1.0)), 0.5))
+
+
+def _placed(ctm: Matrix, box: Sequence[float]) -> Rect:
+    x0, y0, x1, y1 = box
+    return _bbox([_apply(ctm, x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))])
+
+
+def _xobject_box(xobj: Any, ctm: Matrix) -> Rect | None:
+    """Where an image or a form can paint, or None when that is not known."""
+    sub = get(xobj, "/Subtype")
+    if sub == pikepdf.Name.Image:
+        return _placed(ctm, (0, 0, 1, 1))
+    if sub != pikepdf.Name.Form:
+        return None
+    try:
+        box = [float(v) for v in get(xobj, "/BBox")]
+        matrix = get(xobj, "/Matrix")
+        m = IDENTITY if matrix is None else tuple(float(v) for v in matrix)
+        if len(box) != 4 or len(m) != 6:
+            return None
+        return _placed(multiply((m[0], m[1], m[2], m[3], m[4], m[5]), ctm), box)
+    except Exception:
+        return None
 
 
 def _count_form(
@@ -409,7 +549,12 @@ def scan_page(
     when the content cannot be trusted (unbalanced marked content, unreadable operands)."""
     scan = PageScan()
     ctm = IDENTITY
-    stack: list[tuple[Matrix, float, Fill]] = []
+    stack: list[tuple[Matrix, float, Fill, _Look]] = []
+    look = _Look()
+    under = Underlay()
+    artifact = 0  # the marked-content depth where the outermost /Artifact began
+    spaces = get(resources, "/ColorSpace")
+    remapped = {space for space, name in _DEFAULTS.items() if get(spaces, name) is not None}
     width = 1.0  # line width, in the units of the matrix at the time of painting
     fill: Fill = ("", "", ())
     mc = 0
@@ -421,6 +566,7 @@ def scan_page(
                 path.broken = True
             if mc == 0:
                 scan.counts.images += 1
+            under.add(_placed(ctm, (0, 0, 1, 1)))
             continue
         budget.left -= 1
         if budget.left < 0:
@@ -431,8 +577,7 @@ def scan_page(
         if op in _BUILD:
             if path is None:
                 path = _Path(index, in_text)
-                if mc:
-                    path.broken = True  # not ours; kept only to find its painting operator
+                path.marked = bool(mc)
             path.build(op, ops, ctm)
             continue
         if op in ("W", "W*"):
@@ -442,27 +587,62 @@ def scan_page(
         if path is not None:
             if op in _PAINT or op == "n":
                 finished, path = path, None
-                if op == "n" or mc or finished.in_text or in_text:
+                if op == "n" or (finished.subs == 0 and not finished.blind):
                     continue
-                _classify(finished, op, index, scan, ctm, width, fill)
+                unmarked = not (mc or finished.in_text or in_text)
+                ours = unmarked and not finished.marked
+                invisible = (
+                    ours
+                    and op in _FILL
+                    and finished.is_re
+                    and finished.subs == 1
+                    and not (finished.broken or finished.blind or finished.clip)
+                    and look.white
+                    and not look.changed
+                    and _is_rectangle(finished.pts)
+                    and under.clear(_bbox(finished.pts))
+                )
+                if invisible:
+                    span = Span(finished.start, index, _bbox(finished.pts))
+                    scan.white.append((span, under.anything))
+                else:
+                    under.add(_painted_box(finished, op, ctm, width, look.miter))
+                if unmarked:
+                    _classify(finished, op, index, scan, ctm, width, fill)
+                elif artifact:
+                    rule = _rule_box(finished, op, ctm, width)
+                    if rule is not None:
+                        scan.artifact_lines.append(rule)
                 continue
             path.broken = True  # something other than path building inside a path
         if op == "q":
-            stack.append((ctm, width, fill))
+            stack.append((ctm, width, fill, look))
         elif op == "Q":
             if stack:
-                ctm, width, fill = stack.pop()
+                ctm, width, fill, look = stack.pop()
         elif op == "w":
             v = _numbers(ops, 1)
             if v is not None:
                 width = v[0]
+        elif op == "M":
+            v = _numbers(ops, 1)
+            if v is not None:
+                look = _Look(look.space, look.white, look.changed, v[0])
         elif op in _FILL_COLOUR:
             fill = ("", f"{op} {_words(ops)}", fill[2])
+            space = _COLOUR_SPACE[op]
+            space = "" if space in remapped else space
+            look = _Look(space, _is_white(space, ops), look.changed, look.miter)
         elif op == "cs":
             fill = (_words(ops), "", fill[2])
+            space = _words(ops)
+            space = space if space in _WHITE and space not in remapped else ""
+            look = _Look(space, False, look.changed, look.miter)
         elif op in ("sc", "scn"):
             fill = (fill[0], _words(ops), fill[2])
+            look = _Look(look.space, _is_white(look.space, ops), look.changed, look.miter)
         elif op == "gs":
+            look = _with_state(look, resources, ops)
             name = _words(ops)
             fill = (fill[0], fill[1], (*(x for x in fill[2] if x != name), name))
             lw = _ext_line_width(resources, ops)
@@ -476,23 +656,35 @@ def scan_page(
             ctm = multiply((v[0], v[1], v[2], v[3], v[4], v[5]), ctm)
         elif op in ("BMC", "BDC"):
             mc += 1
+            if not artifact and len(instr.operands) and str(instr.operands[0]) == "/Artifact":
+                artifact = mc
         elif op == "EMC":
             if mc == 0:
                 scan.problem = "unbalanced marked content"
                 return scan
+            if mc == artifact:
+                artifact = 0
             mc -= 1
         elif op == "BT":
             in_text = True
         elif op == "ET":
             in_text = False
-        elif mc:
-            continue
         elif op in _SHOW:
-            scan.counts.untagged_text += 1
+            under.anything = True  # where the text is, the pass asks pdfminer
+            if not mc:
+                scan.counts.untagged_text += 1
         elif op == "sh":
-            scan.counts.shadings += 1
-        elif op == "Do" and len(ops) == 1 and isinstance(ops[0], pikepdf.Name):
+            under.add(None)  # a shading fills the clipping path, which is not tracked
+            if not mc:
+                scan.counts.shadings += 1
+        elif op == "Do":
+            if len(ops) != 1 or not isinstance(ops[0], pikepdf.Name):
+                under.add(None)
+                continue
             xobj = get(get(resources, "/XObject"), str(ops[0]))
+            under.add(_xobject_box(xobj, ctm))
+            if mc:
+                continue
             sub = get(xobj, "/Subtype")
             if sub == pikepdf.Name.Image:
                 scan.counts.images += 1

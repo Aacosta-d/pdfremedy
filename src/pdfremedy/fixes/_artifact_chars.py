@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import bisect
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,7 @@ from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfminer.psparser import PSLiteral
 
+from pdfremedy.fixes._artifact_shapes import over
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
 
 MAX_CHARS_PER_PAGE = 50_000
@@ -58,6 +59,7 @@ class _Recorder(PDFPageAggregator):
         self.stack: list[bool] = []
         self.centres: list[tuple[float, float, bool]] = []
         self.boxes: list[Rect] = []  # the box of each entry of ``centres``
+        self.blank: list[bool] = []  # whether each entry of ``centres`` shows nothing
         self.properties: Any = None
 
     def begin_page(self, page: Any, ctm: Any) -> None:
@@ -67,6 +69,7 @@ class _Recorder(PDFPageAggregator):
         self.stack = []
         self.centres = []
         self.boxes = []
+        self.blank = []
         res: Any = getattr(page, "resources", None)
         self.properties = _lookup(res, "Properties")
 
@@ -89,6 +92,7 @@ class _Recorder(PDFPageAggregator):
             x0, y0, x1, y1 = item.bbox
             self.centres.append(((x0 + x1) / 2, (y0 + y1) / 2, any(self.stack)))
             self.boxes.append((x0, y0, x1, y1))
+            self.blank.append(not item.get_text().strip())
         return adv
 
 
@@ -102,6 +106,8 @@ class PageChars:
     centres: list[tuple[float, float, bool]]
     boxes: list[Rect]
     """The box of each character, in the same order as ``centres``."""
+    blank: list[bool] = field(default_factory=lambda: [])
+    """Whether each character is white space, in the same order as ``centres``."""
 
     def through_text(self, user_rect: Rect, budget: list[int]) -> bool | None:
         """True if a horizontal line (``user_rect``, default user space) runs through the
@@ -126,6 +132,34 @@ class PageChars:
             if by0 <= y <= by1 and 0.3 <= (y - by0) / height <= 0.7:
                 return True
         return False
+
+    def over(self, user_rect: Rect, reach: float, budget: list[int]) -> bool | None:
+        """True if the box of any character is over ``user_rect`` (default user space).
+        ``reach`` is half the width of the widest box. None when ``budget`` runs out."""
+        x0, y0, x1, y1 = to_layout_space(user_rect, self.mediabox, self.rotate)
+        lo = bisect.bisect_left(self.xs, x0 - reach)
+        hi = bisect.bisect_right(self.xs, x1 + reach)
+        budget[0] -= hi - lo
+        if budget[0] < 0:
+            return None
+        return any(over((x0, y0, x1, y1), self.boxes[i]) for i in range(lo, hi))
+
+    def words(self, user_rect: Rect, budget: list[int]) -> tuple[int, int] | None:
+        """``(characters that show something, untagged characters)`` with their centre inside
+        ``user_rect``. None when ``budget`` runs out."""
+        x0, y0, x1, y1 = to_layout_space(user_rect, self.mediabox, self.rotate)
+        lo = bisect.bisect_left(self.xs, x0)
+        hi = bisect.bisect_right(self.xs, x1)
+        budget[0] -= hi - lo
+        if budget[0] < 0:
+            return None
+        shown = untagged = 0
+        for i in range(lo, hi):
+            _, cy, covered = self.centres[i]
+            if y0 <= cy <= y1:
+                shown += bool(self.blank) and not self.blank[i]
+                untagged += not covered
+        return shown, untagged
 
     def inside(self, user_rect: Rect, budget: list[int]) -> tuple[int, int] | None:
         """``(characters, untagged characters)`` whose centre is inside ``user_rect`` (default
@@ -180,12 +214,14 @@ def iter_chars(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageCha
                     )
                     order = [device.centres[k] for k in order_ix]
                     boxes = [device.boxes[k] for k in order_ix]
+                    blank = [device.blank[k] for k in order_ix]
                     chars = PageChars(
                         (mb[0], mb[1], mb[2], mb[3]),
                         rotate,
                         [c[0] for c in order],
                         order,
                         boxes,
+                        blank,
                     )
                 except Exception:  # noqa: S112  (a page pdfminer cannot read stays unread)
                     continue
