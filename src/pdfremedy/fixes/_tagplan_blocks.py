@@ -12,7 +12,9 @@ string, so those blocks are merged.
 
 from __future__ import annotations
 
+import bisect
 import itertools
+import math
 import statistics
 from collections import Counter
 from dataclasses import dataclass, field
@@ -246,10 +248,37 @@ def _make_line(segs: list[_Segment]) -> _Line:
     )
 
 
+class _Growing:
+    """A line still being read: what the next segment is compared with, kept up to date
+    without going over the whole line again (a file may draw each letter on its own)."""
+
+    def __init__(self) -> None:
+        self.segs: list[_Segment] = []
+        self.x1 = -math.inf
+        self.bases: list[float] = []  # sorted
+        self.sizes: Counter[float] = Counter()
+
+    def add(self, seg: _Segment, solid: list[Ch]) -> None:
+        self.segs.append(seg)
+        for c in solid:
+            self.x1 = max(self.x1, c.x1)
+            bisect.insort(self.bases, c.base)
+            self.sizes[round(c.size, 1)] += 1
+
+    @property
+    def base(self) -> float:
+        middle = len(self.bases) // 2
+        if len(self.bases) % 2:
+            return self.bases[middle]
+        return (self.bases[middle - 1] + self.bases[middle]) / 2
+
+    @property
+    def size(self) -> float:
+        return max(self.sizes, key=lambda k: (self.sizes[k], k))
+
+
 def _lines(segments: list[_Segment]) -> list[_Line]:
-    out: list[_Line] = []
-    group: list[_Segment] = []
-    cur: _Line | None = None
+    out: list[_Growing] = []
     for seg in segments:
         solid = seg.solid
         if not solid:
@@ -257,19 +286,17 @@ def _lines(segments: list[_Segment]) -> list[_Line]:
         x0 = min(c.x0 for c in solid)
         base = statistics.median(c.base for c in solid)
         size = _size_of(solid)
+        cur = out[-1] if out else None
         if cur is not None and (
             abs(base - cur.base) <= BASELINE_TOL * min(size, cur.size)
             and x0 >= cur.x1 - 0.5 * size
             and x0 - cur.x1 <= SEGMENT_GAP * size
         ):
-            group.append(seg)
-            cur = _make_line(group)
-            out[-1] = cur
+            cur.add(seg, solid)
             continue
-        group = [seg]
-        cur = _make_line(group)
-        out.append(cur)
-    return out
+        out.append(_Growing())
+        out[-1].add(seg, solid)
+    return [_make_line(line.segs) for line in out]
 
 
 def _spacing(lines: list[_Line]) -> float:
