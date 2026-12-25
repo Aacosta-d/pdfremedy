@@ -13,7 +13,7 @@ import os
 import sys
 import threading
 import unicodedata
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -57,8 +57,8 @@ class JobFile:
     id: str
     input: Path
     output: Path | None = None
-    replace: bool = False
-    """The output may be replaced: the app wrote it itself."""
+    replace: isolated.Stamp | None = None
+    """The copy the app wrote at ``output`` before: it may be replaced if it still fits."""
 
 
 @dataclass(frozen=True)
@@ -115,6 +115,16 @@ def _identity(path: Path) -> set[object]:
     return found
 
 
+def _stamp(value: object) -> isolated.Stamp | None:
+    if value is None:
+        return None
+    data = cast("dict[str, object]", value) if isinstance(value, dict) else {}
+    size, modified = data.get("size"), data.get("modified_ns")
+    if type(size) is not int or type(modified) is not int:
+        raise JobError("replace must be null or have a size and a modified_ns")
+    return isolated.Stamp(size, modified)
+
+
 def _files(value: object, action: str) -> tuple[JobFile, ...]:
     if not isinstance(value, list) or not value:
         raise JobError("files must be a list with at least one file")
@@ -131,10 +141,8 @@ def _files(value: object, action: str) -> tuple[JobFile, ...]:
             raise JobError("two files have the same id")
         ids.add(ident)
         output = _path(entry.get("output"), "output") if action == "fix" else None
-        may_replace = entry.get("replace", False)
-        if not isinstance(may_replace, bool):
-            raise JobError("replace must be true or false")
-        files.append(JobFile(ident, _path(entry.get("input"), "input"), output, may_replace))
+        earlier = _stamp(entry.get("replace"))
+        files.append(JobFile(ident, _path(entry.get("input"), "input"), output, earlier))
     return tuple(files)
 
 
@@ -370,20 +378,6 @@ class _TwoTries(isolated.Worker):
             super().__exit__(*exc)
 
 
-@contextlib.contextmanager
-def _undone_if_cancelled(output: Path) -> Iterator[None]:
-    """A cancelled job leaves no new file that the app was not told about. An earlier copy that
-    was replaced stays replaced: the new one is complete."""
-    new = not output.exists()
-    try:
-        yield
-    except cancel.Cancelled:
-        if new:
-            with contextlib.suppress(OSError):
-                output.unlink()
-        raise
-
-
 def _fix(job: Job, events: _Events) -> None:
     limits, timeout = cli._limits(_MAX_PAGES, _MAX_MB), isolated.AUTO
     passes = cli._passes([])
@@ -404,23 +398,21 @@ def _fix(job: Job, events: _Events) -> None:
                 except OSError:
                     shas[name] = None  # the file is reported when it is processed
                 found = job.answers.for_file(shas[name], name)
-            # without replace, _fix_one itself removes only what it wrote
-            undo = _undone_if_cancelled(f.output) if f.replace else contextlib.nullcontext()
-            with undo:
-                o = cli._fix_one(
-                    f.input,
-                    f.output,
-                    f.output.parent,
-                    name,
-                    worker,
-                    job.lang,
-                    found,
-                    limits,
-                    timeout,
-                    True,
-                    declarer,
-                    clobber=f.replace,
-                )
+            o = cli._fix_one(
+                f.input,
+                f.output,
+                f.output.parent,
+                name,
+                worker,
+                job.lang,
+                found,
+                limits,
+                timeout,
+                True,
+                declarer,
+                clobber=False,
+                earlier=f.replace,
+            )
             outcomes.append(o)
             v = o.verification
             changes = [] if o.result is None else o.result.results.values()

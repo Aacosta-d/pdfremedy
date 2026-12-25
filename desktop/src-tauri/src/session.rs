@@ -540,8 +540,7 @@ impl State {
             if let Some(parent) = output.parent() {
                 make(parent)?;
             }
-            let ours = self.written.get(&output);
-            let replace = ours.is_some_and(|stamp| files::stamp(&output) == Some(*stamp));
+            let replace = self.written.get(&output).copied();
             job_files.push(JobFile {
                 id: entry.id.clone(),
                 input: entry.input.clone(),
@@ -573,7 +572,7 @@ impl State {
                 id: e.id.clone(),
                 input: e.input.clone(),
                 output: None,
-                replace: false,
+                replace: None,
             })
             .collect();
         if job_files.is_empty() {
@@ -629,16 +628,8 @@ impl State {
         for entry in &mut self.entries {
             entry.working = false;
         }
-        // a stopped job may have replaced a copy without saying so: it is still ours
-        if !matches!(outcome, Outcome::Done { .. }) {
-            for file in job.files.iter().filter(|f| f.replace) {
-                if let Some(output) = &file.output {
-                    if let Some(stamp) = files::stamp(output) {
-                        self.written.insert(output.clone(), stamp);
-                    }
-                }
-            }
-        }
+        // A stopped job may have replaced a copy without saying so. Nobody can tell that from an
+        // edit by the person, so it is not taken for ours: the next copy gets another name.
         // only the engine knows that the file with the report's name is the one it wrote
         if let (Some(report), Outcome::Done { report: true }) = (&job.report, outcome) {
             self.last_report = Some(report.clone());
@@ -1021,23 +1012,27 @@ mod tests {
         let (_dir, session, _docs) = session(&["a.pdf"]);
         let mut state = session.lock();
         let ids = ["1".to_string()];
-        assert!(!state.fix_job(&ids).unwrap().files[0].replace);
+        assert!(state.fix_job(&ids).unwrap().files[0].replace.is_none());
         let copy = run(&mut state, &["1"]).remove(0);
-        assert!(state.fix_job(&ids).unwrap().files[0].replace);
+        assert!(state.fix_job(&ids).unwrap().files[0].replace.is_some());
         fs::write(copy, "changed by hand").unwrap();
-        assert!(!state.fix_job(&ids).unwrap().files[0].replace);
+        assert!(state.fix_job(&ids).unwrap().files[0].replace.is_none());
     }
 
     #[test]
-    fn a_copy_replaced_by_a_cancelled_job_is_still_ours() {
+    fn a_copy_that_changed_during_a_cancelled_job_is_not_replaced() {
         let (_dir, session, _docs) = session(&["a.pdf"]);
         let mut state = session.lock();
         let copy = run(&mut state, &["1"]).remove(0);
         let job = state.fix_job(&["1".to_string()]).unwrap();
-        // the engine replaced the copy, then was stopped before it said so
-        fs::write(&copy, "the new copy, longer than the old one").unwrap();
+        assert!(job.files[0].replace.is_some());
+        fs::write(&copy, "notes the person added meanwhile").unwrap();
         state.finish(&job, &Outcome::Cancelled);
-        assert_eq!(run(&mut state, &["1"]), [copy]);
+        assert_eq!(run(&mut state, &["1"]), [copy.with_file_name("a (2).pdf")]);
+        assert_eq!(
+            fs::read_to_string(copy).unwrap(),
+            "notes the person added meanwhile"
+        );
     }
 
     #[test]

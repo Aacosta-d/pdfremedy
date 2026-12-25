@@ -335,19 +335,84 @@ def test_an_output_is_not_replaced_unless_the_job_says_so(tmp_path: Path) -> Non
     assert sorted(p.name for p in out.iterdir()) == ["a.pdf", "r.html"]
 
 
-def test_an_output_is_replaced_when_the_job_says_so(tmp_path: Path) -> None:
+def stamp_of(path: Path) -> dict[str, int]:
+    info = path.stat()
+    return {"size": info.st_size, "modified_ns": info.st_mtime_ns}
+
+
+def test_the_copy_the_app_made_is_replaced_unless_it_changed(tmp_path: Path) -> None:
     src = english_pdf(tmp_path / "a.pdf")
     dst = tmp_path / "out" / "a.pdf"
     dst.parent.mkdir()
     dst.write_bytes(b"ours, from before")
     job = fix_job(("1", src, dst), report=str(dst.parent / "r.html"))
-    job["files"][0]["replace"] = True
+    job["files"][0]["replace"] = stamp_of(dst)
     events, _ = run(job)
     assert next(e for e in events if e["event"] == "file")["status"] != "failed"
     assert events[-1]["report"] is True
     assert dst.read_bytes().startswith(b"%PDF")
-    job["files"][0]["replace"] = "yes"
-    assert_refused(job, "replace")
+
+    dst.write_bytes(b"notes the person added")
+    job["report"] = None
+    events, _ = run(job)  # the stamp is of the copy before the notes
+    file = next(e for e in events if e["event"] == "file")
+    assert file["status"] == "failed" and file["name_taken"] is True
+    assert dst.read_bytes() == b"notes the person added"
+    for wrong in ("yes", True, {"size": 1}, {"size": "1", "modified_ns": 2}):
+        job["files"][0]["replace"] = wrong
+        assert_refused(job, "replace")
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_copy_edited_while_the_job_runs_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    from pdfremedy import cancel, isolated
+
+    src = english_pdf(tmp_path / "a.pdf")
+    dst = tmp_path / "out" / "a.pdf"
+    dst.parent.mkdir()
+    dst.write_bytes(b"ours, from before")
+    job = fix_job(("1", src, dst))
+    job["files"][0]["replace"] = stamp_of(dst)
+    ensure = isolated.Worker._ensure
+
+    def meanwhile(self: Any) -> Any:
+        if edited:
+            dst.write_bytes(b"notes the person added")
+        return ensure(self)
+
+    def stop(*args: object) -> Any:
+        raise cancel.Cancelled
+
+    monkeypatch.setattr(isolated.Worker, "_ensure", meanwhile)
+    monkeypatch.setattr(cli, "_verify", stop)
+    _, events = run_here(json.dumps(job).encode() + b"\n")
+    if edited:
+        assert next(e for e in events if e["event"] == "file")["name_taken"] is True
+        assert dst.read_bytes() == b"notes the person added"
+    else:  # cancelled after the copy was replaced: the new one is complete and stays
+        assert events[-1] == {"event": "done", "cancelled": True}
+        assert dst.read_bytes().startswith(b"%PDF")
+
+
+def test_a_file_that_takes_the_name_during_the_declaration_is_not_ours(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dst = tmp_path / "out" / "a.pdf"
+
+    def intrude(result: Any, v: Any, target: Path, run: Any, still_ours: Any) -> Any:
+        other = target.with_name("other")
+        other.write_bytes(b"theirs")
+        other.replace(target)
+        return result, v  # what _declare gives when it wrote nothing
+
+    monkeypatch.setattr(cli, "_declare", intrude)
+    src = english_pdf(tmp_path / "a.pdf")
+    _, events = run_here(json.dumps(fix_job(("1", src, dst))).encode() + b"\n")
+    file = next(e for e in events if e["event"] == "file")
+    assert file["status"] == "failed" and file["name_taken"] is True
+    assert dst.read_bytes() == b"theirs"
 
 
 @pytest.mark.parametrize("hard_links", [True, False])

@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::files::Stamp;
+
 pub const PROTOCOL: u32 = 1;
 const MAX_LINE: u64 = 4 * 1024 * 1024;
 const STDERR_KEPT: usize = 8 * 1024;
@@ -37,8 +39,9 @@ pub struct JobFile {
     pub input: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<PathBuf>,
-    /// The output is a copy this session wrote; without this the engine replaces nothing.
-    pub replace: bool,
+    /// The copy this session wrote at `output`; without it, or when the file there is not that
+    /// one any more, the engine replaces nothing.
+    pub replace: Option<Stamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -421,7 +424,7 @@ pub mod tests {
                     id: i.to_string(),
                     input: dir.join(format!("{i}.pdf")),
                     output: Some(dir.join(format!("out-{i}.pdf"))),
-                    replace: false,
+                    replace: None,
                 })
                 .collect(),
             lang: None,

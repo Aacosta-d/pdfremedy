@@ -42,9 +42,9 @@ Jobs (`protocol` is 1; paths are absolute):
 {"protocol": 1, "action": "review", "files": [{"id": "1", "input": "/a.pdf"}], "page": "/tmp/x/review.html", "lang": null, "answers": null}
 ```
 
-`answers` is the path of an answers file (ADR 0010) or null. `report` may be null. Each file of a `fix` job may carry `"replace": true` (default false). The app sends it only for a copy it wrote while the current list was open and that nothing has touched since.
+`answers` is the path of an answers file (ADR 0010) or null. `report` may be null. Each file of a `fix` job may carry `"replace": {"size": 1234, "modified_ns": 1798000000000000000}` (default null). It describes the copy the app wrote at `output` while the current list was open. The engine compares it with the file right before it replaces it, so a copy that a person edited is left alone, also when the edit happens while the job runs.
 
-Without `replace` the engine never replaces or removes a file it did not write, also one that appears while the job runs. It publishes the copy with a hard link and then removes the temporary name (on Windows, a rename, which fails if the name is taken). On a file system without hard links it first creates the name exclusively and then moves the copy onto it. The PDF/UA identifier is added later in the same job, only while the file is still the one the job wrote. The report follows the same rule.
+Apart from that copy the engine never replaces or removes a file it did not write, also one that appears while the job runs. It publishes the copy with a hard link and then removes the temporary name (on Windows, a rename, which fails if the name is taken). On a file system without hard links it first creates the name exclusively and then moves the copy onto it. The PDF/UA identifier is added later in the same job, only while the file is still the one the job wrote. The report follows the same rule.
 
 Events:
 
@@ -60,7 +60,7 @@ Events:
 
 `status` for `fix` is `passes` (every veraPDF check passes), `improved` (something changed and something is left), `unchanged` (nothing changed and something is left), `unchecked` (veraPDF gave no result) or `failed` (nothing was written; `error` says why). When the name of an output was taken, the file is `failed`, its event also has `"name_taken": true`, and the next Fix in the app includes it under another name. `report` in `done` says that the job's report was written. `failed_before` and `failed_after` count failed rules, or are null without veraPDF. `verapdf` in `hello` is null when it was not found. `error` as an event ends the job.
 
-A job cancelled at once can end with `done` and no `hello`. A cancelled job removes the copy it was working on when that copy is new; a copy that replaced an earlier one stays, and it is complete.
+A job cancelled at once can end with `done` and no `hello`. A cancelled job removes the copy it was working on when that copy is new; a copy that replaced an earlier one stays, and it is complete. The app cannot tell such a copy from one a person edited, so it does not replace it later: the next one gets another name.
 
 veraPDF is found in this order: `PDFREMEDY_VERAPDF` (a launcher), `PDFREMEDY_VERAPDF_HOME` (a folder with `java/` and `verapdf-cli.jar`, which the app sets), the folder `setup-verapdf` fills, then `PATH`. For the two folders Java is started directly, with no shell script or `.bat` file in between.
 

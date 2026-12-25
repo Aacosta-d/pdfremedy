@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
+use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
 
 pub const MAX_FILES: usize = 5_000;
@@ -193,11 +194,12 @@ pub fn outside(wanted: PathBuf, folders: &[PathBuf]) -> PathBuf {
     output
 }
 
-/// What a file looked like right after this session wrote it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a file looked like right after this session wrote it. The engine compares it again
+/// right before it replaces the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Stamp {
-    len: u64,
-    modified: Option<SystemTime>,
+    size: u64,
+    modified_ns: u64,
 }
 
 /// The stamp of a plain file that has one name only; a link is never taken for our own file.
@@ -210,9 +212,15 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
             return None;
         }
     }
+    stamp_of(&meta)
+}
+
+fn stamp_of(meta: &fs::Metadata) -> Option<Stamp> {
+    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let modified_ns = u64::try_from(modified.as_nanos()).ok()?;
     meta.is_file().then(|| Stamp {
-        len: meta.len(),
-        modified: meta.modified().ok(),
+        size: meta.len(),
+        modified_ns,
     })
 }
 
@@ -500,10 +508,7 @@ mod tests {
         std::os::unix::fs::symlink(root.join("gone"), root.join("out/c.pdf")).unwrap();
         let written = Written::from([(
             root.join("out/b.pdf"),
-            Stamp {
-                len: 8,
-                modified: fs::metadata(&input).unwrap().modified().ok(),
-            },
+            stamp_of(&fs::metadata(&input).unwrap()).unwrap(),
         )]);
         let inputs = HashSet::from([input]);
         let outputs = Outputs::new(&written, &inputs);

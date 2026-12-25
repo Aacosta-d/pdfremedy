@@ -517,9 +517,11 @@ def _fix_one(
     declarer: isolated.Worker | None,
     *,
     clobber: bool = True,
+    earlier: isolated.Stamp | None = None,
 ) -> folder.FileOutcome:
     """Fix one file of a folder. An error is recorded, not raised. Without ``clobber`` no
-    file that this call did not write is replaced or removed."""
+    file that this call did not write is replaced or removed, except an unchanged ``earlier``
+    copy, which is replaced."""
     why = _unsafe_destination(out_dir, dst)
     if why is not None:
         return folder.FileOutcome(rel, EXIT_ERROR, error=f"not written, {why}.")
@@ -531,8 +533,17 @@ def _fix_one(
             missing = missing.parent
         dst.parent.mkdir(parents=True, exist_ok=True)
         options = _options(lang, None, found)
+        new = not os.path.lexists(dst)
         result = settle(
-            worker.run(src, dst, options=options, limits=limits, timeout=timeout, clobber=clobber)
+            worker.run(
+                src,
+                dst,
+                options=options,
+                limits=limits,
+                timeout=timeout,
+                clobber=clobber,
+                earlier=earlier,
+            )
         )
     except BaseException as e:
         for d in made:  # deepest first; leave no empty folders behind
@@ -557,9 +568,13 @@ def _fix_one(
                 return declarer.run(a, b, options=Options(), limits=limits, timeout=timeout)
 
             result, v = _declare(result, v, dst, run, still_ours)
+            # once declared, the file is a new one, written while the old one was still ours
+            if declare.NAME not in result.results and not still_ours():
+                return folder.FileOutcome(rel, EXIT_ERROR, error=NAME_TAKEN)
     except cancel.Cancelled:
-        # a new copy that nobody will be told about does not stay
-        if mine is not None and still_ours():
+        # a new copy that nobody will be told about does not stay; one that replaced an
+        # earlier copy does, and it is complete
+        if new and mine is not None and still_ours():
             with contextlib.suppress(OSError):
                 dst.unlink()
         raise

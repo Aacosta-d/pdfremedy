@@ -24,7 +24,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
 from pathlib import Path
@@ -50,6 +50,22 @@ class WorkerStopped(RuntimeError):
 
 class NameTaken(FileExistsError):
     """Something is already where a new file had to go."""
+
+
+@dataclass(frozen=True)
+class Stamp:
+    """What a file looked like when it was written, to see later whether someone changed it."""
+
+    size: int
+    modified_ns: int
+
+    def fits(self, path: Path) -> bool:
+        try:
+            s = path.lstat()
+        except OSError:
+            return False
+        now = (s.st_size, s.st_mtime_ns)
+        return stat.S_ISREG(s.st_mode) and now == (self.size, self.modified_ns)
 
 
 def publish_new(tmp: Path, dst: Path) -> None:
@@ -287,9 +303,11 @@ class Worker:
         limits: Limits,
         timeout: float | None,
         clobber: bool = True,
+        earlier: Stamp | None = None,
     ) -> PipelineResult:
         """Like :func:`run_isolated`, in this worker's child. Without ``clobber``, an existing
-        ``dst`` is left as it is and :class:`NameTaken` is raised."""
+        ``dst`` is left as it is and :class:`NameTaken` is raised, unless it still is the file
+        that ``earlier`` describes. That is checked right before the move."""
         if dst is not None and dst.resolve() == src.resolve():
             raise ValueError("output path must differ from input path")
         auto = timeout is not None and math.isnan(timeout)
@@ -351,7 +369,7 @@ class Worker:
                 if os.name == "posix":
                     with contextlib.suppress(OSError):
                         out.chmod(_mode_for(dst))
-                if clobber:
+                if clobber or (earlier is not None and earlier.fits(dst)):
                     out.replace(dst)  # atomic (os.replace)
                 else:
                     publish_new(out, dst)
