@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+import pikepdf
 import pytest
 from builders import add_parent_tree, loose_run, render, save, tagged_pdf, tagged_run
 from pikepdf import Array, Dictionary, Name, Pdf
@@ -12,6 +13,9 @@ from test_fix_verapdf import failed_rules
 
 from pdfremedy.core.model import PassResult
 from pdfremedy.core.pipeline import run_pipeline
+from pdfremedy.fixes import _artifact_scan, _artifact_shapes
+from pdfremedy.fixes._artifact_scan import Budget
+from pdfremedy.fixes._linktext import Rect
 from pdfremedy.fixes.artifacts_graphics import ArtifactsGraphicsPass
 
 TEXT = tagged_run("Hello world", 50, 700)
@@ -44,6 +48,38 @@ def test_corner_of_a_border_is_marked(tmp_path: Path) -> None:
 
 def test_corner_touching_only_diagonally_and_through_another_is_marked(tmp_path: Path) -> None:
     assert marked(tmp_path, f"{TEXT}\n99 599 1 1 re f {CORNER} {RULE}") == 3
+
+
+BASELINE = "100 100 300 0.5 re f"
+
+
+def test_markers_along_the_middle_of_one_rule_are_left(tmp_path: Path) -> None:
+    points = " ".join(f"{x} 99.25 2 2 re f" for x in (150, 300))
+    assert marked(tmp_path, f"{TEXT}\n{BASELINE} {points}") == 1
+    # four of them make a graphic of it, and the rule is left with them
+    points = " ".join(f"{x} 99.25 2 2 re f" for x in (150, 200, 250, 300))
+    assert marked(tmp_path, f"{TEXT}\n{BASELINE} {points}") == 0
+    # also two squares touching each other there, and the same rule painted twice
+    assert marked(tmp_path, f"{TEXT}\n{BASELINE} 150 99.25 2 2 re f 152 99.25 2 2 re f") == 1
+    assert marked(tmp_path, f"{TEXT}\n{BASELINE} {BASELINE} 150 99.25 2 2 re f") == 2
+
+
+@pytest.mark.parametrize(
+    "square",
+    [
+        "99 99.25 2 2 re f",  # covers the left end
+        "400 99.25 2 2 re f",  # adjoins the right end
+        "200 100.5 2 2 re f 200 98 2 2 re f",  # one rule only: see below
+    ],
+)
+def test_a_square_at_an_end_is_a_corner(tmp_path: Path, square: str) -> None:
+    expected = 1 if square.startswith("200") else 2
+    assert marked(tmp_path, f"{TEXT}\n{BASELINE} {square}") == expected
+
+
+def test_a_square_where_two_rules_cross_is_a_corner(tmp_path: Path) -> None:
+    cross = f"{BASELINE} 200 50 0.5 100 re f 199.5 99.5 1.5 1.5 re f"
+    assert marked(tmp_path, f"{TEXT}\n{cross}") == 3
 
 
 def test_corner_of_a_stroked_line_and_of_an_existing_artifact(tmp_path: Path) -> None:
@@ -254,3 +290,41 @@ def test_hostile_pages_stay_bounded(tmp_path: Path, content: str) -> None:
 def test_invisible_boxes_do_not_make_a_pattern_with_a_rule(tmp_path: Path) -> None:
     cells = " ".join(f"1 g 100 {600 + 2 * i} 40 2.5 re f" for i in range(12))
     assert marked(tmp_path, f"{cells} 0 g 100 624.5 40 1 re f") == 13
+
+
+def test_scanning_without_a_budget_tracks_no_paint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """tag-basic reads pages with scan_page and must not pay for this rule."""
+
+    def refuse(*args: object) -> None:
+        raise AssertionError("built an underlay")
+
+    monkeypatch.setattr(_artifact_scan, "Underlay", refuse)
+    pdf = tagged_pdf([f"0 g 0 0 10 10 re f {WHITE} 1 g BT ET /X Do"])
+    instructions = pikepdf.parse_content_stream(pdf.pages[0])
+    scan = _artifact_scan.scan_page(instructions, pdf.pages[0].Resources, Budget(), {})
+    assert scan.white == []
+
+
+def test_comparisons_are_bounded_for_the_whole_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    allowed = 20_000
+    made = [0]
+    over = _artifact_shapes.over
+
+    def counting(a: Rect, b: Rect) -> bool:
+        made[0] += 1
+        return over(a, b)
+
+    monkeypatch.setattr(_artifact_shapes, "over", counting)
+    monkeypatch.setattr(_artifact_shapes, "MAX_DOCUMENT_PAIRS", allowed)
+    big = " ".join(f"0 g {i % 7} {i % 11} 300 300 re f" for i in range(100))
+    white = " ".join(
+        f"1 g {400 + 12 * (i % 10)} {400 + 12 * (i // 10)} 10 10 re f" for i in range(100)
+    )
+    page = f"{big} {white} {CORNER} {RULE}"
+    res, _, _ = fix(tmp_path, tagged_pdf([page] * 6))
+    assert 0 < made[0] <= allowed
+    counts = [int(n.message.split()[1]) for n in res.changes]
+    assert counts[0] > 50  # the first page had its comparisons
+    assert counts[-1] == 1  # the last one only its rule: no white box, no corner
