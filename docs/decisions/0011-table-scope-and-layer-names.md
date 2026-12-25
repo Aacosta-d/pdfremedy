@@ -121,8 +121,8 @@ It changes a table only if all of this holds:
 - each lone cell has content, all of it text of a page, no `/ColSpan` or `/RowSpan` above 1, no row span reaching into its
   row, and no `/ColSpan` from a class;
 - with those cells widened to N the table is a full grid;
-- the text of a lone cell is blank or has a letter, not counting `(cid:N)`, which stands for a
-  code with no known character;
+- the text of a lone cell has a letter, not counting `(cid:N)`, which stands for a code with no
+  known character, or all its marked content shows blank text;
 - the widened table passes 7.5-1 as veraPDF counts it, or `table-scope` gives it its scopes.
 
 Otherwise nothing in the table changes. Attribute objects are copied before they are edited.
@@ -130,8 +130,9 @@ Otherwise nothing in the table changes. Attribute objects are copied before they
 The rule about letters is there because of real files. Before it, the pass also widened totals and
 counts such as `72` or `0` that stood under their own column, with the empty cells beside them
 missing from the tags. Widening those says the number belongs to every column. So the pass needs
-to read all of a lone cell: an object reference, content inside a form, content with no page, or
-marked content that shows no text (a drawing, an image) leaves the table as it is.
+to read all of a lone cell: an object reference, content inside a form or content with no page
+leaves the table as it is. Marked content that shows no text (a drawing, an image, the grey
+background of a divider row) is accepted only beside text that has a letter.
 
 The rule about 7.5-1 is there because veraPDF does not test it on an irregular table, so widening
 one can make it start to fail. The project does not trade one failure for another. The pass does
@@ -141,20 +142,17 @@ so skipping that pass while keeping this one can leave 7.5-1 failures.
 
 ### Data
 
-325 PDFs of up to 400 pages: 13 cells in 8 tables of 5 files (727f1df5, 7fdc0665, 821f27be,
-cd143a03, f449afe8). 727f1df5, 821f27be and cd143a03 stop failing 7.2-42 and 7.2-43, and 7fdc0665
-and f449afe8 fail them less. No rule fails more often in any of the five.
+325 PDFs of up to 400 pages: 22 cells in 17 tables of 6 files (727f1df5, 7fdc0665, 821f27be,
+cd143a03, d827fca1, f449afe8). 727f1df5, 821f27be, cd143a03 and d827fca1 stop failing 7.2-42 and
+7.2-43, and d827fca1 stops failing 7.5-1. 7fdc0665 and f449afe8 fail 7.2-42 or 7.2-43 less. No
+rule fails more often in any of the six.
 
-Without the rules about 7.5-1 and about reading all of a lone cell, it was 40 cells in 23 tables.
-Each of those 40 rows was drawn on its page and looked at on 2026-12-25; the cell covers the row
-in all of them.
+Without the rule about 7.5-1 and the rules about what a lone cell holds, it was 40 cells in 23
+tables. Each of those 40 rows was drawn on its page and looked at on 2026-12-25; the cell covers
+the row in all of them. The 22 are among them.
 
-Left as they were:
-
-- 33a5e343, 896ce4bf and b4bf62f1: their divider or footnote rows are tagged `TH` where
-  `table-scope` cannot give a scope.
-- d827fca1 (9 cells): each divider cell also holds the marked content of its grey background,
-  which shows no text.
+33a5e343, 896ce4bf and b4bf62f1 are left as they were. Their divider or footnote rows are tagged
+`TH` where `table-scope` cannot give a scope.
 
 ### Limits
 

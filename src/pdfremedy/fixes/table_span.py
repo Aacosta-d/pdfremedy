@@ -189,9 +189,10 @@ def _with_col_span(elem: Any, span: int) -> Any:
 
 
 def _unproven(pdf: pikepdf.Pdf, ctx: Context, cells: list[list[tuple[int, int]]]) -> list[bool]:
-    """For each cell, given as its (page index, MCID) pairs: True unless all of it is found
-    as page text, and that text is blank or has a letter. A lone number is a value in one
-    column whose empty neighbours are missing from the tags, not a title."""
+    """For each cell, given as its (page index, MCID) pairs: True unless its text has a
+    letter, or all of it is found as page text and is blank. A lone number is a value in one
+    column whose empty neighbours are missing from the tags, not a title. Beside text with a
+    letter, marked content that shows none (the shading of a row) is accepted."""
     bounds = bounds_of(pdf, ctx)
     pages = sorted({page for items in cells for page, _ in items})
     ask = {i: pdf.pages[i].obj.objgen[0] for i in pages if bounds.problem([i]) is None}
@@ -206,12 +207,13 @@ def _unproven(pdf: pikepdf.Pdf, ctx: Context, cells: list[list[tuple[int, int]]]
                 texts.setdefault((index, glyph.mcid), []).append(glyph.text)
     out: list[bool] = []
     for items in cells:
-        if any(i not in texts for i in items):
+        if any(page not in found for page, _ in items):
             out.append(True)
             continue
-        text = "".join("".join(texts[i]) for i in items)
+        text = "".join("".join(texts.get(i, ())) for i in items)
         letters = any(c.isalpha() for c in _NO_UNICODE.sub("", text))
-        out.append(bool(text.strip()) and not letters)
+        unseen = any(i not in texts for i in items)
+        out.append(not letters and (unseen or bool(text.strip())))
     return out
 
 
@@ -220,8 +222,8 @@ class TableSpanPass:
 
     A table is changed only if every other row covers the same N >= 2 columns, there are at
     least two such rows and they are half the table or more, with the lone cells widened to N
-    the table is a full grid, and every lone cell holds only page text that is blank or has a
-    letter (a number belongs to one column). The widened table must also pass 7.5-1, or be one that
+    the table is a full grid, and every lone cell holds only marked content of pages whose
+    text has a letter or is all blank (a number belongs to one column). The widened table must also pass 7.5-1, or be one that
     ``table-scope`` gives its scopes. Otherwise nothing in it is changed. No note is left for a
     table that stays irregular: veraPDF rejects it, and ``table-scope`` reports the ones it
     cannot work on.

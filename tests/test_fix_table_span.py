@@ -239,7 +239,6 @@ def _in_a_form(doc: Doc) -> None:
         lambda d: d.cells[0][0].__setitem__("/K", Dictionary(Type=Name.OBJR, Obj=d.page.obj)),
         # text and an object, text and an MCID that shows none
         lambda d: d.cells[0][0].__setitem__("/K", Array([0, Dictionary(Type=Name.OBJR)])),
-        lambda d: d.cells[0][0].__setitem__("/K", Array([0, 99])),
         lambda d: d.cells[0][0].__setitem__("/K", Array([0, Dictionary(MCID=0)])),
         lambda d: d.cells[0][0].__setitem__("/K", Array([0, Array([0])])),
         lambda d: d.cells[0][0].__setitem__("/Pg", d.pdf.make_indirect(Dictionary())),
@@ -249,6 +248,18 @@ def test_a_lone_cell_whose_content_is_not_all_page_text(tmp_path: Path, change: 
     doc = Doc(TITLED)
     change(doc)
     assert run(doc, tmp_path)[0] == PassResult()
+
+
+@pytest.mark.parametrize(
+    ("title", "widened"), [("Title", True), ("72", False), (" ", False), (None, False)]
+)
+def test_shading_beside_the_text(tmp_path: Path, title: str | None, widened: bool) -> None:
+    # None: the drawing alone
+    doc = Doc([[f"D:{title or ''}"], *BODY])
+    data = doc.page.Contents.read_bytes() + b" /TD <</MCID 99>> BDC 300 640 8 8 re f EMC"
+    doc.page.Contents = doc.pdf.make_stream(data)
+    doc.cells[0][0].K = 99 if title is None else Array([99, 0])
+    assert run(doc, tmp_path)[0].changed is widened
 
 
 @pytest.mark.parametrize(("text", "widened"), [("(cid:26)", False), ("Week (cid:26)", True)])
