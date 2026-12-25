@@ -513,7 +513,7 @@ def render(
     css = html_report.CSS + stylesheet()
     js = _asset("review.js")
     policy = (
-        f"default-src 'none'; img-src data:; style-src '{_hash(css)}'; "
+        f"default-src 'none'; img-src data:; font-src data:; style-src '{_hash(css)}'; "
         f"script-src '{_hash(js)}'; base-uri 'none'; form-action 'none'"
     )
     total = sum(f.questions for f in files)

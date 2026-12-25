@@ -269,7 +269,9 @@ def test_report_with_fake_vera_shows_rules_and_pass_count(
 def test_no_scripts_or_external_resources_in_a_real_report(tree: Path, tmp_path: Path) -> None:
     out = tmp_path / "out"
     invoke("fix", tree, "-o", out)
-    page = (out / "pdfremedy-report.html").read_text().lower()
+    page = (out / "pdfremedy-report.html").read_text()
+    # the only url() is the font, which is inside the page
+    page = re.sub(r"url\(data:font/woff2;base64,[A-Za-z0-9+/=]+\)", "", page).lower()
     for bad in ("<script", "<link", "<img", "@import", "url(", "http"):
         assert bad not in page
 

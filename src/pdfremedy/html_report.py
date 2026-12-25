@@ -1,16 +1,18 @@
 """The HTML report for a folder run, written for people who are not technical.
 
-One self-contained file: inline CSS, no scripts, no external fonts or images. Everything that
+One self-contained file: inline CSS with its font, no scripts, nothing external. Everything that
 comes from a PDF or a path is cleaned with :func:`report.clean` and then HTML-escaped, because
 the PDFs are untrusted.
 """
 
 from __future__ import annotations
 
+import base64
 import html
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from importlib import resources
 from typing import Literal
 
 from pdfremedy import __version__, declare, report, rules
@@ -342,7 +344,19 @@ order and the alternative text of images, and decide whether each file is usable
 """
 
 
-CSS = """
+def _font_face() -> str:
+    """Atkinson Hyperlegible Next (fonts/LICENSE-Atkinson.txt), inside the page. What the
+    subset has no glyph for takes a system font."""
+    data = (resources.files("pdfremedy") / "fonts" / "atkinson-latin.woff2").read_bytes()
+    return (
+        "\n@font-face{font-family:Atkinson;font-weight:400 700;font-display:swap;\n"
+        f"src:url(data:font/woff2;base64,{base64.b64encode(data).decode()}) format('woff2')}}"
+    )
+
+
+CSS = (
+    _font_face()
+    + """
 :root{color-scheme:light dark;--fg:#1b1f24;--muted:#4b5563;--bg:#fff;--page:#f6f8fa;
 --line:#d0d7de;--control:#6b7280;--link:#0b4fb3;--on-link:#fff;--soft:#f3f4f6;--head:#eef1f4;
 --row:#fafbfc;--passes:#0f5132;--passes-bg:#e3f6ea;--improved:#5c3d00;--improved-bg:#fff3cd;
@@ -355,7 +369,7 @@ CSS = """
 --failed:#ffb1ab;--failed-bg:#3d1919}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--page);color:var(--fg);
-font:1rem/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+font:1rem/1.55 Atkinson,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
 main{max-width:56rem;margin:0 auto;padding:1.5rem 1rem 3rem;background:var(--bg);
 min-height:100vh;overflow-wrap:anywhere}
 h1{font-size:1.75rem;line-height:1.2;margin:0 0 1rem}
@@ -375,14 +389,14 @@ th,td{text-align:left;vertical-align:top;padding:.5rem .6rem;border:1px solid va
 thead th{background:var(--head)}
 tbody th{font-weight:600;background:var(--row)}
 table.summary td{width:9rem;font-variant-numeric:tabular-nums}
-.badge{display:inline-block;padding:.05rem .5rem;border:1px solid;
-border-radius:.25rem;font-weight:600}
+.badge{display:inline-block;padding:.05rem .6rem;border:1px solid;
+border-radius:.9rem;font-weight:600}
 .status-passes{color:var(--passes);background:var(--passes-bg);border-color:var(--passes)}
 .status-improved{color:var(--improved);background:var(--improved-bg);border-color:var(--improved)}
 .status-unchanged{color:var(--unchanged);background:var(--unchanged-bg);border-color:var(--unchanged)}
 .status-failed{color:var(--failed);background:var(--failed-bg);border-color:var(--failed)}
 p.status{margin:0 0 .5rem}
-.file{border:1px solid var(--line);border-radius:.4rem;padding:1rem;margin:0 0 1rem}
+.file{border:1px solid var(--line);border-radius:10px;padding:1rem;margin:0 0 1rem}
 .file ul{margin:.25rem 0 .5rem;padding-left:1.25rem}
 .muted{color:var(--muted)}
 .warn{font-weight:600;color:var(--failed)}
@@ -397,3 +411,4 @@ th,td{padding:.4rem .45rem}table.summary td{width:6rem}}
 .file{break-inside:avoid;border-color:#999}a{color:inherit}
 h2{break-after:avoid}h3,h4{break-after:avoid}}
 """
+)

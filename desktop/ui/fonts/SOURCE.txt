@@ -1,0 +1,7 @@
+Built by tools/build_ui_font.py. Do not edit by hand.
+
+Atkinson Hyperlegible Next (SIL OFL 1.1, OFL.txt), the variable woff2.
+
+abde1ad5cf78b9ac575ef90d991f2e9101eb0b3b6668bde9a00e2e1e27d99afd  https://raw.githubusercontent.com/googlefonts/atkinson-hyperlegible-next/7925f50f649b3813257faf2f4c0b381011f434f1/fonts/webfonts/AtkinsonHyperlegibleNext%5Bwght%5D.woff2
+5a455d1cfa099b601ab70751bb9673e8fe1854dc4500c80e1a220d0d75e31745  https://raw.githubusercontent.com/googlefonts/atkinson-hyperlegible-next/7925f50f649b3813257faf2f4c0b381011f434f1/fonts/variable/AtkinsonHyperlegibleNext%5Bwght%5D.ttf
+aca6a428580965d2297d1b718042dd427c2a9443ece3b0d02d758e161e0c4030  https://raw.githubusercontent.com/googlefonts/atkinson-hyperlegible-next/7925f50f649b3813257faf2f4c0b381011f434f1/OFL.txt
