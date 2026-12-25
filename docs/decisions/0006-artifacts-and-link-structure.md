@@ -122,20 +122,24 @@ The run `bench/results/2026-12-24-aceaca1-*.json` uses the final rule: still 0 r
 In several files the only failures of 7.1-3 left were three shapes. `artifacts-graphics` now marks them:
 
 - **Corners.** A filled `re` at most 2 pt on both sides that touches (gap at most 0.1 pt) a rule the pass marks, or one already in `/Artifact`, directly or through other such squares. It is kept only if a rule it hangs from is in the end. A group of more than 8 different squares touching each other counts as a drawing. A dot with no line stays.
-- **Invisible rectangles.** A `re` only filled with DeviceGray, DeviceRGB or DeviceCMYK white, with nothing painted under it, and no ExtGState that changes blend mode, alpha, soft mask, overprint or transfer. ICC, Separation and remapped device spaces do not count as white. If anything was painted before it, no character may be over it. It changes no pixel, so the other guards do not apply and it is not a "path left alone" for its neighbours. When the pass cannot tell (a shading or an unreadable box earlier on the page, too many comparisons), the rectangle is treated as visible.
+- **Invisible rectangles.** A `re` only filled with DeviceGray, DeviceRGB or DeviceCMYK white, with nothing painted under it (see the allowance below), and no ExtGState that changes blend mode, alpha, soft mask, overprint or transfer. ICC, Separation and remapped device spaces do not count as white. If anything was painted before it, no character may be over it. It changes no pixel, so the other guards do not apply and it is not a "path left alone" for its neighbours, nor a line of a pattern. When the pass cannot tell (a shading or an unreadable box earlier on the page, too many comparisons), the rectangle is treated as visible.
 - **Frames.** One `re`, only stroked, more than 12 pt on both sides, with at least 3 non-blank characters inside, all tagged. A checkbox with one tagged mark stays.
 
 Corners and frames are still left alone next to a graphic.
+
+The allowance for "nothing under it" is 0.15 pt in both directions. It started at 0.1 pt, which missed white cells that overlap the grey row beside them by 0.12 pt. A strip of 0.15 pt is 1/480 of an inch, it carries nothing, and marking a shape as an artifact never changes what is drawn. Corner contact stays at 0.1 pt.
 
 Measured on the 271 tagged files of the corpus with at most 300 pages (of 334), old pass against new:
 
 | Newly marked | Shapes | Files |
 |---|---|---|
 | Corners | 160 | 7 |
-| Invisible rectangles | 90 | 8 |
+| Invisible rectangles | 114 | 12 |
 | Frames | 4 | 4 |
-| Rules no longer "next to a graphic" because of the above | 44 | 7 |
+| Rules and row shading the other guards no longer drop because of the above | 54 | 10 |
 
-No shape the old pass marked is lost. The 101 pages with newly marked shapes, in 19 files, render pixel for pixel as before at 72 dpi.
+No shape the old pass marked is lost. The 105 pages with newly marked shapes, in 23 files, render pixel for pixel as before at 72 dpi.
 
-Of 14 files chosen for these shapes, 10 have no untagged path left. One (`4938a6da`) has a 2.016 pt underline with no line to hang from, and one (`f6fabb17`) a 2.4 pt bar with no text. Two (`7fa52c71`, `0f12b0e3`) paint white cells 0.12 pt over the grey rows next to them, a little more than the 0.1 pt allowed. An allowance of 0.15 pt would solve them. It is not taken here.
+Going from 0.1 to 0.15 pt added 24 invisible rectangles, all blank white cells, in 4 files.
+
+Of 14 files chosen for these shapes, 12 have no untagged path left. One (`4938a6da`) has a 2.016 pt underline with no line to hang from, and one (`f6fabb17`) a 2.4 pt bar with no text.

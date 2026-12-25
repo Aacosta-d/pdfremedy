@@ -109,6 +109,14 @@ def test_white_over_earlier_paint_is_left(tmp_path: Path, before: str) -> None:
     assert marked(tmp_path, f"{before} 1 g 40 750 300 30 re f") == 0
 
 
+@pytest.mark.parametrize(("overlap", "count"), [(0.14, 1), (0.16, 0)])
+def test_a_strip_of_at_most_0_15_pt_under_white_does_not_count(
+    tmp_path: Path, overlap: float, count: int
+) -> None:
+    # the grey box holds no text, so only the white one can be marked
+    assert marked(tmp_path, f"0.9 g 10 750 {30 + overlap} 30 re f {WHITE}") == count
+
+
 def test_white_over_an_earlier_box_is_not_counted(tmp_path: Path) -> None:
     res, _, _ = fix(tmp_path, tagged_pdf([f"0.9 g 40 750 50 20 re f {WHITE}"]))
     assert not res.changes
@@ -241,3 +249,8 @@ def test_hostile_pages_stay_bounded(tmp_path: Path, content: str) -> None:
     start = time.monotonic()
     fix(tmp_path, tagged_pdf([content]))
     assert time.monotonic() - start < 60
+
+
+def test_invisible_boxes_do_not_make_a_pattern_with_a_rule(tmp_path: Path) -> None:
+    cells = " ".join(f"1 g 100 {600 + 2 * i} 40 2.5 re f" for i in range(12))
+    assert marked(tmp_path, f"{cells} 0 g 100 624.5 40 1 re f") == 13

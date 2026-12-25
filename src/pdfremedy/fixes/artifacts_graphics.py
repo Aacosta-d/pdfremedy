@@ -34,7 +34,8 @@ Three more shapes are artifacts too:
    other such squares. More than 8 different squares touching each other are a drawing;
 5. an invisible rectangle: a ``re`` only filled with plain DeviceGray, DeviceRGB or
    DeviceCMYK white, with no ExtGState in force that changes blending, alpha, soft mask,
-   overprint or transfer, and with nothing painted under it. If anything at all was painted
+   overprint or transfer, and with nothing painted under it (an overlap of up to 0.15 pt does
+   not count: cells drawn side by side often share such a strip). If anything at all was painted
    before it, no character of the page may be over it either. It changes no pixel, so no other
    rule applies to it and it never counts as a path left alone;
 6. a frame: a ``re`` only stroked, more than 12 pt across both ways, with at least 3 non-blank
@@ -110,6 +111,8 @@ class PageAnalysis:
     """The neighbour check needed too many comparisons: every candidate was left alone."""
     hidden: frozenset[int] = frozenset()
     """``start`` of the invisible rectangles: no guard applies to them."""
+    added: frozenset[int] = frozenset()
+    """The invisible ones that only that rule marks: they are no part of any pattern."""
     framed: list[Span] = field(default_factory=lambda: [])
     """Frames around tagged text."""
     corners: list[Span] = field(default_factory=lambda: [])
@@ -312,6 +315,7 @@ def _admit(p: PageAnalysis) -> None:
     corners, before the guards look at what was left alone."""
     marked = {s.start for s in p.decorative}
     white = [s for s, _ in p.scan.white if s.start in p.hidden and s.start not in marked]
+    p.added = frozenset(s.start for s in white)
     extra = white + [s for s in p.framed if s.start not in p.hidden]
     _take(p, extra)
     p.decorative = sorted(p.decorative + extra, key=lambda s: s.start)
@@ -368,13 +372,14 @@ def _drop_near_graphics(p: PageAnalysis) -> None:
 
 def _drop_patterns(p: PageAnalysis) -> None:
     """Rule 4: candidates that sit in a dense group of parallel ones are not decorative."""
-    groups = dense_groups([s.bbox for s in p.decorative])
-    groups = [g for g in groups if any(p.decorative[i].start not in p.hidden for i in g)]
+    lines = [s for s in p.decorative if s.start not in p.added]
+    groups = dense_groups([s.bbox for s in lines])
+    groups = [g for g in groups if any(lines[i].start not in p.hidden for i in g)]
     if not groups:
         return
-    dense = {i for g in groups for i in g if p.decorative[i].start not in p.hidden}
-    p.left.extend(s.bbox for i, s in enumerate(p.decorative) if i in dense)
-    p.decorative = [s for i, s in enumerate(p.decorative) if i not in dense]
+    dense = {lines[i].start for g in groups for i in g} - p.hidden
+    p.left.extend(s.bbox for s in p.decorative if s.start in dense)
+    p.decorative = [s for s in p.decorative if s.start not in dense]
     p.patterns = len(groups)
     p.pattern_lines = len(dense)
 
