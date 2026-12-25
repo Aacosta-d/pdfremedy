@@ -17,10 +17,12 @@ import pytest
 from builders import EN, StructDoc, add_page, new_pdf, paragraph, save, text_at, text_ops
 from pikepdf import Array, Dictionary, Name, String
 from test_review import draw, figure_doc, image, invoke
+from test_review_same import with_pictures
 
 from pdfremedy import review_html
 from pdfremedy.core.model import Context
 from pdfremedy.fixes._tagplan import plan_document
+from pdfremedy.questions import FigureQuestion
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -502,4 +504,201 @@ def test_the_text_of_a_picture_is_used_only_when_asked(tmp_path: Path) -> None:
         assert field.input_value() == "Open house May 1" and field.is_enabled()
         assert field.evaluate("e => e === document.activeElement")
         assert tab.inner_text("#count") == "1 of 1 answered"
+        browser.close()
+
+
+# the same picture in several files -----------------------------------------------------
+
+
+@pytest.fixture
+def same_page(tmp_path: Path) -> Path:
+    """Three files with the same logo; a and b also have a picture of their own."""
+    folder = tmp_path / "same"
+    folder.mkdir()
+    for name, seeds in [("a.pdf", (1, 2)), ("b.pdf", (1, 3)), ("c.pdf", (1,))]:
+        with_pictures(folder / name, *seeds)
+    out = tmp_path / "same.html"
+    invoke("review", folder, "-o", out)
+    return out
+
+
+@pytest.fixture
+def same_tab(same_page: Path) -> Iterator[Any]:
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch()
+        tab = browser.new_page(viewport={"width": 390, "height": 700}, accept_downloads=True)
+        problems: list[str] = []
+        tab.on("console", lambda m: problems.append(m.text))
+        tab.on("pageerror", lambda e: problems.append(str(e)))
+        tab.goto(same_page.as_uri())
+        yield tab
+        assert not problems
+        browser.close()
+
+
+def logos(tab: Any) -> Any:
+    return tab.locator("fieldset[data-same]")
+
+
+def texts(tab: Any) -> list[str]:
+    return logos(tab).locator("textarea").evaluate_all("x => x.map(t => t.value)")
+
+
+def test_an_answer_is_copied_only_on_the_click(same_tab: Any) -> None:
+    assert logos(same_tab).count() == 3
+    assert "also in 2 other files" in logos(same_tab).first.inner_text()
+    button = logos(same_tab).first.locator("button.everywhere")
+    assert button.get_attribute("aria-disabled") == "true"
+    button.focus()
+    button.press("Enter")
+    assert "Answer this picture first" in same_tab.inner_text("#status")
+    logos(same_tab).first.locator("textarea").fill("University logo")
+    assert texts(same_tab) == ["University logo", "", ""]
+    assert button.get_attribute("aria-disabled") == "false"
+    button.press("Enter")
+    assert texts(same_tab) == ["University logo"] * 3
+    assert same_tab.inner_text("#count") == "3 of 5 answered"
+    assert "Filled 2 pictures in other files." in same_tab.inner_text("#status")
+    assert button.evaluate("e => e === document.activeElement")
+    visible_focus(same_tab)
+    logos(same_tab).nth(1).locator("textarea").fill("Its own words")
+    assert texts(same_tab)[2] == "University logo"
+    same_tab.reload()  # the copies are in the draft
+    assert texts(same_tab) == ["University logo", "Its own words", "University logo"]
+    data = saved(same_tab, lambda: same_tab.click("#save"))
+    assert [len(f["figures"]) for f in data["files"]] == [1, 1, 1]
+
+
+def test_an_answer_the_person_gave_is_not_overwritten(same_tab: Any) -> None:
+    logos(same_tab).nth(1).locator("textarea").fill("Mine")
+    logos(same_tab).first.locator("textarea").fill("Theirs")
+    logos(same_tab).first.locator("button.everywhere").click()
+    assert texts(same_tab) == ["Theirs", "Mine", "Theirs"]
+    said = same_tab.inner_text("#status")
+    assert "Filled 1 picture in other files." in said
+    assert "Left 1 that already had an answer." in said
+
+
+def test_decorative_is_copied_too_and_never_over_a_description(same_tab: Any) -> None:
+    logos(same_tab).nth(2).locator("textarea").fill("Mine")
+    logos(same_tab).first.locator("input[type=checkbox]").check()
+    logos(same_tab).first.locator("button.everywhere").click()
+    checked = (
+        logos(same_tab).locator("input[type=checkbox]").evaluate_all("x => x.map(c => c.checked)")
+    )
+    assert checked == [True, True, False]
+    assert logos(same_tab).nth(1).locator("textarea").is_disabled()
+    assert texts(same_tab)[2] == "Mine"
+
+
+def test_next_unanswered_goes_on_wraps_and_stops(same_tab: Any) -> None:
+    fields = same_tab.locator("fieldset.question textarea")
+    button = same_tab.locator("#next")
+
+    def at() -> int:
+        return fields.evaluate_all("x => x.indexOf(document.activeElement)")
+
+    def arrive(n: int) -> None:
+        same_tab.wait_for_function(
+            "n => [...document.querySelectorAll('textarea')].indexOf(document.activeElement) === n",
+            arg=n,
+        )
+        same_tab.wait_for_timeout(600)  # the scroll is smooth
+        visible_focus(same_tab)
+
+    button.click()
+    arrive(0)
+    same_tab.keyboard.type("One")
+    button.click()
+    arrive(1)
+    button.click()
+    arrive(2)
+    fields.nth(4).click()  # where the person is now
+    button.click()
+    arrive(1)  # round to the start, past the answered one
+    button.focus()  # going back to the button does not move the place
+    button.press("Enter")
+    arrive(2)
+    for n in range(1, 5):
+        fields.nth(n).fill("Done")
+    assert button.is_disabled() and same_tab.inner_text("#count") == "5 of 5 answered"
+    button.focus()
+    button.press("Enter")
+    assert at() == -1 and "All questions are answered" in same_tab.inner_text("#status")
+
+
+def test_next_unanswered_does_not_glide_when_motion_is_reduced(same_tab: Any) -> None:
+    same_tab.emulate_media(reduced_motion="reduce")
+    same_tab.evaluate("scrollTo(0, document.body.scrollHeight)")
+    same_tab.click("#next")
+    visible_focus(same_tab)  # at once, without waiting
+
+
+def test_the_new_controls_are_large_enough_and_fit_a_phone(same_tab: Any) -> None:
+    small = same_tab.evaluate(
+        "[...document.querySelectorAll('#next, button.everywhere')]"
+        ".filter(e => e.offsetHeight < 44 || e.offsetWidth < 44).length"
+    )
+    assert small == 0
+    assert same_tab.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_the_new_controls_have_enough_contrast(same_tab: Any, scheme: str) -> None:
+    same_tab.emulate_media(color_scheme=scheme)
+    assert same_tab.evaluate(CONTRAST) == []
+    logos(same_tab).first.locator("textarea").fill("Logo")
+    assert same_tab.evaluate(CONTRAST) == []
+
+
+def test_lines_marked_together_can_be_used_in_other_files(tmp_path: Path) -> None:
+    folder = tmp_path / "lines"
+    folder.mkdir()
+    for name, y in [("a.pdf", 300), ("b.pdf", 300)]:
+        rule = f"/Figure <</MCID 1>> BDC 0.5 w 60 {y} m 400 {y} l S EMC\n"
+        extra = f"/Figure <</MCID 2>> BDC 60 100 {20 + 5 * len(name)} 20 re f EMC\n"
+        own = extra if name == "a.pdf" else ""
+        figure_doc(2 if own else 1, content=rule + own).save(folder / name)
+    out = tmp_path / "lines.html"
+    invoke("review", folder, "-o", out)
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch()
+        tab = browser.new_page(viewport={"width": 390, "height": 700})
+        tab.goto(out.as_uri())
+        groups = tab.locator("fieldset.lines")
+        groups.first.locator("button.all-lines").click()
+        groups.first.locator("button.everywhere").click()
+        assert groups.nth(1).locator("input[type=checkbox]").is_checked()
+        assert groups.nth(1).locator("button.all-lines").get_attribute("aria-pressed") == "true"
+        browser.close()
+
+
+def test_a_copied_answer_is_sent_as_a_draft_in_the_app(same_page: Path, tmp_path: Path) -> None:
+    html = same_page.read_text(encoding="utf-8")
+    assert "data-embedded" not in html
+    files = [
+        review_html.ReviewFile(
+            f"{n}.pdf", str(n) * 64, figures=(FigureQuestion((f"f{n}",), (1,), cutout="k"),)
+        )
+        for n in (1, 2)
+    ]
+    (tmp_path / "form.html").write_text(
+        review_html.render(files, "in", True, embedded=True), encoding="utf-8"
+    )
+    (tmp_path / "app.html").write_text(
+        "<script>window.got=[];addEventListener('message',e=>got.push(e.data))</script>"
+        '<iframe sandbox="allow-scripts" src="form.html" width="390" height="700"></iframe>',
+        encoding="utf-8",
+    )
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch()
+        app = browser.new_page()
+        app.goto((tmp_path / "app.html").as_uri())
+        app.wait_for_function("got.some(m => m.type === 'pdfremedy-ready')")
+        inner = app.frame_locator("iframe")
+        inner.locator("textarea").first.fill("Logo")
+        inner.locator("button.everywhere").first.click()
+        app.wait_for_function(
+            "got.some(m => m.type === 'pdfremedy-draft' && m.answers.files.length === 2)"
+        )
         browser.close()

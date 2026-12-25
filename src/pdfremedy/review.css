@@ -4,7 +4,8 @@ html{scroll-padding-top:11rem}
 .toolbar{position:sticky;top:0;z-index:1;background:var(--bg);border-bottom:2px solid var(--line);
 margin:0 -1rem 1rem;padding:.5rem 1rem;display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
 .toolbar p{margin:0}
-.count{font-weight:600;margin-right:auto;font-variant-numeric:tabular-nums}
+.progress{display:flex;gap:.75rem;align-items:center;margin-right:auto}
+.count{font-weight:600;font-variant-numeric:tabular-nums}
 .file h2{margin:0 0 .75rem;padding:0;border:0}
 #status{flex-basis:100%;color:var(--muted);font-size:.9rem}
 button,.filebutton{font:inherit;font-weight:600;min-height:2.75rem;padding:.4rem .9rem;
@@ -68,9 +69,10 @@ ol.order li:focus-within{border-color:var(--link);border-width:2px}
 .jump input{font:inherit;color:var(--fg);background:var(--bg);width:4rem;min-height:2.75rem;
 padding:.3rem .5rem;border:2px solid var(--control);border-radius:.3rem}
 .moves button{min-width:2.75rem}
-.moves button[aria-disabled=true]{border-color:var(--control);color:var(--muted);border-style:dashed}
+button[aria-disabled=true]{border-color:var(--control);color:var(--muted);border-style:dashed}
 .sheet:focus-visible{outline:3px solid var(--link);outline-offset:2px}
 @media (max-width:30rem){.jump{margin-left:0}.toolbar{margin:0 -.75rem 1rem;padding:.4rem .75rem;gap:.35rem}
-.count{flex-basis:100%}.toolbar button,.toolbar .filebutton{flex:1;justify-content:center}
+.progress{flex-basis:100%;justify-content:space-between}
+.toolbar button,.toolbar .filebutton{flex:1;justify-content:center}.progress button{flex:none}
 fieldset{padding:.6rem .7rem .8rem}}
 @media print{.toolbar{position:static}}

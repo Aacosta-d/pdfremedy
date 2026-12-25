@@ -3,12 +3,21 @@
   const questions = Array.from(document.querySelectorAll("fieldset.question"));
   const status = document.getElementById("status");
   const count = document.getElementById("count");
+  const next = document.getElementById("next");
   const storeKey = "pdfremedy-answers-" + document.body.dataset.key;
   // Inside the desktop app the page is in a sandboxed frame: no downloads and no storage. The
   // answers and the draft go to the window around it.
   const embedded = "embedded" in document.body.dataset;
   let timer = 0;
   let announced = "";
+  let place = -1; // the question the person was last at
+  const samePicture = new Map(); // key of a picture -> the questions that show it
+  for (const q of questions) {
+    const key = q.dataset.same;
+    if (!key) continue;
+    if (!samePicture.has(key)) samePicture.set(key, []);
+    samePicture.get(key).push(q);
+  }
 
   function say(text) {
     status.textContent = text;
@@ -199,6 +208,8 @@
     const result = read(q);
     q.querySelector(".error").hidden = !result.bad;
     textField(q).setAttribute("aria-invalid", result.bad ? "true" : "false");
+    const everywhere = q.querySelector("button.everywhere");
+    if (everywhere) everywhere.setAttribute("aria-disabled", String(!result.answer));
     return result;
   }
 
@@ -249,6 +260,7 @@
     }
     const text = done + " of " + questions.length + " answered";
     count.textContent = text;
+    if (next) next.setAttribute("aria-disabled", String(done === questions.length));
     return text;
   }
 
@@ -449,6 +461,83 @@
       textField(q).value = button.dataset.text;
       changed();
       textField(q).focus();
+    });
+  }
+
+  // Copy the answer of a picture to the same picture in the other files, only where the
+  // person has not answered.
+  for (const button of document.querySelectorAll("button.everywhere")) {
+    button.addEventListener("click", function () {
+      const q = button.closest("fieldset.question");
+      const answer = read(q).answer;
+      if (!answer) {
+        say("Answer this picture first.");
+        return;
+      }
+      const section = q.closest("section.file");
+      let filled = 0;
+      let left = 0;
+      for (const other of samePicture.get(q.dataset.same)) {
+        if (other.closest("section.file") === section) continue;
+        if (marked(other) || !blank(textField(other).value)) {
+          left += 1;
+          continue;
+        }
+        other.querySelector("input[type=checkbox]").checked = answer.decorative === true;
+        textField(other).value = answer.alt || "";
+        filled += 1;
+      }
+      clearTimeout(timer);
+      const text = progress();
+      saveDraft();
+      say(
+        "Filled " + filled + (filled === 1 ? " picture" : " pictures") + " in other files." +
+          (left ? " Left " + left + " that already had an answer." : "") +
+          " " + text + "."
+      );
+    });
+  }
+
+  // The control that answers a question.
+  function answerField(q) {
+    if (q.dataset.type === "order") return q.querySelector("input.confirm");
+    if (q.dataset.type !== "lang") return textField(q);
+    const select = q.querySelector("select");
+    return select.value === "other" ? textField(q) : select;
+  }
+
+  // Focus a question's field and bring it below the toolbar, which stays on top: from the
+  // start of the question when the field is still in view from there.
+  function goTo(q) {
+    const field = answerField(q);
+    field.focus({ preventScroll: true, focusVisible: true });
+    const top = document.querySelector(".toolbar").offsetHeight + 8;
+    const start = q.getBoundingClientRect().top;
+    const at = field.getBoundingClientRect();
+    const whole = at.bottom - start <= window.innerHeight - top - 8;
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    window.scrollBy({
+      top: whole ? start - top : Math.min(at.bottom - window.innerHeight + 8, at.top - top),
+      behavior: still ? "instant" : "smooth",
+    });
+  }
+
+  if (next) {
+    const remember = function (e) {
+      const q = e.target.closest("fieldset.question");
+      if (q) place = questions.indexOf(q);
+    };
+    // not on focus: tabbing back to the button must not move the place
+    for (const type of ["click", "input", "change"]) document.addEventListener(type, remember);
+    next.addEventListener("click", function () {
+      for (let step = 1; step <= questions.length; step += 1) {
+        const at = (place + step) % questions.length;
+        if (read(questions[at]).answer) continue;
+        place = at;
+        goTo(questions[at]);
+        return;
+      }
+      say("All questions are answered.");
     });
   }
 
