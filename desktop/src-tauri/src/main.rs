@@ -7,6 +7,7 @@
 mod answers;
 mod engine;
 mod files;
+mod leftovers;
 mod session;
 
 use std::borrow::Cow;
@@ -311,6 +312,10 @@ fn main() {
                 state.missing = session::engine_command(app.handle()).err();
             }
             app.manage(session);
+            // after ours is locked, and without making the start wait
+            std::thread::spawn(|| {
+                leftovers::sweep(&std::env::temp_dir(), std::time::SystemTime::now())
+            });
             Ok(())
         })
         .register_uri_scheme_protocol(SCHEME, |context, request| {

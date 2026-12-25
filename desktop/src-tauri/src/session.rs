@@ -17,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::answers::Answers;
 use crate::engine::{self, Engine, Event, FileEvent, Job, JobFile, Outcome, Status};
 use crate::files::{self, Outputs, Written};
+use crate::leftovers;
 
 struct Entry {
     id: String,
@@ -72,6 +73,9 @@ pub struct State {
     /// The report of the latest run that wrote one.
     last_report: Option<PathBuf>,
     closing: bool,
+    /// Held while the app lives, so that another start leaves `temp` alone. Before `temp`,
+    /// because Windows cannot delete the folder while it is open.
+    lock: Option<fs::File>,
     temp: Option<tempfile::TempDir>,
 }
 
@@ -80,14 +84,16 @@ pub struct Session(Mutex<State>);
 impl Session {
     pub fn new() -> io::Result<Session> {
         let mut builder = tempfile::Builder::new();
-        builder.prefix("pdfremedy-app-");
+        builder.prefix(leftovers::PREFIX);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
+        let temp = builder.tempdir()?;
         Ok(Session(Mutex::new(State {
-            temp: Some(builder.tempdir()?),
+            lock: leftovers::claim(temp.path()),
+            temp: Some(temp),
             ..State::default()
         })))
     }
@@ -517,6 +523,7 @@ impl State {
 
     pub fn delete_temp(&mut self) {
         self.page = None;
+        self.lock = None;
         self.temp = None;
     }
 
@@ -1301,6 +1308,18 @@ mod tests {
         assert!(!state.asked(None));
         assert_eq!(state.close_requested(), Step::Go);
         assert!(state.draft.is_some());
+    }
+
+    #[test]
+    fn the_temp_folder_is_locked_until_the_app_ends() {
+        let session = Session::new().unwrap();
+        let mut state = session.lock();
+        let folder = state.temp().unwrap().to_path_buf();
+        let other = fs::File::open(folder.join("lock")).unwrap();
+        assert!(other.try_lock().is_err());
+        state.delete_temp();
+        assert!(!folder.exists());
+        assert!(other.try_lock().is_ok());
     }
 
     #[test]
