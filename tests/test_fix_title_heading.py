@@ -130,6 +130,13 @@ def test_content_of_a_form_is_not_enough(tmp_path: Path) -> None:
     assert not _written(_run(doc.pdf, tmp_path))
 
 
+def test_content_that_does_not_say_what_it_is_is_not_enough(tmp_path: Path) -> None:
+    doc = _doc()
+    assert _written(_run(doc.pdf, tmp_path))
+    doc.elems[0].K = Array([0, Dictionary(MCID=1)])  # no /Type /MCR
+    assert not _written(_run(doc.pdf, tmp_path))
+
+
 @pytest.mark.parametrize("second", ["H1", "Title"])
 def test_two_main_headings_are_only_a_suggestion(tmp_path: Path, second: str) -> None:
     res = _run(_doc(tags=("H1", second)).pdf, tmp_path)

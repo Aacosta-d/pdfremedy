@@ -104,6 +104,8 @@ def _mcids(elem: Any, page: Any, page_one: tuple[int, int]) -> set[int]:
                 continue  # an annotation draws no text of the page
             page = _page_of(item, page)
             if kind != pikepdf.Name.MCR:
+                if get(item, "/MCID") is not None:
+                    raise _Unclear("marked content that does not say what it is")
                 walk.see(item)
                 walk.push(get(item, "/K"), page)
                 continue
