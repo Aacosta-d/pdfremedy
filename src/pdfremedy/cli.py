@@ -15,6 +15,7 @@ import stat
 import sys
 import tempfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -247,17 +248,38 @@ def _vera(path: Path) -> tuple[str | None, str | None, verapdf.VeraResult | None
         return exe, ver, None, str(e)
 
 
+_SMALL = 20 * 1024 * 1024
+"""Bytes of a file and its copy together up to which both are checked at the same time. Each
+check can take gigabytes of memory, and that grows with the file."""
+
+
+def _small(*files: Path) -> bool:
+    try:
+        return sum(f.stat().st_size for f in files) <= _SMALL
+    except OSError:
+        return False
+
+
 def _verify(file: Path, target: Path, changed: bool) -> report.Verification:
-    """Run veraPDF on the input and, if it changed, on the output."""
-    exe, ver, before, err = _vera(file)
+    """Run veraPDF on the input and, if it changed, on the output. Starting Java is most of the
+    time a small file takes, so for small files the two run at once."""
+    exe = verapdf.find()
     if exe is None:
         return report.Verification(False)
+    if changed and _small(file, target):
+        verapdf.version(exe)  # kept for both, or each would ask
+        with ThreadPoolExecutor(1) as pool:
+            other = pool.submit(_vera, target)
+            _, ver, before, err = _vera(file)
+            _, _, after, err_after = other.result()
+    else:
+        _, ver, before, err = _vera(file)
+        after, err_after = before, err
+        if changed and before is not None:
+            _, _, after, err_after = _vera(target)
     if before is None:
         return report.Verification(True, ver, error=err)
-    after: verapdf.VeraResult | None = before
-    if changed:
-        _, _, after, err = _vera(target)
-    return report.Verification(True, ver, before, after, err)
+    return report.Verification(True, ver, before, after, err_after)
 
 
 def _declare(

@@ -20,6 +20,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -243,6 +244,9 @@ class _OutOfMemory(Exception):
     pass
 
 
+_retrying = threading.Lock()  # two files may be checked at once, but not with 4 GB each
+
+
 def validate(
     path: Path | str, *, launcher: str | None = None, timeout: float = DEFAULT_TIMEOUT
 ) -> VeraResult:
@@ -259,7 +263,8 @@ def validate(
     except _OutOfMemory:
         pass
     try:
-        return _run(exe, p, RETRY_XMX, timeout)
+        with _retrying:
+            return _run(exe, p, RETRY_XMX, timeout)
     except _OutOfMemory as e:
         raise VeraError("veraPDF ran out of memory") from e
 
