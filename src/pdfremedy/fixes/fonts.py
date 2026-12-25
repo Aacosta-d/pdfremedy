@@ -122,6 +122,10 @@ def _is_embedded(descriptor: Any) -> bool:
     return any(get(descriptor, k) is not None for k in ("/FontFile", "/FontFile2", "/FontFile3"))
 
 
+# the tags of a long document are most of its objects, and no font is found through them
+_NO_FONTS = ("/Parent", "/StructTreeRoot")
+
+
 def _walk(root: Any) -> Iterator[Any]:
     """Every dictionary reachable from ``root``, each object once."""
     seen: set[tuple[int, int]] = set()
@@ -149,7 +153,7 @@ def _walk(root: Any) -> Iterator[Any]:
             return
         yield node
         with contextlib.suppress(Exception):  # a key that is not text
-            stack.extend(v for k, v in node.items() if k != "/Parent")
+            stack.extend(v for k, v in node.items() if k not in _NO_FONTS)
 
 
 @dataclass(frozen=True)
@@ -236,7 +240,15 @@ def _declared(font: Any) -> tuple[int, list[float]] | None:
     return first, cast("list[float]", numbers)
 
 
-def _plan(font: Any, name: str, used: Used | None) -> _Plan:
+def _form_fonts(pdf: pikepdf.Pdf) -> set[tuple[int, int]]:
+    """The fonts for text a person types in the form fields."""
+    fonts = get(get(get(pdf.Root, "/AcroForm"), "/DR"), "/Font")
+    if not is_dict(fonts):
+        return set()
+    return {f.objgen for f in (get(fonts, str(k)) for k in list(fonts.keys())) if is_dict(f)}
+
+
+def _plan(font: Any, name: str, used: Used | None, typed: bool) -> _Plan:
     subtype = _name(get(font, "/Subtype"))
     if subtype not in ("Type1", "TrueType"):
         raise _Leave(NOT_SIMPLE)
@@ -255,16 +267,18 @@ def _plan(font: Any, name: str, used: Used | None) -> _Plan:
 
     data = _data()
     ours: Mapping[str, float] = data["fonts"][key]["truetype" if truetype else "cff"]
-    # The codes that must fit: those the file shows or, when that is not known, all.
-    shown: set[int] | None = None
+    # The codes that must fit: those the file shows. When that is not known, or when the font
+    # may show others later (form fields, or nothing shown so far), also the whole encoding.
+    shown: set[int] = set()
     if used is not None and font.objgen != (0, 0):
-        shown = used.get(font.objgen, set())
+        shown = used.get(font.objgen, shown)
+    every = typed or not shown
     reads = dict(encoding)
     value = get(font, "/Encoding")
     if _name(get(value, "/BaseEncoding") if is_dict(value) else value) == "WinAnsiEncoding":
         for code in range(33, 256):  # WinAnsi shows a bullet for its unused codes
             reads.setdefault(code, "bullet")
-    needed = set(encoding) if shown is None else shown
+    needed = shown | set(encoding) if every else shown
     if any(reads.get(code) not in ours for code in needed):
         raise _Leave(MISSING_GLYPH)
 
@@ -280,7 +294,7 @@ def _plan(font: Any, name: str, used: Used | None) -> _Plan:
         wanted = {
             code: widths[code - first] if 0 <= code - first < len(widths) else missing
             for code in needed
-            if shown is not None or 0 <= code - first < len(widths)
+            if code in shown or 0 <= code - first < len(widths)
         }
     for code, width in wanted.items():
         if width is None or abs(ours[reads[code]] - width) > TOLERANCE:
@@ -439,10 +453,11 @@ class FontsPass:
     ZapfDingbats when the file did not include them (PDF/UA-1 7.21.4.1-1).
 
     Only simple fonts on a closed list of names are touched, and only when every code the file
-    shows (or, if that cannot be known, every code the encoding defines) has a glyph whose width
-    is the declared one. So no text moves. A /TrueType
-    font gets a TrueType program, a /Type1 font a CFF with the same glyph names, so each code
-    shows the character it showed. The dictionary keeps its name, encoding and widths.
+    shows has a glyph whose width is the declared one. For the fonts of form fields, for those
+    that show nothing yet and when the codes are not known, every code of the encoding must fit.
+    So no text moves. A /TrueType font gets a TrueType program, a /Type1 font a CFF with the same
+    glyph names, so each code shows the character it showed. The dictionary keeps its
+    name, encoding and widths.
     """
 
     name: ClassVar[str] = "fonts"
@@ -453,6 +468,7 @@ class FontsPass:
         missing = list(_missing_fonts(pdf))
         if not missing:
             return PassResult()
+        typed = _form_fonts(pdf)
         used = used_codes(pdf)
         writer = _Writer(pdf)
         embedded: dict[str, None] = {}
@@ -462,7 +478,7 @@ class FontsPass:
             unused = used is not None and font.objgen != (0, 0) and not used.get(font.objgen)
             shown = name[:MAX_NAME]
             try:
-                plan = _plan(font, name, used)
+                plan = _plan(font, name, used, font.objgen in typed)
                 writer.embed(plan)
                 embedded[shown] = None
             except _Leave as why:

@@ -18,39 +18,60 @@ from pdfremedy.fixes._util import get, inherited, is_dict
 MAX_STREAM_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_STREAMS = 100_000
-MAX_INSTRUCTIONS = 5_000_000
+MAX_INSTRUCTIONS = 500_000  # about 25 seconds
+MAX_ENTRIES = 500_000  # names looked up in resource dictionaries
 MAX_STATE = 256  # q nesting
 
 _OPERATORS = "q Q Tf Tj TJ ' \" gs"
 
 Used = dict[tuple[int, int], set[int]]
+# Which resources a stream sees: their object number or, for a direct dictionary, its owner.
+Where = tuple[str, int, int]
+NOTHING: Where = ("nothing", 0, 0)
 
 
 class _Unknown(Exception):
     pass
 
 
+def _where(resources: Any, owner: Any) -> Where:
+    if resources.objgen != (0, 0):
+        return ("resources", *resources.objgen)
+    return ("owner", *owner.objgen)
+
+
 class _Reader:
     def __init__(self) -> None:
         self.used: Used = {}
-        self.todo: list[tuple[Any, Any]] = []  # (content, resources)
-        self.seen: set[tuple[tuple[int, int], tuple[int, int]]] = set()
-        self.listed: set[tuple[int, int]] = set()  # resource dictionaries already queued
+        self.todo: list[tuple[Any, Any, Where]] = []  # (content, resources, where)
+        self.seen: set[tuple[tuple[int, int], Where]] = set()
+        self.listed: set[Where] = set()  # resource dictionaries already queued
+        self.type3: set[tuple[tuple[int, int], Where]] = set()  # fonts already queued
         self.bytes = 0
         self.streams = 0
         self.instructions = 0
+        self.entries = 0
 
-    def queue(self, content: Any, resources: Any) -> None:
+    def queue(self, content: Any, resources: Any, where: Where) -> None:
         if not isinstance(content, pikepdf.Stream):
             return
         own = get(content, "/Resources")
-        resources = own if is_dict(own) else resources
-        where = resources.objgen if is_dict(resources) else (0, 0)
+        if is_dict(own):
+            resources, where = own, _where(own, content)
         key = (content.objgen, where)
         if key in self.seen:
             return
         self.seen.add(key)
-        self.todo.append((content, resources))
+        self.todo.append((content, resources, where))
+
+    def names(self, table: Any) -> list[str]:
+        if not is_dict(table):
+            return []
+        names = [str(key) for key in table.keys()]  # noqa: SIM118
+        self.entries += len(names)
+        if self.entries > MAX_ENTRIES:
+            raise _Unknown
+        return names
 
     def size(self, stream: Any) -> None:
         self.streams += 1
@@ -59,38 +80,49 @@ class _Reader:
         if size > MAX_STREAM_BYTES or self.bytes > MAX_TOTAL_BYTES or self.streams > MAX_STREAMS:
             raise _Unknown
 
-    def resources(self, resources: Any) -> None:
+    def resources(self, resources: Any, where: Where) -> None:
         """Queue what the resources can draw."""
-        if is_dict(resources) and resources.objgen != (0, 0):
-            if resources.objgen in self.listed:
-                return
-            self.listed.add(resources.objgen)
+        if where in self.listed:
+            return
+        self.listed.add(where)
         for kind in ("/XObject", "/Pattern", "/Font", "/ExtGState"):
             table = get(resources, kind)
-            if not is_dict(table):
-                continue
-            for key in list(table.keys()):
-                obj = get(table, str(key))
+            for key in self.names(table):
+                obj = get(table, key)
                 if kind == "/XObject" and get(obj, "/Subtype") != pikepdf.Name.Form:
                     continue
                 if kind == "/Font":
-                    glyphs = get(obj, "/CharProcs")
-                    own = get(obj, "/Resources")
-                    if is_dict(glyphs):
-                        for glyph in list(glyphs.keys()):
-                            self.queue(get(glyphs, str(glyph)), own if is_dict(own) else resources)
+                    self.glyphs(obj, resources, where)
                 elif kind == "/ExtGState":
-                    self.queue(get(get(obj, "/SMask"), "/G"), resources)
+                    self.queue(get(get(obj, "/SMask"), "/G"), resources, where)
                 else:
-                    self.queue(obj, resources)
+                    self.queue(obj, resources, where)
 
-    def show(self, font: Any, text: Any) -> None:
-        if not isinstance(text, pikepdf.String):
+    def glyphs(self, font: Any, resources: Any, where: Where) -> None:
+        """Queue the glyphs of a Type3 font."""
+        glyphs = get(font, "/CharProcs")
+        if not is_dict(glyphs):
+            return
+        own = get(font, "/Resources")
+        if is_dict(own) and (own.objgen != (0, 0) or font.objgen != (0, 0)):
+            resources, where = own, _where(own, font)
+        elif is_dict(own):
+            raise _Unknown  # nothing tells these resources from others
+        if font.objgen != (0, 0):
+            if (font.objgen, where) in self.type3:
+                return
+            self.type3.add((font.objgen, where))
+        for glyph in self.names(glyphs):
+            self.queue(get(glyphs, glyph), resources, where)
+
+    def show(self, font: Any, items: Any) -> None:
+        codes = {code for text in items if isinstance(text, pikepdf.String) for code in bytes(text)}
+        if not codes:
             return
         if font is None:
             raise _Unknown  # the font was set by whatever draws this stream
         if font.objgen != (0, 0):
-            self.used.setdefault(font.objgen, set()).update(bytes(text))
+            self.used.setdefault(font.objgen, set()).update(codes)
 
     def read(self, content: Any, resources: Any) -> None:
         font: Any = None
@@ -113,14 +145,14 @@ class _Reader:
                 if isinstance(chosen, pikepdf.Array) and len(chosen) == 2:
                     font = chosen[0]
             elif op in ("Tj", "'", '"') and operands:
-                self.show(font, operands[-1])
+                self.show(font, operands[-1:])
             elif op == "TJ" and operands and isinstance(operands[0], pikepdf.Array):
-                for item in operands[0]:
-                    self.show(font, item)
+                self.show(font, operands[0])
 
     def document(self, pdf: pikepdf.Pdf) -> None:
         for page in pdf.pages:
             resources = inherited(page.obj, "/Resources")
+            where = _where(resources, page.obj) if is_dict(resources) else NOTHING
             contents = get(page.obj, "/Contents")
             parts = list(contents) if isinstance(contents, pikepdf.Array) else [contents]
             before = self.bytes
@@ -131,22 +163,22 @@ class _Reader:
                 raise _Unknown
             # a page is one stream of instructions, however many parts it has
             self.read(page, resources)
-            self.resources(resources)
+            self.resources(resources, where)
             annots = get(page.obj, "/Annots")
             for annot in list(annots) if isinstance(annots, pikepdf.Array) else []:
                 appearance = get(annot, "/AP")
                 for key in ("/N", "/R", "/D"):
                     found = get(appearance, key)
                     if isinstance(found, pikepdf.Stream):
-                        self.queue(found, None)
+                        self.queue(found, None, NOTHING)
                     elif is_dict(found):
                         for state in list(found.keys()):
-                            self.queue(get(found, str(state)), None)
+                            self.queue(get(found, str(state)), None, NOTHING)
         while self.todo:
-            content, resources = self.todo.pop()
+            content, resources, where = self.todo.pop()
             self.size(content)
             self.read(content, resources)
-            self.resources(resources)
+            self.resources(resources, where)
 
 
 def used_codes(pdf: pikepdf.Pdf) -> Used | None:

@@ -12,7 +12,8 @@ from pikepdf import Array, Dictionary, Name
 
 from pdfremedy.core.model import PassResult
 from pdfremedy.core.pipeline import run_pipeline
-from pdfremedy.fixes import REGISTRY
+from pdfremedy.fixes import REGISTRY, _fontuse
+from pdfremedy.fixes._fontuse import used_codes
 from pdfremedy.fixes.fonts import FontsPass
 
 
@@ -459,3 +460,88 @@ def test_a_missing_font_that_shows_nothing_is_not_reported(tmp_path: Path) -> No
     assert not res.pending and not res.changes
     res, _ = run(one_page(make, show(65)), tmp_path)
     assert res.pending
+
+
+def delta(pdf: pikepdf.Pdf, base: str = "Helvetica-Bold") -> pikepdf.Object:
+    """A font whose code 129 has no glyph in the free font."""
+    names = Dictionary(BaseEncoding=Name.WinAnsiEncoding, Differences=Array([129, Name("/Delta1")]))
+    return font(pdf, base, Encoding=names)
+
+
+def test_form_without_resources_is_read_for_each_page(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    form = pdf.make_stream(show(129).encode(), Type=Name.XObject, Subtype=Name.Form)
+    for make in (lambda: font(pdf, Encoding=Name.WinAnsiEncoding), lambda: delta(pdf)):
+        page = add_page(pdf, "/X Do")
+        page.Resources.Font.F1 = make()
+        page.Resources.XObject = Dictionary(X=form)
+    assert all(p.Resources.objgen == (0, 0) for p in pdf.pages)
+    res, out = run(pdf, tmp_path)
+    assert key_of(out.pages[0].Resources.Font.F1) == "/FontFile3"
+    assert key_of(out.pages[1].Resources.Font.F1) is None
+    assert "Helvetica-Bold" in res.pending[0].message
+
+
+@pytest.mark.parametrize("shown", [False, True])
+def test_form_font_must_fit_what_a_person_can_type(tmp_path: Path, shown: bool) -> None:
+    pdf = one_page(delta if shown else font)
+    typed = f1(pdf) if shown else delta(pdf)
+    pdf.Root.AcroForm = Dictionary(Fields=Array(), DR=Dictionary(Font=Dictionary(Helv=typed)))
+    res, out = run(pdf, tmp_path)
+    assert key_of(out.Root.AcroForm.DR.Font.Helv) is None
+    assert len(res.pending) == int(shown)  # one that shows nothing is no news
+
+
+def test_unused_font_with_other_widths_is_left_alone(tmp_path: Path) -> None:
+    pdf = one_page(font)
+    odd = widths(65, 100, 100)
+    pdf.pages[0].Resources.Font.F2 = font(
+        pdf, "Arial", "TrueType", Encoding=Name.WinAnsiEncoding, **odd
+    )
+    res, out = run(pdf, tmp_path)
+    assert key_of(out.pages[0].Resources.Font.F2) is None
+    assert not res.pending
+
+
+def type3(pdf: pikepdf.Pdf, glyphs: int) -> pikepdf.Object:
+    glyph = pdf.make_stream(b"0 0 d0")
+    procs = Dictionary({f"/g{i}": glyph for i in range(glyphs)})
+    return pdf.make_indirect(
+        Dictionary(Type=Name.Font, Subtype=Name.Type3, CharProcs=procs, Resources=Dictionary())
+    )
+
+
+def test_type3_glyphs_are_listed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_fontuse, "MAX_ENTRIES", 1000)
+    pdf = one_page(font)
+    shared = type3(pdf, 200)
+    forms = Dictionary()
+    for i in range(50):
+        own = Dictionary(Font=Dictionary(T=shared))
+        forms[f"/X{i}"] = pdf.make_stream(b"", Subtype=Name.Form, Resources=own)
+    pdf.pages[0].Resources.XObject = forms
+    assert used_codes(pdf) == {f1(pdf).objgen: {65, 66}}
+
+
+def test_too_many_names_means_not_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_fontuse, "MAX_ENTRIES", 100)
+    pdf = one_page(font)
+    pdf.pages[0].Resources.Font.T = type3(pdf, 200)
+    assert used_codes(pdf) is None
+
+
+def test_form_that_draws_itself_ends() -> None:
+    pdf = one_page(font, "/X Do")
+    form = pdf.make_stream(show(67).encode() + b" /X Do", Subtype=Name.Form)
+    pdf.pages[0].Resources.XObject = Dictionary(X=form)
+    assert used_codes(pdf) == {f1(pdf).objgen: {67}}
+
+
+def test_form_font_must_also_fit_what_is_shown(tmp_path: Path) -> None:
+    def make(p: pikepdf.Pdf) -> Any:
+        return font(p, Encoding=Name.WinAnsiEncoding, **widths(65, 667))
+
+    pdf = one_page(make, show(66))  # outside the widths
+    pdf.Root.AcroForm = Dictionary(Fields=Array(), DR=Dictionary(Font=Dictionary(Helv=f1(pdf))))
+    res, _ = run(pdf, tmp_path)
+    assert "other letter widths" in res.pending[0].message
