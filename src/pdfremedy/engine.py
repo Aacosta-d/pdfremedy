@@ -389,7 +389,11 @@ def _fix(job: Job, events: _Events) -> None:
     names = _names(job.files)
     shas: dict[str, str | None] = {}
     outcomes: list[folder.FileOutcome] = []
-    with _TwoTries(passes) as worker, isolated.Worker([PdfUaIdPass()]) as declarer:
+    with (
+        verapdf.kept_open(),
+        _TwoTries(passes) as worker,
+        isolated.Worker([PdfUaIdPass()]) as declarer,
+    ):
         for index, (f, name) in enumerate(zip(job.files, names, strict=True), 1):
             cancel.check()
             events.send("start", id=f.id, index=index, total=len(job.files))

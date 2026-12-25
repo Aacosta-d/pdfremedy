@@ -178,7 +178,6 @@ def test_the_form_shows_the_title_and_offers_to_keep_it() -> None:
     assert 'id="f1-title" maxlength="200" value=""' in html
 
 
-@pytest.mark.xfail(reason="cli.py does not pass the doubt on to the form yet", strict=True)
 def test_review_asks_about_a_doubtful_title(tmp_path: Path) -> None:
     out = tmp_path / "review.html"
     invoke("review", doc(tmp_path, "namechange"), "-o", out)

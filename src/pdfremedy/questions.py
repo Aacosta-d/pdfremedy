@@ -31,6 +31,7 @@ ORDER_SIDE = 1100  # pixels of the page picture of a reading-order question
 # the thinnest wide thing that was not a line.
 LINE_THICKNESS = 5.0
 LINE_RATIO = 20.0  # times longer than thick
+LINE_LENGTH = 72.0  # points: a shorter one can strike out or underline a word
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,7 @@ def _is_line(renderer: Renderer, figure: Figure) -> bool:
         return False
     x0, y0, x1, y1 = _union([r for p, mcid in figure.content for r in renderer.boxes(p)[mcid]])
     thick, long = sorted((x1 - x0, y1 - y0))
-    return thick <= LINE_THICKNESS and long >= LINE_RATIO * max(thick, 1.0)
+    return thick <= LINE_THICKNESS and long >= max(LINE_LENGTH, LINE_RATIO * thick)
 
 
 def _shows_text(tree: Tree, figure: Figure) -> bool:
