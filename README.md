@@ -15,7 +15,7 @@ Status: pre-alpha. It is not on PyPI yet, and there are no installers to downloa
 
 Drop PDFs or a folder on the window, press Fix, answer the questions and open the corrected copies.
 The app brings everything it needs, veraPDF included. You do not have to install Python or Java, and
-it makes no network connections. The installer is about 150 MB and takes about 260 MB once installed.
+it makes no network connections. The installer is about 135 MB and takes about 260 MB once installed.
 
 Until there are installers, you can [build it](desktop/README.md). It has been run on Linux; the
 Windows and macOS builds have not been tried by a person.
@@ -95,8 +95,9 @@ pdfremedy does not do.
 Counting every failed check, the drop is 40.4% without the unknown-language rule, and 25.8% if the
 five longest files are left out too. With that rule it is 90.4%, but one file accounts for 40% of
 all failed checks. 11 of the 50 untagged PDFs that contain text get basic tags; the others are left
-alone because their reading order cannot be proven. In 7 of those the form can ask a person for it. The figures for two catalogs of more than 2,000
-pages come from an earlier run. The data of each run is in [bench/results](bench/results/).
+alone because their reading order cannot be proven. In 7 of those the form can ask a person for it.
+The figures for two catalogs of more than 2,000 pages come from an earlier run. The data of each run
+is in [bench/results](bench/results/).
 
 ## What it does not do
 

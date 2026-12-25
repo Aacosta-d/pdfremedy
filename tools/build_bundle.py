@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.metadata as md
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -134,6 +135,10 @@ def verapdf() -> None:
         *("--strip-debug", "--no-header-files", "--no-man-pages", "--compress", "zip-9"),
         *("--output", out / "java"),
     )
+    # jlink makes the licences read-only, and Tauri could not copy over them in a second build
+    for path in (out / "java").rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            path.chmod(path.stat().st_mode | stat.S_IWUSR)
     full = tool.with_name(java.name)  # the installer needs more modules than veraPDF does
     setup_verapdf.put_verapdf(full, out, print)
     with (out / "SOURCE.txt").open("a", encoding="utf-8") as f:
