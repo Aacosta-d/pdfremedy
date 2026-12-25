@@ -14,7 +14,7 @@ import pikepdf
 
 from pdfremedy.answers import MAX_FIGURES
 from pdfremedy.core.model import Context, PassResult
-from pdfremedy.fixes import _figtext, _pdfminer, _title
+from pdfremedy.fixes import _figtext, _heading, _pdfminer, _title
 from pdfremedy.fixes._bounds import Bounds, bounds_of
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._figures import Figure, Tree, find_figures
@@ -70,7 +70,8 @@ def _suggestion(pdf: pikepdf.Pdf, ctx: Context) -> str | None:
         if bounds_of(pdf, ctx).problem([0]) is not None:
             return None
         lines, height = _pdfminer.first_page_lines(ctx.source)
-        return _title.pick_candidate(lines, height, ctx.source.stem)
+        candidate = _title.pick_candidate(lines, height, ctx.source.stem)
+        return _heading.suggestion(pdf, ctx, candidate)
     except Exception:
         return None
 

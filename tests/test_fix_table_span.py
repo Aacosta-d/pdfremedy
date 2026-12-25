@@ -35,9 +35,8 @@ def span_of(cell: Any) -> list[int]:
     return [int(i.ColSpan) for i in items if isinstance(i, Dictionary) and "/ColSpan" in i]
 
 
-@pytest.mark.parametrize("tag", ["D", "H"])
-def test_title_and_divider_rows_get_a_span(tmp_path: Path, tag: str) -> None:
-    doc = Doc([[f"{tag}:Title"], BODY[0], [f"{tag}:Spring"], BODY[1]])
+def test_title_and_divider_rows_get_a_span(tmp_path: Path) -> None:
+    doc = Doc([["D:Title"], BODY[0], ["D:Spring"], BODY[1]])
     res, pdf, _ = run(doc, tmp_path)
     assert [(n.message, n.page) for n in res.changes] == [
         ("Set /ColSpan on 2 cell(s) that fill a row, in 1 table(s).", 1)
@@ -46,6 +45,36 @@ def test_title_and_divider_rows_get_a_span(tmp_path: Path, tag: str) -> None:
     for row in (0, 2):
         assert span_of(cells(pdf, row)[0]) == [3]
     assert "/A" not in cells(pdf, 1)[0]
+
+
+HEADERS = ["H:Term", "H:Days", "H:Room"]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # a header on a divider row, on a footnote row, or in the middle of the table:
+        # table-scope sets no scopes, so the widened table would fail 7.5-1
+        [HEADERS, BODY[0], ["H:Spring"], BODY[1]],
+        [HEADERS, *BODY, ["H:N/A means none"]],
+        [["D:Title"], BODY[0], ["D:x", "H:y", "D:z"], BODY[1]],
+    ],
+)
+def test_no_table_that_would_start_to_fail_7_5_1(tmp_path: Path, rows: list[list[str]]) -> None:
+    res, pdf, path = run(Doc(rows), tmp_path)
+    assert res == PassResult()
+    with pikepdf.open(path) as before:
+        for new, old in zip(pdf.objects, before.objects, strict=True):
+            assert repr(new) == repr(old)
+
+
+def test_headers_that_have_their_scope_need_nothing_from_table_scope(tmp_path: Path) -> None:
+    # table-scope would refuse a header on a divider row, but with a scope 7.5-1 passes
+    doc = Doc([HEADERS, BODY[0], ["H:Spring"], BODY[1]])
+    for cell in [*doc.cells[0], *doc.cells[2]]:
+        cell.A = Dictionary(O=Name.Table, Scope=Name.Column)
+    res, _, _ = run(doc, tmp_path)
+    assert res.changed
 
 
 def test_second_run_changes_nothing(tmp_path: Path) -> None:

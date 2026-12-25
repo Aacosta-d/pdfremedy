@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any, ClassVar
 
 import pikepdf
@@ -14,44 +15,39 @@ from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._structtree import kids_of, plain_int
 from pdfremedy.fixes._util import get, is_dict, struct_root
 from pdfremedy.fixes.table_scope import (
-    _STANDARD,  # pyright: ignore[reportPrivateUsage]
     MAX_SPAN,
-    _Cell,  # pyright: ignore[reportPrivateUsage]
-    _Held,  # pyright: ignore[reportPrivateUsage]
-    _page_of,  # pyright: ignore[reportPrivateUsage]
-    _Pages,  # pyright: ignore[reportPrivateUsage]
-    _Tree,  # pyright: ignore[reportPrivateUsage]
+    STANDARD_ROLES,
+    Cell,
+    Held,
+    Pages,
+    Tree,
+    decide,
+    fails,
+    page_of,
 )
 
 _SPANS = ("/ColSpan", "/RowSpan")
 
 
-class _SpanTree(_Tree):
-    """:class:`table_scope._Tree`, stricter about rows and spans, and able to try a table with
-    some cells widened before anything is written."""
+class _SpanTree(Tree):
+    """:class:`table_scope.Tree`, stricter about rows and spans."""
 
-    def __init__(self, root: Any) -> None:
-        super().__init__(root)
-        self.wide: dict[tuple[int, int], int] = {}
-
-    def cells(self, row: Any, group: int, *, in_head: bool = False) -> list[_Cell]:
+    def cells(self, row: Any, group: int, *, in_head: bool = False) -> list[Cell]:
         for item in kids_of(row):
             self.spend()
             kind = get(item, "/Type")
             if not is_dict(item) or kind in (pikepdf.Name.MCR, pikepdf.Name.OBJR):
-                raise _Held("a row has content outside its cells")
+                raise Held("a row has content outside its cells")
         return super().cells(row, group, in_head=in_head)
 
     def span(self, elem: Any, key: str) -> int:
-        if key == "/ColSpan" and elem.objgen in self.wide:
-            return self.wide[elem.objgen]
         own, classes = self.sources(elem)
         for source in [*own, *classes]:
-            # veraPDF skips attribute streams and looks inside nested arrays; _Tree does not
+            # veraPDF skips attribute streams and looks inside nested arrays; Tree does not
             if isinstance(source, pikepdf.Array) or (
                 isinstance(source, pikepdf.Stream) and any(k in source for k in _SPANS)
             ):
-                raise _Held("a cell has attributes that cannot be read")
+                raise Held("a cell has attributes that cannot be read")
         return super().span(elem, key)
 
     def sources(self, elem: Any) -> tuple[list[Any], list[Any]]:
@@ -89,7 +85,7 @@ class _SpanTree(_Tree):
         return False
 
 
-def _wide_cells(tree: _SpanTree, rows: list[list[_Cell]]) -> tuple[int, list[_Cell]]:
+def _wide_cells(tree: _SpanTree, rows: list[list[Cell]]) -> tuple[int, list[Cell]]:
     """The width of the table and the lone cells to widen to it. No cells: leave the table."""
     reached = [0] * len(rows)  # columns a row gets from row spans above it
     own = [0] * len(rows)
@@ -119,6 +115,35 @@ def _wide_cells(tree: _SpanTree, rows: list[list[_Cell]]) -> tuple[int, list[_Ce
     if not all(tree.has_content(c.elem) for c in cells):
         return 0, []
     return width, cells
+
+
+@dataclass
+class _Plan:
+    table: Any
+    rows: list[list[Cell]]
+    cells: list[Cell]  # the lone cells
+    width: int
+    page: int
+    content: list[list[tuple[int, int]]]  # the (page index, MCID) pairs of each lone cell
+    fails_75: bool  # once widened
+
+
+def _without_new_7_5_1(
+    pdf: pikepdf.Pdf, ctx: Context, root: Any, plans: list[_Plan]
+) -> list[_Plan]:
+    """The plans that trade no failure for another. veraPDF does not test 7.5-1 on an
+    irregular table, so a widened one has to pass it, or ``table-scope`` has to give it the
+    scopes: asked here with the cells widened and nothing written."""
+    if not any(p.fails_75 for p in plans):
+        return plans
+    tree = Tree(root)
+    tree.wide = {c.elem.objgen: p.width for p in plans for c in p.cells}
+    try:
+        accepted = {found.table.objgen for found in decide(pdf, ctx, tree, root)[0]}
+    except ScanLimit:
+        accepted = set[tuple[int, int]]()
+    accepted.discard((0, 0))  # tables that are not separate objects cannot be told apart
+    return [p for p in plans if not p.fails_75 or p.table.objgen in accepted]
 
 
 def _with_col_span(elem: Any, span: int) -> None:
@@ -164,7 +189,7 @@ def _holding_values(
         for glyph in page.glyphs:
             if glyph.mcid is not None and not glyph.blank:
                 key = (index, glyph.mcid)
-                letters[key] = letters.get(key, False) or glyph.letter
+                letters[key] = letters.get(key, False) or any(c.isalpha() for c in glyph.text)
     out: list[bool] = []
     for items in cells:
         shown = [letters[i] for i in items if i in letters]
@@ -178,7 +203,8 @@ class TableSpanPass:
     A table is changed only if every other row covers the same N >= 2 columns, there are at
     least two such rows and they are half the table or more, with the lone cells widened to N
     the table is a full grid, and no lone cell shows text without a letter (a number that
-    belongs to one column). Otherwise nothing in it is changed. No note is left for a
+    belongs to one column). The widened table must also pass 7.5-1, or be one that
+    ``table-scope`` gives its scopes. Otherwise nothing in it is changed. No note is left for a
     table that stays irregular: veraPDF rejects it, and ``table-scope`` reports the ones it
     cannot work on.
     """
@@ -191,14 +217,13 @@ class TableSpanPass:
         if root is None:
             return PassResult()
         tree = _SpanTree(root)
-        pages = _Pages(pdf, ctx).index
+        pages = Pages(pdf, ctx).index
         numbers = {og: n + 1 for og, n in pages.items()}
-        # cells, width, page, and the (page index, MCID) pairs of each cell
-        plan: list[tuple[list[_Cell], int, int, list[list[tuple[int, int]]]]] = []
+        plans: list[_Plan] = []
         try:
             used: Counter[tuple[int, int]] = Counter()
             renamed = {name for name, to in tree.roles.items() if name != to}
-            if renamed & _STANDARD:
+            if renamed & STANDARD_ROLES:
                 return PassResult()
             for table in tree.tables(root):
                 try:
@@ -211,10 +236,11 @@ class TableSpanPass:
                         continue
                     for cell in cells:
                         if any("/ColSpan" in s for s in tree.sources(cell.elem)[1] if is_dict(s)):
-                            raise _Held("a lone cell takes its /ColSpan from a class")
+                            raise Held("a lone cell takes its /ColSpan from a class")
                         tree.wide[cell.elem.objgen] = width
                     try:
                         tree.place(rows)  # raises unless the widened table is a full grid
+                        fails_75 = fails(tree, rows)
                     finally:
                         tree.wide.clear()
                     every = [c for row in rows for c in row]
@@ -222,22 +248,26 @@ class TableSpanPass:
                         [(pages[pg], m) for pg, m in tree.content(c.elem) if pg in pages]
                         for c in cells
                     ]
-                    plan.append((cells, width, _page_of(numbers, table.elem, every), content))
-                except _Held:
+                    page = page_of(numbers, table.elem, every)
+                    plans.append(_Plan(table.elem, rows, cells, width, page, content, fails_75))
+                except Held:
                     continue
         except ScanLimit:
             return PassResult()  # table-scope reads the same tree and says so
+        values = iter(_holding_values(pdf, ctx, [items for p in plans for items in p.content]))
+        kept: list[_Plan] = []
+        for plan in plans:
+            if any([next(values) for _ in plan.content]):
+                continue
+            if any(c.elem.objgen == (0, 0) or used[c.elem.objgen] > 1 for c in plan.cells):
+                continue
+            kept.append(plan)
         done: dict[int, list[int]] = {}  # page (0: unknown) to [cells, tables]
-        values = iter(_holding_values(pdf, ctx, [items for p in plan for items in p[3]]))
-        for cells, width, page, content in plan:
-            if any([next(values) for _ in content]):
-                continue
-            if any(c.elem.objgen == (0, 0) or used[c.elem.objgen] > 1 for c in cells):
-                continue
-            for cell in cells:
-                _with_col_span(cell.elem, width)
-            count = done.setdefault(page, [0, 0])
-            count[0] += len(cells)
+        for plan in _without_new_7_5_1(pdf, ctx, root, kept):
+            for cell in plan.cells:
+                _with_col_span(cell.elem, plan.width)
+            count = done.setdefault(plan.page, [0, 0])
+            count[0] += len(plan.cells)
             count[1] += 1
         return PassResult(
             tuple(

@@ -121,26 +121,32 @@ It changes a table only if all of this holds:
 - each lone cell has content, no `/ColSpan` or `/RowSpan` above 1, no row span reaching into its
   row, and no `/ColSpan` from a class;
 - with those cells widened to N the table is a full grid;
-- no lone cell shows text without a letter.
+- no lone cell shows text without a letter;
+- the widened table passes 7.5-1 as veraPDF counts it, or `table-scope` gives it its scopes.
 
 Otherwise nothing in the table changes. Attribute objects are copied before they are edited.
 
-The last condition is there because of real files. Before it, the pass also widened totals and
+The rule about letters is there because of real files. Before it, the pass also widened totals and
 counts such as `72` or `0` that stood under their own column, with the empty cells beside them
 missing from the tags. Widening those says the number belongs to every column.
 
+The rule about 7.5-1 is there because veraPDF does not test it on an irregular table, so widening
+one can make it start to fail. The project does not trade one failure for another. The pass does
+not judge the headers itself: it runs the decision of `table-scope` with the cells widened and
+nothing written. A table that needs those scopes is only repaired if `table-scope` runs after,
+so skipping that pass while keeping this one can leave 7.5-1 failures.
+
 ### Data
 
-325 PDFs of up to 400 pages: 40 cells in 23 tables of 9 files. Each changed row was drawn on its
-page and looked at, and the cell covers the row in all of them. 821f27be, b4bf62f1, cd143a03,
-727f1df5, 896ce4bf and d827fca1 stop failing 7.2-42 and 7.2-43. 33a5e343, 7fdc0665 and f449afe8
-fail them less.
+325 PDFs of up to 400 pages: 22 cells in 17 tables of 6 files (727f1df5, 7fdc0665, 821f27be,
+cd143a03, d827fca1, f449afe8). Before the rule about 7.5-1 it was 40 cells in 23 tables, and each
+of those 40 rows was drawn on its page and looked at on 2026-12-25; the cell covers the row in all
+of them. The 22 are among them. 727f1df5, 821f27be, cd143a03 and d827fca1 stop failing 7.2-42 and
+7.2-43, and d827fca1 stops failing 7.5-1. 7fdc0665 and f449afe8 fail 7.2-42 or 7.2-43 less. No
+rule fails more often in any of the six.
 
-veraPDF does not test 7.5-1 on an irregular table, so a repaired table can start to fail it. That
-happens when `table-scope` cannot set the scopes, mostly because of a `TH` on a divider row or a
-footnote in the middle or end of the table. b4bf62f1 and 33a5e343 go from 0 to 2 failures of
-7.5-1, 896ce4bf stays at 2 and d827fca1 goes from 2 to 0. The headers in those tables had no
-scope before and have none now.
+33a5e343, 896ce4bf and b4bf62f1 are left as they were. Their divider or footnote rows are tagged
+`TH` where `table-scope` cannot give a scope.
 
 ### Limits
 

@@ -318,6 +318,16 @@ def test_missing_entry_is_added_then_wrapped(tmp_path: Path) -> None:
     ]
 
 
+def test_parent_tree_with_nothing_in_it(tmp_path: Path) -> None:
+    doc = StructDoc(TEXT, [0, 1])
+    doc.reference_link(OVER_TEXT, key=1)
+    doc.flush()
+    del doc.root.ParentTree["/Nums"]
+    res, pdf = run(doc, tmp_path)
+    assert role(parent_tree(pdf)[1]) == "/Link"
+    assert len(res.changes) == 2
+
+
 def test_missing_entry_with_a_link_parent_is_only_added(tmp_path: Path) -> None:
     doc = StructDoc(TEXT, [0, 1])
     doc.reference_link(OVER_TEXT, key=1, tag="Link")
