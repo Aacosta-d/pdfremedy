@@ -28,6 +28,7 @@ MAX_SHOWN_TITLE = 200
 # Plain-language names for what each pass does. Unknown passes fall back to their own name.
 FIXED = {
     "lang": "Set the document language",
+    "heading-levels": "Renumbered headings so that no level is skipped",
     "title": "Fixed the document title",
     "marked": "Marked the document as tagged",
     "tabs-order": "Set the tab order on pages with links or form fields",
@@ -45,6 +46,7 @@ FIXED = {
 }
 PERSON = {
     "lang": "Document language",
+    "heading-levels": "Heading levels",
     "title": "Document title",
     "marked": "Tagging",
     "tabs-order": "Tab order",

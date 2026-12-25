@@ -118,7 +118,7 @@ def _mcids(elem: Any, page: Any, page_one: tuple[int, int]) -> set[int]:
     return found
 
 
-def _text(glyphs: list[_mcidtext.Glyph]) -> str:
+def text_of(glyphs: list[_mcidtext.Glyph]) -> str:
     """The characters in drawing order, with a space at each gap or new line."""
     out: list[str] = []
     last: tuple[float, float] | None = None  # the end and the middle of the character before
@@ -153,7 +153,7 @@ def only_heading(pdf: pikepdf.Pdf, ctx: Context) -> Heading | None:
         if read is None:
             return None
         mine = [g for g in read.glyphs if g.mcid in mcids]
-        text = _text(mine)
+        text = text_of(mine)
         if not text:
             return None
         largest = max(g.size for g in read.glyphs if not g.blank)

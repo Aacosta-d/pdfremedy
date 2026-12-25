@@ -108,8 +108,9 @@ The data of each run is in [bench/results](bench/results/).
 
 Passing the automated checks does not make a file accessible, and pdfremedy does not claim WCAG or
 ADA compliance. A person still has to check the reading order, the tables and whether each
-description says the right thing. It does not embed missing fonts other than the standard ones above,
-fix heading levels or repair irregular tables. Signed and password-protected files are rejected.
+description says the right thing. It does not embed missing fonts other than the standard ones above
+or repair irregular tables. It renumbers headings only when a document never uses some level (H2 and
+H3 with no H1, say); other skipped levels stay. Signed and password-protected files are rejected.
 
 ## More
 
