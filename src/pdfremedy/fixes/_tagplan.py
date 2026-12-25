@@ -258,7 +258,8 @@ def _xobjects(instructions: list[Any], resources: Any) -> list[_Drawn]:
             out.append(_Drawn(index, "image", _unit_box(ctm)))
             continue
         op = str(instr.operator)
-        ops = list(instr.operands)
+        # reading the operands is slow, and most instructions are of no interest here
+        ops = list(instr.operands) if op in ("cm", "Do") else []
         if op == "q":
             stack.append(ctm)
         elif op == "Q":
