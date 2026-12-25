@@ -254,19 +254,25 @@ class _Growing:
 
     def __init__(self) -> None:
         self.segs: list[_Segment] = []
-        self.x1 = -math.inf
+        self.x1: float | None = None
         self.bases: list[float] = []  # sorted
+        self.unsorted: list[float] = []
+        self.unsortable = False  # a base is not a number
         self.sizes: Counter[float] = Counter()
 
     def add(self, seg: _Segment, solid: list[Ch]) -> None:
         self.segs.append(seg)
         for c in solid:
-            self.x1 = max(self.x1, c.x1)
+            self.x1 = c.x1 if self.x1 is None else max(self.x1, c.x1)
             bisect.insort(self.bases, c.base)
+            self.unsorted.append(c.base)
+            self.unsortable = self.unsortable or math.isnan(c.base)
             self.sizes[round(c.size, 1)] += 1
 
     @property
     def base(self) -> float:
+        if self.unsortable:
+            return statistics.median(self.unsorted)
         middle = len(self.bases) // 2
         if len(self.bases) % 2:
             return self.bases[middle]
@@ -287,8 +293,10 @@ def _lines(segments: list[_Segment]) -> list[_Line]:
         base = statistics.median(c.base for c in solid)
         size = _size_of(solid)
         cur = out[-1] if out else None
-        if cur is not None and (
-            abs(base - cur.base) <= BASELINE_TOL * min(size, cur.size)
+        if (
+            cur is not None
+            and cur.x1 is not None
+            and abs(base - cur.base) <= BASELINE_TOL * min(size, cur.size)
             and x0 >= cur.x1 - 0.5 * size
             and x0 - cur.x1 <= SEGMENT_GAP * size
         ):
