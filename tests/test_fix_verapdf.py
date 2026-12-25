@@ -135,3 +135,54 @@ def test_table_scope_and_layer_names(tmp_path: Path) -> None:
     out = tmp_path / "out.pdf"
     fix(src, ["table-scope", "layer-names"], out)
     assert not {"7.5-1", "7.10-1"} & failed_rules(out)
+
+
+def test_fonts(tmp_path: Path) -> None:
+    fonts = {
+        "A": ("Helvetica", "Type1", {}),
+        "B": ("Times-Roman", "Type1", {"Encoding": Name.WinAnsiEncoding}),
+        "C": (
+            "Courier-BoldOblique",
+            "Type1",
+            {"Encoding": Dictionary(Differences=Array([65, Name.Euro, Name("/lslash")]))},
+        ),
+        "D": ("ZapfDingbats", "Type1", {}),
+        "E": (
+            "ArialMT",
+            "TrueType",
+            {
+                "Encoding": Name.WinAnsiEncoding,
+                "FirstChar": 65,
+                "LastChar": 66,
+                "Widths": [667, 667],
+            },
+        ),
+        "F": (
+            "TimesNewRomanPS-ItalicMT",
+            "TrueType",
+            {
+                "Encoding": Name.MacRomanEncoding,
+                "FirstChar": 65,
+                "LastChar": 66,
+                "Widths": [611, 611],
+            },
+        ),
+    }
+    content = " ".join(
+        f"BT /{k} 12 Tf 40 {700 - 20 * i} Td (AB) Tj ET" for i, k in enumerate(fonts)
+    )
+    pdf = tagged_pdf([f"/P <</MCID 0>> BDC {content} EMC"])
+    for k, (base, subtype, extra) in fonts.items():
+        d = Dictionary(Type=Name.Font, Subtype=Name("/" + subtype), BaseFont=Name("/" + base))
+        for key, value in extra.items():
+            d["/" + key] = value
+        if subtype == "TrueType":
+            d.FontDescriptor = pdf.make_indirect(
+                Dictionary(Type=Name.FontDescriptor, FontName=Name("/" + base), Flags=32)
+            )
+        pdf.pages[0].Resources.Font[f"/{k}"] = pdf.make_indirect(d)
+    src = save(pdf, tmp_path / "f.pdf")
+    assert "7.21.4.1-1" in failed_rules(src)
+    out = tmp_path / "out.pdf"
+    fix(src, ["fonts"], out)
+    assert not {r for r in failed_rules(out) if r.startswith("7.21")}

@@ -53,8 +53,8 @@ def artifacts(path: Path, page: int = 0) -> int:
     return sum(1 for op, args in operators(path, page) if op == "BMC" and args == ("/Artifact",))
 
 
-def test_is_registered_last() -> None:
-    assert list(REGISTRY)[-1] == "artifacts-graphics"
+def test_runs_after_the_other_content_passes() -> None:
+    assert list(REGISTRY)[-2:] == ["artifacts-graphics", "fonts"]  # fonts changes no content
 
 
 def test_untagged_document_is_untouched(tmp_path: Path) -> None:

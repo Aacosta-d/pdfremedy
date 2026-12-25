@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pdfremedy.core.model import Pass
 from pdfremedy.fixes.artifacts_graphics import ArtifactsGraphicsPass
 from pdfremedy.fixes.cidset import CidSetPass
+from pdfremedy.fixes.fonts import FontsPass
 from pdfremedy.fixes.lang import LangPass
 from pdfremedy.fixes.layer_names import LayerNamesPass
 from pdfremedy.fixes.link_contents import LinkContentsPass
@@ -29,4 +30,6 @@ REGISTRY: dict[str, Callable[[], Pass]] = {
     LinkStructPass.name: LinkStructPass,
     TableScopePass.name: TableScopePass,
     ArtifactsGraphicsPass.name: ArtifactsGraphicsPass,
+    # last: the passes before it read the fonts of the source file as they were
+    FontsPass.name: FontsPass,
 }
