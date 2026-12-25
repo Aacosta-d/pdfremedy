@@ -251,6 +251,29 @@ def test_one_pixel_pass_leaves_text_alone_and_saves_diff_images(
 
 @pytest.mark.needs_pdftoppm
 @pytest.mark.needs_qpdf
+@pytest.mark.parametrize(
+    ("passes", "kind"),
+    [(["fonts"], None), (["add-pixel", "fonts"], "visual"), (["change-char", "fonts"], "text")],
+)
+def test_new_fonts_do_not_hide_what_other_passes_change(
+    tmp_path: Path, test_passes: None, passes: list[str], kind: str | None
+) -> None:
+    del test_passes
+    src = make_text_pdf(tmp_path / "in.pdf", ["hello world"])  # Helvetica, not embedded
+    res = process(_job(tmp_path, src, passes))
+    assert res["fonts_only"] == {"pages_with_other_words": []}
+    done = _finish(res)
+    found = [k for k in ("visual", "text", "structure", "qpdf") if done["regressions"][k]]
+    assert (kind in found) if kind else not found
+
+
+def test_a_word_lost_by_the_fonts_is_a_regression(tmp_path: Path) -> None:
+    f = {**_clean(), "fonts_only": {"pages_with_other_words": [2]}}
+    assert detect_regressions(f)["text"]
+
+
+@pytest.mark.needs_pdftoppm
+@pytest.mark.needs_qpdf
 def test_noop_pass_stays_unchanged_end_to_end(tmp_path: Path, test_passes: None) -> None:
     del test_passes
     src = make_text_pdf(tmp_path / "in.pdf", ["hello world"])

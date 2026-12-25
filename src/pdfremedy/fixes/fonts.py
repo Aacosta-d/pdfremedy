@@ -60,6 +60,13 @@ def _spellings() -> dict[str, tuple[str, str | None]]:
 
 NAMES = _spellings()
 
+
+@cache
+def _core_of(key: str) -> str:
+    """The Adobe core font that one of ours stands for."""
+    return next(core for ours, core in NAMES.values() if ours == key and core is not None)
+
+
 # why a font was left alone, in words for a person
 NO_FONT = "there is no free font with the same letter widths for it"
 NOT_SIMPLE = "it is a kind of font that pdfremedy does not replace"
@@ -326,6 +333,10 @@ def _descriptor(plan: _Plan, stream: Any) -> pikepdf.Dictionary:
             )
     if plan.key == "dingbats":
         new["/Flags"] = ours["Flags"]
+    # Readers ignore these two in the file while a font like Arial is not embedded, and use the
+    # standard ones. Keeping those keeps the order in which they read the lines.
+    standard = _data()["core_metrics"][_core_of(plan.key)]
+    new["/Ascent"], new["/Descent"] = standard["Ascent"], standard["Descent"]
     new["/Type"] = pikepdf.Name.FontDescriptor
     new["/FontName"] = pikepdf.Name("/" + plan.name)
     new["/FontFile2" if plan.truetype else "/FontFile3"] = stream
@@ -447,15 +458,20 @@ class FontsPass:
         embedded: dict[str, None] = {}
         left: dict[tuple[str, str], None] = {}
         for font, name in missing:
+            # a missing font that shows nothing is not a problem to report
+            unused = used is not None and font.objgen != (0, 0) and not used.get(font.objgen)
             shown = name[:MAX_NAME]
             try:
                 plan = _plan(font, name, used)
                 writer.embed(plan)
                 embedded[shown] = None
             except _Leave as why:
+                if unused:
+                    continue
                 left[(shown, str(why))] = None
             except Exception:  # hostile values must not stop the other fonts
-                left[(shown, DAMAGED)] = None
+                if not unused:
+                    left[(shown, DAMAGED)] = None
         changes = tuple(
             Note(
                 f"Embedded a free font with the same letter widths in place of {name}, "

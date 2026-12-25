@@ -279,7 +279,9 @@ def test_existing_descriptor_values_are_kept_and_damaged_ones_replaced(tmp_path:
     res, out = run(one_page(make, show(65)), tmp_path)
     assert not res.pending
     d = f1(out).FontDescriptor
-    assert d.Ascent == 905 and d.Flags == 32
+    assert d.Flags == 32
+    # what readers used while the font was not embedded: they keep reading lines in that order
+    assert (d.Ascent, d.Descent) == (718, -207)
     assert d.Descent < 0 and d.CapHeight > 0 and d.StemV > 0 and len(d.FontBBox) == 4
     assert "/CharSet" not in d
 
@@ -447,3 +449,13 @@ def test_appearance_without_resources(tmp_path: Path) -> None:
     pdf.pages[0].obj.Annots = Array([pdf.make_indirect(annot)])
     res, _ = run(pdf, tmp_path)
     assert not res.pending  # nothing is shown there, so 66 is still known to be unused
+
+
+def test_a_missing_font_that_shows_nothing_is_not_reported(tmp_path: Path) -> None:
+    def make(p: pikepdf.Pdf) -> Any:
+        return font(p, "Tahoma", "TrueType", Encoding=Name.WinAnsiEncoding, **widths(65, 600))
+
+    res, _ = run(one_page(make, ""), tmp_path)
+    assert not res.pending and not res.changes
+    res, _ = run(one_page(make, show(65)), tmp_path)
+    assert res.pending

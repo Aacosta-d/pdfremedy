@@ -87,7 +87,7 @@ def detect_regressions(f: dict[str, Any]) -> dict[str, Any]:
     text_reg = any(
         text[k]["pages_differing"] > 0 or text[k]["pages_in"] != text[k]["pages_out"]
         for k in ("pdfminer", "pdftotext")
-    )
+    ) or bool(f.get("fonts_only", {}).get("pages_with_other_words"))
     struct_reg = structure_regression(
         _structure(f["structure"]["before"]), _structure(f["structure"]["after"])
     )
