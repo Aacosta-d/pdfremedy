@@ -17,6 +17,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::answers::Answers;
 use crate::engine::{self, Engine, Event, FileEvent, Job, JobFile, Outcome, Status};
 use crate::files::{self, Outputs, Written};
+use crate::leftovers;
 
 struct Entry {
     id: String,
@@ -27,6 +28,8 @@ struct Entry {
     report: Option<PathBuf>,
     result: Option<FileEvent>,
     working: bool,
+    /// The hash of the input, known once answers were applied to it.
+    sha256: Option<String>,
 }
 
 struct Running {
@@ -57,6 +60,12 @@ pub struct State {
     lang: Option<String>,
     answers: Answers,
     pub draft: Option<Answers>,
+    /// The answers that are in a copy.
+    applied: Answers,
+    /// True while the person is being asked about answers that would be lost.
+    asking: bool,
+    /// A question could not be shown: closing does not ask any more.
+    cannot_ask: bool,
     /// The questions page the custom protocol serves, and its number.
     page: Option<(u64, PathBuf)>,
     pages: u64,
@@ -64,6 +73,9 @@ pub struct State {
     /// The report of the latest run that wrote one.
     last_report: Option<PathBuf>,
     closing: bool,
+    /// Held while the app lives, so that another start leaves `temp` alone. Before `temp`,
+    /// because Windows cannot delete the folder while it is open.
+    lock: Option<fs::File>,
     temp: Option<tempfile::TempDir>,
 }
 
@@ -72,14 +84,16 @@ pub struct Session(Mutex<State>);
 impl Session {
     pub fn new() -> io::Result<Session> {
         let mut builder = tempfile::Builder::new();
-        builder.prefix("pdfremedy-app-");
+        builder.prefix(leftovers::PREFIX);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
+        let temp = builder.tempdir()?;
         Ok(Session(Mutex::new(State {
-            temp: Some(builder.tempdir()?),
+            lock: leftovers::claim(temp.path()),
+            temp: Some(temp),
             ..State::default()
         })))
     }
@@ -166,6 +180,26 @@ struct Ended {
     /// Where the frame loads the questions page from.
     page: Option<String>,
     snapshot: Snapshot,
+}
+
+/// True when `draft` or `kept` holds an answer that is not in `applied`.
+fn unapplied(draft: Option<&Answers>, kept: &Answers, applied: &Answers) -> bool {
+    let mut all = kept.clone();
+    if let Some(draft) = draft {
+        all.merge(draft);
+    }
+    !applied.covers(&all)
+}
+
+/// What to do before answers would be thrown away.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Nothing is lost: go on.
+    Go,
+    /// Ask the person, then call `asked` with what they said.
+    Ask,
+    /// Do nothing now.
+    Wait,
 }
 
 pub enum Action {
@@ -311,6 +345,52 @@ impl State {
         Ok(())
     }
 
+    fn ask(&mut self) -> Step {
+        if self.asking {
+            return Step::Wait;
+        }
+        if !unapplied(self.draft.as_ref(), &self.answers, &self.applied) {
+            return Step::Go;
+        }
+        self.asking = true;
+        Step::Ask
+    }
+
+    /// Before the list is cleared, or, with `removing`, before that file is taken out of it.
+    pub fn before_discard(&mut self, removing: Option<&str>) -> Result<Step, String> {
+        self.idle()?;
+        let empties = removing.is_none_or(|id| {
+            self.entries
+                .iter()
+                .all(|e| e.id == id && e.result.is_none())
+        });
+        Ok(if empties { self.ask() } else { Step::Go })
+    }
+
+    /// Takes what the person said: `Some(true)` to throw the answers away, None when the
+    /// question could not be shown. Returns true to go on and throw them away.
+    pub fn asked(&mut self, said: Option<bool>) -> bool {
+        self.asking = false;
+        self.cannot_ask |= said.is_none();
+        said == Some(true)
+    }
+
+    /// For a request to close the window. After `Wait` and `Ask` the window stays open.
+    pub fn close_requested(&mut self) -> Step {
+        // once the person has agreed to close, nothing is asked again
+        if !self.closing && !self.cannot_ask {
+            match self.ask() {
+                Step::Go => {}
+                step => return step,
+            }
+        }
+        if self.close() {
+            Step::Wait
+        } else {
+            Step::Go
+        }
+    }
+
     pub fn remove(&mut self, id: &str) -> Result<(), String> {
         self.idle()?;
         self.entries.retain(|e| e.id != id || e.result.is_some());
@@ -329,6 +409,7 @@ impl State {
         }
         self.answers = Answers::default();
         self.draft = None;
+        self.applied = Answers::default();
         self.page = None;
         self.no_verapdf = false;
         self.last_report = None;
@@ -368,6 +449,7 @@ impl State {
                 report: None,
                 result: None,
                 working: false,
+                sha256: None,
             });
         }
         self.folders.extend(found.folders);
@@ -441,6 +523,7 @@ impl State {
 
     pub fn delete_temp(&mut self) {
         self.page = None;
+        self.lock = None;
         self.temp = None;
     }
 
@@ -609,6 +692,18 @@ impl State {
                     self.written.insert(output.clone(), stamp);
                     entry.output = Some(output.clone());
                 }
+                // the answers of this file are in its copy now
+                let answered = self
+                    .answers
+                    .files
+                    .iter()
+                    .find(|f| Some(&f.sha256) == entry.sha256.as_ref());
+                if let Some(file) = answered {
+                    self.applied.merge(&Answers {
+                        files: vec![file.clone()],
+                        ..Answers::default()
+                    });
+                }
             } else if event.name_taken {
                 // what has that name now is not ours
                 self.written.remove(output);
@@ -706,17 +801,26 @@ impl Session {
         working(snapshot);
         // answers belong to file contents, not names; hashed without holding the lock
         let answered = newer.answered();
-        let ids: Vec<String> = asking
+        let hashed: Vec<(String, String)> = asking
             .into_iter()
-            .filter(|(_, input)| {
-                !stop.load(Ordering::SeqCst)
-                    && sha256_of(input).is_ok_and(|hash| answered.contains(hash.as_str()))
+            .filter_map(|(id, input)| {
+                if stop.load(Ordering::SeqCst) {
+                    return None;
+                }
+                let hash = sha256_of(&input).ok()?;
+                answered.contains(hash.as_str()).then_some((id, hash))
             })
-            .map(|(id, _)| id)
             .collect();
         let mut state = self.lock();
-        if !state.prepared(&stop) || ids.is_empty() {
+        if !state.prepared(&stop) || hashed.is_empty() {
             return Ok(false);
+        }
+        let mut ids = Vec::new();
+        for (id, hash) in hashed {
+            if let Some(entry) = state.entries.iter_mut().find(|e| e.id == id) {
+                entry.sha256 = Some(hash);
+            }
+            ids.push(id);
         }
         let mut merged = state.answers.clone();
         merged.merge(&newer);
@@ -1107,6 +1211,115 @@ mod tests {
         });
         assert_eq!(started, Ok(true));
         assert_eq!(session.lock().answers.files.len(), 1);
+    }
+
+    #[test]
+    fn only_answers_that_are_in_no_copy_count() {
+        let hash = "a".repeat(64);
+        let answers = |fields: &str| {
+            Answers::parse(&format!(
+                r#"{{"schema_version":1,"files":[{{"sha256":"{hash}","name":"x"{fields}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let none = Answers::default();
+        let title = answers(r#","title":"T""#);
+        let alt = |text: &str| {
+            answers(&format!(
+                r#","figures":[{{"ids":["{hash}"],"alt":"{text}"}}]"#
+            ))
+        };
+        let order = answers(&format!(
+            r#","orders":[{{"page":1,"id":"{hash}","order":[2,1]}}]"#
+        ));
+        assert!(!unapplied(None, &none, &none));
+        // no real content
+        for draft in [
+            &none,
+            &answers(""),
+            &answers(r#","title":"  ""#),
+            &alt("  "),
+        ] {
+            assert!(!unapplied(Some(draft), &none, &none), "{draft:?}");
+        }
+        for draft in [&title, &alt("A cat"), &order] {
+            assert!(unapplied(Some(draft), &none, &none), "{draft:?}");
+            // it only repeats what was applied
+            assert!(!unapplied(Some(draft), draft, draft), "{draft:?}");
+            // kept for a job that did not write the copy
+            assert!(unapplied(None, draft, &none), "{draft:?}");
+        }
+        // changed after it was applied
+        assert!(unapplied(Some(&alt("A dog")), &alt("A cat"), &alt("A cat")));
+        // another file's answer is not this one's
+        let mut other = title.clone();
+        other.files[0].sha256 = "b".repeat(64);
+        assert!(unapplied(Some(&other), &title, &title));
+    }
+
+    #[test]
+    fn answers_are_applied_when_their_copy_is_written() {
+        let (_dir, session, docs) = session(&["ask.pdf"]);
+        run(&mut session.lock(), &["1"]);
+        let text = answers_for(&docs.join("ask.pdf"));
+        session.lock().draft = Some(Answers::parse(&text).unwrap());
+        assert_eq!(session.lock().before_discard(None), Ok(Step::Ask));
+        session.lock().asked(Some(false));
+        let mut job = None;
+        session
+            .apply(
+                &text,
+                |_| {},
+                |_, started| {
+                    job = Some(started);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let mut state = session.lock();
+        // a job that was stopped before the file left them out of the copy
+        state.finish(&job.unwrap(), &Outcome::Cancelled);
+        assert_eq!(state.close_requested(), Step::Ask);
+        state.asked(Some(false));
+        run(&mut state, &["1"]);
+        assert_eq!(state.before_discard(None), Ok(Step::Go));
+        assert_eq!(state.close_requested(), Step::Go);
+    }
+
+    #[test]
+    fn one_question_at_a_time_and_the_window_can_always_be_closed() {
+        let (_dir, session, docs) = session(&["ask.pdf"]);
+        let mut state = session.lock();
+        // nothing typed
+        assert_eq!(state.before_discard(None), Ok(Step::Go));
+        assert_eq!(state.close_requested(), Step::Go);
+        run(&mut state, &["1"]);
+        state.draft = Some(Answers::parse(&answers_for(&docs.join("ask.pdf"))).unwrap());
+        // a file with a result stays, so removing it loses nothing
+        assert_eq!(state.before_discard(Some("1")), Ok(Step::Go));
+        assert_eq!(state.close_requested(), Step::Ask);
+        assert_eq!(state.close_requested(), Step::Wait);
+        assert_eq!(state.before_discard(None), Ok(Step::Wait));
+        assert!(!state.asked(Some(false)));
+        assert_eq!(state.close_requested(), Step::Ask);
+        assert!(state.asked(Some(true)));
+        // the question could not be shown: nothing is thrown away, and closing works
+        assert_eq!(state.before_discard(None), Ok(Step::Ask));
+        assert!(!state.asked(None));
+        assert_eq!(state.close_requested(), Step::Go);
+        assert!(state.draft.is_some());
+    }
+
+    #[test]
+    fn the_temp_folder_is_locked_until_the_app_ends() {
+        let session = Session::new().unwrap();
+        let mut state = session.lock();
+        let folder = state.temp().unwrap().to_path_buf();
+        let other = fs::File::open(folder.join("lock")).unwrap();
+        assert!(other.try_lock().is_err());
+        state.delete_temp();
+        assert!(!folder.exists());
+        assert!(other.try_lock().is_ok());
     }
 
     #[test]

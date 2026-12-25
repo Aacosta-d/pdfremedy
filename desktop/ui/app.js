@@ -506,7 +506,8 @@
   $("clear").addEventListener("click", async () => {
     if (job) return;
     const snapshot = await run("clear_list");
-    if (!snapshot) return;
+    // files are still listed when the person chose to keep their answers
+    if (!snapshot || snapshot.files.length) return;
     stopped = false;
     notice("");
     apply(snapshot);
