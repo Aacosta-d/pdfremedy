@@ -34,7 +34,7 @@ A picture is asked about in a group, with one button to mark all of them as deco
 
 In 82 corpus files with 645 undescribed pictures, the rule without the minimum length caught 56, and none was a logo, a signature, an icon or a chart. One was a line through a deleted word, 41 points long, which is why there is a minimum length. A longer strikethrough would still be in the group, where the person can see it.
 
-Not done: 49 of 626 pictures are identical to one in another file. Answering those once is left for later.
+49 of 626 pictures were identical to one in another file. When a picture is asked in several files, a button copies the answer to the others. It never replaces an answer already given.
 
 ## Titles that look wrong
 
