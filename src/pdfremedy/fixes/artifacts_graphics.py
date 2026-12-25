@@ -27,6 +27,21 @@ Candidates of every rule are also left alone when they sit within 3 pt of three 
 untagged paths that were left alone (a QR code, a chart, an icon), counted as lines or
 rectangles next to a graphic. Images and shadings are not counted as neighbours.
 
+Three more shapes are artifacts too:
+
+4. a corner: a filled ``re`` at most 2 pt across both ways that touches (gap at most 0.1 pt)
+   a rule the pass marks on the page, or one already inside ``/Artifact``, directly or through
+   other such squares. More than 8 different squares touching each other are a drawing;
+5. an invisible rectangle: a ``re`` only filled with plain DeviceGray, DeviceRGB or
+   DeviceCMYK white, with no ExtGState in force that changes blending, alpha, soft mask,
+   overprint or transfer, and with nothing painted under it. If anything at all was painted
+   before it, no character of the page may be over it either. It changes no pixel, so no other
+   rule applies to it and it never counts as a path left alone;
+6. a frame: a ``re`` only stroked, more than 12 pt across both ways, with at least 3 non-blank
+   characters inside and no untagged one.
+
+Corners and frames are left alone next to a graphic, like the other candidates.
+
 Everything else is left as it is and counted in the report.
 """
 
@@ -40,7 +55,7 @@ from typing import Any, ClassVar
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
-from pdfremedy.fixes._artifact_chars import PageChars, iter_chars, same_box
+from pdfremedy.fixes._artifact_chars import MAX_CHECKS, PageChars, iter_chars, same_box
 from pdfremedy.fixes._artifact_near import near_graphics
 from pdfremedy.fixes._artifact_patterns import dense_groups
 from pdfremedy.fixes._artifact_scan import (
@@ -53,6 +68,7 @@ from pdfremedy.fixes._artifact_scan import (
     Span,
     scan_page,
 )
+from pdfremedy.fixes._artifact_shapes import corners, grown
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect
@@ -70,6 +86,7 @@ _TOO_MUCH = "Page left alone: too much content to read safely."
 
 ROW_TOL = 0.1  # points: how much the top and bottom of two cells of a row may differ
 ROW_GAP = 0.1  # points: how far apart, or how much over each other, their sides may be
+FRAME_TEXT = 3  # non-blank characters inside a frame
 
 
 @dataclass
@@ -91,6 +108,12 @@ class PageAnalysis:
     """Candidates left alone because they sit next to a graphic that was left alone."""
     near_capped: bool = False
     """The neighbour check needed too many comparisons: every candidate was left alone."""
+    hidden: frozenset[int] = frozenset()
+    """``start`` of the invisible rectangles: no guard applies to them."""
+    framed: list[Span] = field(default_factory=lambda: [])
+    """Frames around tagged text."""
+    corners: list[Span] = field(default_factory=lambda: [])
+    """Tiny rectangles that may be corners of the rules on the page."""
 
 
 def _groups(decorative: list[Span], instructions: list[Any]) -> list[tuple[int, int]]:
@@ -259,34 +282,97 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
         pages.append(page_analysis)
     _resolve_boxes(pdf, ctx, pages, skipped)
     for page_analysis in pages:
+        _admit(page_analysis)
         _drop_near_graphics(page_analysis)
         _drop_patterns(page_analysis)
         _drop_orphan_cells(page_analysis)
+        _hang_corners(page_analysis)
     return pages, skipped
+
+
+def _take(p: PageAnalysis, spans: list[Span]) -> None:
+    """Stop counting ``spans`` as paths left alone."""
+    starts = {s.start for s in spans}
+    ours = [s for s, _ in p.scan.left_spans if s.start in starts]
+    if not ours:
+        return
+    gone = Counter(s.bbox for s in ours)
+    kept: list[Rect] = []
+    for box in p.left:
+        if gone[box]:
+            gone[box] -= 1
+        else:
+            kept.append(box)
+    p.left = kept
+    p.scan.counts.other_paths -= len(ours)
+
+
+def _admit(p: PageAnalysis) -> None:
+    """Add the invisible rectangles and the frames to the candidates, and pick the possible
+    corners, before the guards look at what was left alone."""
+    marked = {s.start for s in p.decorative}
+    white = [s for s, _ in p.scan.white if s.start in p.hidden and s.start not in marked]
+    extra = white + [s for s in p.framed if s.start not in p.hidden]
+    _take(p, extra)
+    p.decorative = sorted(p.decorative + extra, key=lambda s: s.start)
+    tiny = [s for s in p.scan.tiny if s.start not in p.hidden]
+    hung = corners([s.bbox for s in tiny], _rules(p))
+    p.corners = [s for i, s in enumerate(tiny) if i in hung]
+    _take(p, p.corners)
+
+
+def _rules(p: PageAnalysis) -> list[Rect]:
+    """The painted boxes of the rules the pass marks now, and of those already artifacts."""
+    thin = {s.start for s in p.scan.thin}
+    ours = [
+        grown(s.bbox, p.scan.reach.get(s.start, 0.0))
+        for s in p.decorative
+        if s.start in thin and s.start not in p.hidden
+    ]
+    return ours + p.scan.artifact_lines
+
+
+def _hang_corners(p: PageAnalysis) -> None:
+    """A corner is decoration only while a rule it hangs from is."""
+    if not p.corners:
+        return
+    hung = corners([s.bbox for s in p.corners], _rules(p))
+    lost = [s for i, s in enumerate(p.corners) if i not in hung]
+    p.decorative = sorted(
+        p.decorative + [s for i, s in enumerate(p.corners) if i in hung], key=lambda s: s.start
+    )
+    p.left.extend(s.bbox for s in lost)
+    p.scan.counts.other_paths += len(lost)
 
 
 def _drop_near_graphics(p: PageAnalysis) -> None:
     """Rule 6: candidates next to three or more untagged paths that were left alone are part
     of a graphic. One round: the boxes left alone are those from the rules above."""
-    if not p.decorative or not p.left:
+    candidates = p.decorative + p.corners
+    if not candidates or not p.left:
         return
-    near = near_graphics([s.bbox for s in p.decorative], p.left)
+    near = near_graphics([s.bbox for s in candidates], p.left)
     if near is None:
-        near = set(range(len(p.decorative)))
+        near = set(range(len(candidates)))
         p.near_capped = True
+    near = {i for i in near if candidates[i].start not in p.hidden}
     if not near:
         return
-    p.left.extend(s.bbox for i, s in enumerate(p.decorative) if i in near)
+    p.left.extend(s.bbox for i, s in enumerate(candidates) if i in near)
+    lines = len(p.decorative)
+    p.corners = [s for i, s in enumerate(candidates) if i >= lines and i not in near]
+    p.scan.counts.other_paths += sum(1 for i in near if i >= lines)
     p.decorative = [s for i, s in enumerate(p.decorative) if i not in near]
-    p.near_graphic = len(near)
+    p.near_graphic = sum(1 for i in near if i < lines)
 
 
 def _drop_patterns(p: PageAnalysis) -> None:
     """Rule 4: candidates that sit in a dense group of parallel ones are not decorative."""
     groups = dense_groups([s.bbox for s in p.decorative])
+    groups = [g for g in groups if any(p.decorative[i].start not in p.hidden for i in g)]
     if not groups:
         return
-    dense = {i for g in groups for i in g}
+    dense = {i for g in groups for i in g if p.decorative[i].start not in p.hidden}
     p.left.extend(s.bbox for i, s in enumerate(p.decorative) if i in dense)
     p.decorative = [s for i, s in enumerate(p.decorative) if i not in dense]
     p.patterns = len(groups)
@@ -298,17 +384,31 @@ def _resolve_boxes(
 ) -> None:
     """Rules 3 and 5: decide the rectangles thicker than 2 pt from the text inside them, and
     keep out the horizontal lines that run through text. A page that needs the text and whose
-    text positions cannot be matched is left alone."""
-    wanted = {p.index: p.scan for p in pages if p.scan.boxes or _horizontal(pdf, p)}
+    text positions cannot be matched is left alone.
+
+    Frames, and white rectangles painted after something else, also need the text; when it
+    cannot be read they are left alone and the rest of the page goes on."""
+    needs: set[int] = set()  # pages that are left alone without their text
+    wanted: dict[int, PageAnalysis] = {}
+    for p in pages:
+        # a white rectangle with nothing painted before it needs no text
+        p.hidden = frozenset(s.start for s, after in p.scan.white if not after)
+        if p.scan.boxes or _horizontal(pdf, p):
+            needs.add(p.index)
+        if p.index in needs or p.scan.frames or any(after for _, after in p.scan.white):
+            wanted[p.index] = p
     if not wanted:
         return
     objids = {i: pdf.pages[i].obj.objgen[0] for i in wanted}
-    by_index = {p.index: p for p in pages if p.index in wanted}
     checked: set[int] = set()
     dropped: set[int] = set()
 
     def check(p: PageAnalysis, chars: PageChars | None) -> None:
         checked.add(p.index)
+        if chars is not None:
+            _check_shapes(pdf, p, chars)
+        if p.index not in needs:
+            return
         note = _check_page(pdf, p, chars)
         if note is not None:
             skipped.append(Note(note, p.index + 1))
@@ -316,12 +416,45 @@ def _resolve_boxes(
 
     # one page of characters at a time: all of them at once take gigabytes on a large document
     for index, chars in iter_chars(ctx.source, objids):
-        if index in by_index and index not in checked:
-            check(by_index[index], chars)
-    for p in by_index.values():
+        if index in wanted and index not in checked:
+            check(wanted[index], chars)
+    for p in wanted.values():
         if p.index not in checked:
             check(p, None)  # pdfminer could not read it
     pages[:] = [p for p in pages if p.index not in dropped]
+
+
+def _mismatch(pdf: pikepdf.Pdf, index: int, chars: PageChars) -> str | None:
+    """Why the text positions of ``chars`` cannot be used on the page, or None."""
+    obj = pdf.pages[index].obj
+    box = inherited(obj, "/MediaBox")
+    try:
+        ours = [float(v) for v in box]
+        rotate = inherited(obj, "/Rotate")
+        ours_rotate = (int(rotate) if rotate is not None else 0) % 360
+        ours_rotate = ours_rotate if ours_rotate in (90, 180, 270) else 0
+    except Exception:
+        return "Page left alone: the page size could not be read."
+    if not same_box(ours, chars.mediabox) or ours_rotate != chars.rotate:
+        return "Page left alone: the text positions do not match the page."
+    return None
+
+
+def _check_shapes(pdf: pikepdf.Pdf, p: PageAnalysis, chars: PageChars) -> None:
+    """The white rectangles with no text over them, and the frames around tagged text."""
+    if _mismatch(pdf, p.index, chars) is not None:
+        return
+    budget = [MAX_CHECKS]
+    after = [s for s, painted in p.scan.white if painted]
+    if after:
+        reach = max(((b[2] - b[0]) / 2 for b in chars.boxes), default=0.0)
+        p.hidden |= {s.start for s in after if chars.over(s.bbox, reach, budget) is False}
+    for span in p.scan.frames:
+        got = chars.words(span.bbox, budget)
+        if got is None:
+            break
+        if got[0] >= FRAME_TEXT and not got[1]:
+            p.framed.append(span)
 
 
 def _rotation(pdf: pikepdf.Pdf, index: int) -> int:
@@ -344,19 +477,13 @@ def _check_page(pdf: pikepdf.Pdf, p: PageAnalysis, chars: PageChars | None) -> s
     """Apply rule 3 to one page. Returns why the page must be left alone, or None."""
     if chars is None:
         return "Page left alone: the text positions could not be read."
-    obj = pdf.pages[p.index].obj
-    box = inherited(obj, "/MediaBox")
-    try:
-        ours = [float(v) for v in box]
-        rotate = inherited(obj, "/Rotate")
-        ours_rotate = (int(rotate) if rotate is not None else 0) % 360
-        ours_rotate = ours_rotate if ours_rotate in (90, 180, 270) else 0
-    except Exception:
-        return "Page left alone: the page size could not be read."
-    if not same_box(ours, chars.mediabox) or ours_rotate != chars.rotate:
-        return "Page left alone: the text positions do not match the page."
-    budget = [20_000_000]
+    note = _mismatch(pdf, p.index, chars)
+    if note is not None:
+        return note
+    budget = [MAX_CHECKS]
     for span in _horizontal(pdf, p):
+        if span.start in p.hidden:
+            continue
         crossed = chars.through_text(span.bbox, budget)
         if crossed is None:
             return "Page left alone: too much text to check."
@@ -374,12 +501,14 @@ def _check_page(pdf: pikepdf.Pdf, p: PageAnalysis, chars: PageChars | None) -> s
         if total and not untagged:
             held.append(span)
         elif total:
+            if span.start in p.hidden:
+                continue
             p.left.append(span.bbox)
             p.rects_untagged_text += 1
         else:
             empty.append(span)
     p.row_cells = _continue_rows(held, empty, p.scan.fills)
-    alone = [s for s in empty if s.start not in p.row_cells]
+    alone = [s for s in empty if s.start not in p.row_cells and s.start not in p.hidden]
     cells = [s for s in empty if s.start in p.row_cells]
     p.decorative.extend(sorted(held + cells, key=lambda s: s.start))
     p.left.extend(s.bbox for s in alone)
@@ -424,7 +553,11 @@ def _continue_rows(
 def _drop_orphan_cells(p: PageAnalysis) -> None:
     """An empty cell is decoration only while a cell with text of its row is."""
     kept = {s.start for s in p.decorative}
-    lost = [s for s in p.decorative if s.start in p.row_cells and not p.row_cells[s.start] & kept]
+    lost = [
+        s
+        for s in p.decorative
+        if s.start in p.row_cells and s.start not in p.hidden and not p.row_cells[s.start] & kept
+    ]
     if lost:
         gone = {s.start for s in lost}
         p.decorative = [s for s in p.decorative if s.start not in gone]
