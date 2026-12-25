@@ -156,7 +156,7 @@ class Tree:
         for name in names if isinstance(names, pikepdf.Array) else [names]:
             self.spend()
             if isinstance(name, pikepdf.Name):
-                sources.append(get(self.classes, str(name)))
+                sources.append(self.class_entry(name))
         out: list[Any] = []
         for source in sources:
             for item in source if isinstance(source, pikepdf.Array) else [source]:
@@ -164,6 +164,14 @@ class Tree:
                 if is_dict(item) and get(item, "/O") == pikepdf.Name.Table and key in item:
                     out.append(get(item, key))
         return out
+
+    def class_entry(self, name: Any) -> Any:
+        """What /ClassMap says under ``name``."""
+        try:
+            key = str(name)
+        except UnicodeDecodeError:
+            raise Held("a cell has a class name that cannot be read") from None
+        return get(self.classes, key)
 
     def span(self, elem: Any, key: str) -> int:
         if key == "/ColSpan" and elem.objgen in self.wide:
@@ -180,7 +188,7 @@ class Tree:
         """The (page, MCID) of everything tagged inside a cell."""
         out: list[tuple[tuple[int, int], int]] = []
         seen: set[tuple[int, int]] = set()
-        stack: list[tuple[Any, Any]] = [(cell, _inherited_page(cell))]
+        stack: list[tuple[Any, Any]] = [(cell, inherited_page(cell))]
         while stack:
             elem, page = stack.pop()
             if elem.objgen != (0, 0):
@@ -350,7 +358,7 @@ def _scopes(rows: list[list[Cell]]) -> list[tuple[Cell, str]]:
     return out
 
 
-def _inherited_page(elem: Any) -> Any:
+def inherited_page(elem: Any) -> Any:
     node = elem
     for _ in range(MAX_DEPTH):
         pg = get(node, "/Pg")

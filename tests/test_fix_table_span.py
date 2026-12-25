@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from pikepdf import Array, Dictionary, Name, String
 from test_fix_table_scope import Doc
 
 from pdfremedy.core.model import Context, PassResult
+from pdfremedy.fixes import _mcidtext
 from pdfremedy.fixes.table_scope import TableScopePass
 from pdfremedy.fixes.table_span import TableSpanPass
 
@@ -198,11 +200,131 @@ def test_cycles_end(tmp_path: Path) -> None:
     assert not run(doc, tmp_path)[0].changes
 
 
-def test_content_as_an_mcr_or_an_object(tmp_path: Path) -> None:
-    for kind in (Name.MCR, Name.OBJR):
-        doc = Doc(TITLED)
-        doc.cells[0][0].K = Dictionary(Type=kind, MCID=0)
-        assert run(doc, tmp_path)[0].changed
+def test_content_as_an_mcr(tmp_path: Path) -> None:
+    doc = Doc(TITLED)
+    doc.cells[0][0].K = Dictionary(Type=Name.MCR, MCID=0, Pg=doc.page.obj)
+    assert run(doc, tmp_path)[0].changed
+
+
+def test_content_under_a_child_element(tmp_path: Path) -> None:
+    doc = Doc(TITLED)
+    para = doc.elem("P", doc.cells[0][0])
+    para.K = 0
+    doc.cells[0][0].K = Array([para])
+    assert run(doc, tmp_path)[0].changed
+
+
+def _no_page(doc: Doc) -> None:
+    for elem in (doc.cells[0][0], doc.rows[0], doc.table, doc.doc):
+        del elem.Pg
+
+
+def _drawing(doc: Doc) -> None:
+    data = doc.page.Contents.read_bytes() + b" /TD <</MCID 99>> BDC 300 640 8 8 re f EMC"
+    doc.page.Contents = doc.pdf.make_stream(data)
+    doc.cells[0][0].K = 99
+
+
+def _in_a_form(doc: Doc) -> None:
+    form = doc.pdf.make_stream(b"", Type=Name.XObject, Subtype=Name.Form, BBox=[0, 0, 1, 1])
+    doc.cells[0][0].K = Dictionary(Type=Name.MCR, MCID=0, Stm=form, Pg=doc.page.obj)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _no_page,
+        _drawing,
+        _in_a_form,
+        lambda d: d.cells[0][0].__setitem__("/K", Dictionary(Type=Name.OBJR, Obj=d.page.obj)),
+        # text and an object, text and an MCID that shows none
+        lambda d: d.cells[0][0].__setitem__("/K", Array([0, Dictionary(Type=Name.OBJR)])),
+        lambda d: d.cells[0][0].__setitem__("/K", Array([0, 99])),
+        lambda d: d.cells[0][0].__setitem__("/K", Array([0, Dictionary(MCID=0)])),
+        lambda d: d.cells[0][0].__setitem__("/K", Array([0, Array([0])])),
+        lambda d: d.cells[0][0].__setitem__("/Pg", d.pdf.make_indirect(Dictionary())),
+    ],
+)
+def test_a_lone_cell_whose_content_is_not_all_page_text(tmp_path: Path, change: Any) -> None:
+    doc = Doc(TITLED)
+    change(doc)
+    assert run(doc, tmp_path)[0] == PassResult()
+
+
+@pytest.mark.parametrize(("text", "widened"), [("(cid:26)", False), ("Week (cid:26)", True)])
+def test_codes_with_no_unicode_are_not_letters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str, widened: bool
+) -> None:
+    real = _mcidtext.extract
+
+    def unnamed(path: Path, pages: dict[int, int]) -> dict[int, _mcidtext.PageGlyphs]:
+        return {
+            i: replace(p, glyphs=[replace(g, text=text) if g.mcid == 0 else g for g in p.glyphs])
+            for i, p in real(path, pages).items()
+        }
+
+    monkeypatch.setattr(_mcidtext, "extract", unnamed)
+    assert run(Doc(TITLED), tmp_path)[0].changed is widened
+
+
+def _bad(source: bytes) -> Any:
+    return pikepdf.Object.parse(source)
+
+
+def test_a_key_that_is_not_utf_8_is_copied(tmp_path: Path) -> None:
+    doc = Doc(TITLED)
+    doc.cells[0][0].A = _bad(b"<< /O /Table /#ff 1 >>")
+    res, pdf, _ = run(doc, tmp_path)
+    assert res.changed
+    a = cells(pdf, 0)[0].A
+    assert int(a.ColSpan) == 3 and len(a) == 3
+
+
+@pytest.mark.parametrize("row", [0, 1])
+def test_a_class_name_that_is_not_utf_8(tmp_path: Path, row: int) -> None:
+    doc = Doc(TITLED)
+    doc.cells[row][0].C = _bad(b"/#ff")
+    res, pdf, path = run(doc, tmp_path)
+    assert res == PassResult()
+    assert TableScopePass().apply(pdf, Context(path)) == PassResult()
+
+
+def test_table_scope_reports_a_header_with_such_a_class(tmp_path: Path) -> None:
+    doc = Doc([["H:a", "H:b"], ["D:c", "D:d"]])
+    doc.cells[0][0].C = _bad(b"/#ff")
+    path = save(doc.pdf, tmp_path / "in.pdf")
+    with pikepdf.open(path) as pdf:
+        res = TableScopePass().apply(pdf, Context(path))
+    assert not res.changes and "class name" in res.pending[0].message
+
+
+def test_a_type_that_is_not_utf_8(tmp_path: Path) -> None:
+    doc = Doc(TITLED)
+    doc.doc.K = Array([doc.table, doc.elem("P", doc.doc)])
+    doc.doc.K[1].S = _bad(b"/#ff")
+    res, pdf, path = run(doc, tmp_path)
+    assert res.changed
+    assert TableScopePass().apply(pdf, Context(path)) == PassResult()
+
+
+def test_nothing_is_written_to_a_table_if_one_cell_cannot_be(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[Any] = []
+
+    def fail_second(value: Any) -> Any:
+        calls.append(value)
+        if len(calls) == 2:
+            raise RuntimeError
+        return value.__copy__()
+
+    doc = Doc([["D:Title"], BODY[0], ["D:Spring"], BODY[1]])
+    for row in (0, 2):
+        doc.cells[row][0].A = Dictionary(O=Name.Table)
+    monkeypatch.setattr("pdfremedy.fixes.table_span.copy.copy", fail_second)
+    res, pdf, _ = run(doc, tmp_path)
+    assert res == PassResult() and len(calls) == 2
+    assert all(span_of(cells(pdf, row)[0]) == [] for row in (0, 2))
 
 
 def test_huge_spans_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

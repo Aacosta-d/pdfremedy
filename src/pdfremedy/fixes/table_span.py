@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import re
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, ClassVar
@@ -23,10 +25,13 @@ from pdfremedy.fixes.table_scope import (
     Tree,
     decide,
     fails,
+    inherited_page,
     page_of,
 )
 
 _SPANS = ("/ColSpan", "/RowSpan")
+_NO_UNICODE = re.compile(r"\(cid:\d+\)")  # pdfminer's text for a code it cannot name
+_Item = tuple[tuple[int, int], int]  # page object, MCID
 
 
 class _SpanTree(Tree):
@@ -61,32 +66,47 @@ class _SpanTree(Tree):
         classes: list[Any] = []
         for name in items(get(elem, "/C")):
             if isinstance(name, pikepdf.Name):
-                classes.extend(items(get(self.classes, str(name))))
+                classes.extend(items(self.class_entry(name)))
         return items(get(elem, "/A")), classes
 
-    def has_content(self, cell: Any) -> bool:
-        """True if some marked content or object is filed under the cell."""
+    def lone_content(self, cell: Any) -> list[_Item] | None:
+        """Where everything under the cell is, as marked content of pages. None if there is
+        nothing, or if some of it cannot be looked up there: an object reference, content in
+        a form, content with no page."""
+        out: list[_Item] = []
         seen: set[tuple[int, int]] = set()
-        stack: list[Any] = [cell]
+        stack: list[tuple[Any, Any]] = [(cell, inherited_page(cell))]
         while stack:
-            elem = stack.pop()
+            elem, page = stack.pop()
             if elem.objgen != (0, 0):
                 if elem.objgen in seen:
                     continue
                 seen.add(elem.objgen)
+            own = get(elem, "/Pg")
+            page = own if is_dict(own) else page
             for item in kids_of(elem):
                 self.spend()
-                if plain_int(item) is not None:
-                    return True
+                mcid, where = plain_int(item), page
                 if is_dict(item):
-                    if get(item, "/Type") in (pikepdf.Name.MCR, pikepdf.Name.OBJR):
-                        return True
-                    stack.append(item)
-        return False
+                    if get(item, "/Type") != pikepdf.Name.MCR:
+                        if not isinstance(get(item, "/S"), pikepdf.Name):
+                            return None  # an /OBJR, or nothing we know
+                        stack.append((item, page))
+                        continue
+                    if get(item, "/Stm") is not None:
+                        return None
+                    mcid = plain_int(get(item, "/MCID"))
+                    pg = get(item, "/Pg")
+                    where = pg if is_dict(pg) else page
+                if mcid is None or where is None:
+                    return None
+                out.append((where.objgen, mcid))
+        return out or None
 
 
 def _wide_cells(tree: _SpanTree, rows: list[list[Cell]]) -> tuple[int, list[Cell]]:
-    """The width of the table and the lone cells to widen to it. No cells: leave the table."""
+    """The width of the table and the lone cells to widen to it. No cells: leave the table.
+    What the cells hold is checked apart."""
     reached = [0] * len(rows)  # columns a row gets from row spans above it
     own = [0] * len(rows)
     for r, row in enumerate(rows):
@@ -112,8 +132,6 @@ def _wide_cells(tree: _SpanTree, rows: list[list[Cell]]) -> tuple[int, list[Cell
         for r, row in enumerate(rows)
         if lone[r] and row[0].col_span == 1 and row[0].row_span == 1
     ]
-    if not all(tree.has_content(c.elem) for c in cells):
-        return 0, []
     return width, cells
 
 
@@ -146,9 +164,9 @@ def _without_new_7_5_1(
     return [p for p in plans if not p.fails_75 or p.table.objgen in accepted]
 
 
-def _with_col_span(elem: Any, span: int) -> None:
-    """Set /ColSpan in the element's table attributes. Attribute objects and arrays may be
-    shared between elements, so they are copied, never edited."""
+def _with_col_span(elem: Any, span: int) -> Any:
+    """The element's /A with /ColSpan set in its table attributes. Attribute objects and
+    arrays may be shared between elements, so they are copied, never edited."""
     old = get(elem, "/A")
     items: list[Any] = list(old) if isinstance(old, pikepdf.Array) else [old]
     tables = [
@@ -159,24 +177,21 @@ def _with_col_span(elem: Any, span: int) -> None:
     # every object that says ColSpan 1, so that no two disagree; else the first one there is
     chosen = [i for i in tables if "/ColSpan" in items[i]] or tables[:1]
     for i in chosen:
-        copy = pikepdf.Dictionary({str(k): items[i][k] for k in items[i].keys()})  # noqa: SIM118
-        copy.ColSpan = span
-        items[i] = copy
+        # a shallow copy: its keys are never turned into text, which not all of them can be
+        items[i] = copy.copy(items[i])
+        items[i].ColSpan = span
     if not chosen:
         new = pikepdf.Dictionary(O=pikepdf.Name.Table, ColSpan=span)
         items = [new] if old is None else [*items, new]
     if isinstance(old, pikepdf.Array) or len(items) > 1:
-        elem.A = pikepdf.Array(items)
-    else:
-        elem.A = items[0]
+        return pikepdf.Array(items)
+    return items[0]
 
 
-def _holding_values(
-    pdf: pikepdf.Pdf, ctx: Context, cells: list[list[tuple[int, int]]]
-) -> list[bool]:
-    """For each cell, given as its (page index, MCID) pairs: True if it shows text with no
-    letter in it, or if its page cannot be read. A lone number is a value in one column whose
-    empty neighbours are missing from the tags, not a title."""
+def _unproven(pdf: pikepdf.Pdf, ctx: Context, cells: list[list[tuple[int, int]]]) -> list[bool]:
+    """For each cell, given as its (page index, MCID) pairs: True unless all of it is found
+    as page text, and that text is blank or has a letter. A lone number is a value in one
+    column whose empty neighbours are missing from the tags, not a title."""
     bounds = bounds_of(pdf, ctx)
     pages = sorted({page for items in cells for page, _ in items})
     ask = {i: pdf.pages[i].obj.objgen[0] for i in pages if bounds.problem([i]) is None}
@@ -184,16 +199,19 @@ def _holding_values(
         found = _mcidtext.extract(ctx.source, ask)
     except Exception:
         found = {}
-    letters: dict[tuple[int, int], bool] = {}  # filed text that is not blank
+    texts: dict[tuple[int, int], list[str]] = {}
     for index, page in found.items():
         for glyph in page.glyphs:
-            if glyph.mcid is not None and not glyph.blank:
-                key = (index, glyph.mcid)
-                letters[key] = letters.get(key, False) or any(c.isalpha() for c in glyph.text)
+            if glyph.mcid is not None:
+                texts.setdefault((index, glyph.mcid), []).append(glyph.text)
     out: list[bool] = []
     for items in cells:
-        shown = [letters[i] for i in items if i in letters]
-        out.append(any(p not in found for p, _ in items) or (bool(shown) and not any(shown)))
+        if any(i not in texts for i in items):
+            out.append(True)
+            continue
+        text = "".join("".join(texts[i]) for i in items)
+        letters = any(c.isalpha() for c in _NO_UNICODE.sub("", text))
+        out.append(bool(text.strip()) and not letters)
     return out
 
 
@@ -202,8 +220,8 @@ class TableSpanPass:
 
     A table is changed only if every other row covers the same N >= 2 columns, there are at
     least two such rows and they are half the table or more, with the lone cells widened to N
-    the table is a full grid, and no lone cell shows text without a letter (a number that
-    belongs to one column). The widened table must also pass 7.5-1, or be one that
+    the table is a full grid, and every lone cell holds only page text that is blank or has a
+    letter (a number belongs to one column). The widened table must also pass 7.5-1, or be one that
     ``table-scope`` gives its scopes. Otherwise nothing in it is changed. No note is left for a
     table that stays irregular: veraPDF rejects it, and ``table-scope`` reports the ones it
     cannot work on.
@@ -244,28 +262,34 @@ class TableSpanPass:
                     finally:
                         tree.wide.clear()
                     every = [c for row in rows for c in row]
-                    content = [
-                        [(pages[pg], m) for pg, m in tree.content(c.elem) if pg in pages]
-                        for c in cells
-                    ]
+                    content: list[list[tuple[int, int]]] = []
+                    for cell in cells:
+                        items = tree.lone_content(cell.elem)
+                        if items is None or any(pg not in pages for pg, _ in items):
+                            raise Held("a lone cell holds more than text of a page")
+                        content.append([(pages[pg], m) for pg, m in items])
                     page = page_of(numbers, table.elem, every)
                     plans.append(_Plan(table.elem, rows, cells, width, page, content, fails_75))
                 except Held:
                     continue
         except ScanLimit:
             return PassResult()  # table-scope reads the same tree and says so
-        values = iter(_holding_values(pdf, ctx, [items for p in plans for items in p.content]))
+        doubts = iter(_unproven(pdf, ctx, [items for p in plans for items in p.content]))
         kept: list[_Plan] = []
         for plan in plans:
-            if any([next(values) for _ in plan.content]):
+            if any([next(doubts) for _ in plan.content]):
                 continue
             if any(c.elem.objgen == (0, 0) or used[c.elem.objgen] > 1 for c in plan.cells):
                 continue
             kept.append(plan)
         done: dict[int, list[int]] = {}  # page (0: unknown) to [cells, tables]
         for plan in _without_new_7_5_1(pdf, ctx, root, kept):
-            for cell in plan.cells:
-                _with_col_span(cell.elem, plan.width)
+            try:  # everything that can fail comes before the first write of a table
+                new = [(c.elem, _with_col_span(c.elem, plan.width)) for c in plan.cells]
+            except Exception:  # noqa: S112  (attributes pikepdf cannot copy)
+                continue
+            for elem, value in new:
+                elem.A = value
             count = done.setdefault(plan.page, [0, 0])
             count[0] += len(plan.cells)
             count[1] += 1
