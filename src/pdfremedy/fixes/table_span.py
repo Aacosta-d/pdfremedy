@@ -32,6 +32,8 @@ from pdfremedy.fixes.table_scope import (
 _SPANS = ("/ColSpan", "/RowSpan")
 _NO_UNICODE = re.compile(r"\(cid:\d+\)")  # pdfminer's text for a code it cannot name
 _Item = tuple[tuple[int, int], int]  # page object, MCID
+_Mark = tuple[int, int]  # page index, MCID
+_IN_LINE = 5.0  # points two text edges may differ and still be in line
 
 
 class _SpanTree(Tree):
@@ -142,7 +144,8 @@ class _Plan:
     cells: list[Cell]  # the lone cells
     width: int
     page: int
-    content: list[list[tuple[int, int]]]  # the (page index, MCID) pairs of each lone cell
+    content: list[list[_Mark]]  # where each lone cell is
+    others: list[tuple[int, list[_Mark]]]  # column and place of every cell in the other rows
     fails_75: bool  # once widened
 
 
@@ -188,33 +191,105 @@ def _with_col_span(elem: Any, span: int) -> Any:
     return items[0]
 
 
-def _unproven(pdf: pikepdf.Pdf, ctx: Context, cells: list[list[tuple[int, int]]]) -> list[bool]:
-    """For each cell, given as its (page index, MCID) pairs: True unless its text has a
-    letter, or all of it is found as page text and is blank. A lone number is a value in one
-    column whose empty neighbours are missing from the tags, not a title. Beside text with a
-    letter, marked content that shows none (the shading of a row) is accepted."""
+@dataclass
+class _Shown:
+    """The page text of one marked content sequence."""
+
+    letter: bool = False
+    box: tuple[float, float, float, float] | None = None  # None: it is all blank
+
+
+def _shown(glyphs: list[_mcidtext.Glyph]) -> _Shown:
+    text = "".join(g.text for g in glyphs)
+    boxes = [g.box for g in glyphs if not g.blank and g.box is not None]
+    return _Shown(
+        any(c.isalpha() for c in _NO_UNICODE.sub("", text)),
+        _union(boxes) if boxes else None,
+    )
+
+
+def _union(boxes: list[tuple[float, float, float, float]]) -> tuple[float, float, float, float]:
+    x0, y0, x1, y1 = zip(*boxes, strict=True)
+    return min(x0), min(y0), max(x1), max(y1)
+
+
+def _not_a_value(cell: list[_Mark], shown: dict[_Mark, _Shown]) -> bool:
+    """True if the cell's text has a letter, or all of it is found and blank. A lone number is
+    a value in one column whose empty neighbours are missing from the tags, not a title. Beside
+    text with a letter, marked content that shows none (the shading of a row) is accepted."""
+    found = [shown[m] for m in cell if m in shown]
+    if any(s.letter for s in found):
+        return True
+    return len(found) == len(cell) and not any(s.box for s in found)
+
+
+def _placed_like_a_title(plan: _Plan, shown: dict[_Mark, _Shown]) -> bool:
+    """True if on every page each lone cell with visible text sits where a title can: not the
+    next line of a text that wraps in one column, tagged as a row of its own."""
+    starts: dict[int, dict[int, float]] = {}  # page to column to where its text starts
+    ends: dict[int, float] = {}
+    for col, marks in plan.others:
+        for mark in marks:
+            found = shown.get(mark)
+            if found is None or found.box is None:
+                continue
+            page = mark[0]
+            columns = starts.setdefault(page, {})
+            columns[col] = min(columns.get(col, found.box[0]), found.box[0])
+            ends[page] = max(ends.get(page, found.box[2]), found.box[2])
+    for cell in plan.content:
+        boxes: dict[int, list[tuple[float, float, float, float]]] = {}
+        for mark in cell:
+            found = shown.get(mark)
+            if found is not None and found.box is not None:
+                boxes.setdefault(mark[0], []).append(found.box)
+        for page, parts in boxes.items():
+            columns = starts.get(page, {})
+            if 0 not in columns or len(columns) < 2:
+                return False  # the columns cannot be placed
+            left, _, right, _ = _union(parts)
+            if not _in_place(left, right, columns, ends[page]):
+                return False
+    return True
+
+
+def _in_place(left: float, right: float, columns: dict[int, float], end: float) -> bool:
+    """For text from ``left`` to ``right``, in a table whose columns start at ``columns`` and
+    whose text ends at ``end``."""
+    if left <= columns[0] + _IN_LINE:  # where the first column starts, or before it
+        return True
+    begun = [x for x in columns.values() if x <= left + _IN_LINE]
+    if begun:  # wider than the column it starts in
+        later = [x for x in columns.values() if x > max(begun) + _IN_LINE]
+        if later and right > min(later) + _IN_LINE:
+            return True
+    if any(col and abs(left - x) <= _IN_LINE for col, x in columns.items()):
+        return False  # in line with a later column, however long it happens to be
+    return abs((left + right) - (min(columns.values()) + end)) <= 2 * _IN_LINE  # centred
+
+
+def _doubtful(pdf: pikepdf.Pdf, ctx: Context, plans: list[_Plan]) -> list[bool]:
+    """For each plan, True if some lone cell may not be a title or divider: its page cannot be
+    read, or what it shows or where it shows it says otherwise."""
     bounds = bounds_of(pdf, ctx)
-    pages = sorted({page for items in cells for page, _ in items})
+    pages = sorted({page for p in plans for cell in p.content for page, _ in cell})
     ask = {i: pdf.pages[i].obj.objgen[0] for i in pages if bounds.problem([i]) is None}
     try:
-        found = _mcidtext.extract(ctx.source, ask)
+        read = _mcidtext.extract(ctx.source, ask)
     except Exception:
-        found = {}
-    texts: dict[tuple[int, int], list[str]] = {}
-    for index, page in found.items():
+        read = {}
+    glyphs: dict[_Mark, list[_mcidtext.Glyph]] = {}
+    for index, page in read.items():
         for glyph in page.glyphs:
             if glyph.mcid is not None:
-                texts.setdefault((index, glyph.mcid), []).append(glyph.text)
-    out: list[bool] = []
-    for items in cells:
-        if any(page not in found for page, _ in items):
-            out.append(True)
-            continue
-        text = "".join("".join(texts.get(i, ())) for i in items)
-        letters = any(c.isalpha() for c in _NO_UNICODE.sub("", text))
-        unseen = any(i not in texts for i in items)
-        out.append(not letters and (unseen or bool(text.strip())))
-    return out
+                glyphs.setdefault((index, glyph.mcid), []).append(glyph)
+    shown = {mark: _shown(found) for mark, found in glyphs.items()}
+    return [
+        any(page not in read for cell in p.content for page, _ in cell)
+        or not all(_not_a_value(cell, shown) for cell in p.content)
+        or not _placed_like_a_title(p, shown)
+        for p in plans
+    ]
 
 
 class TableSpanPass:
@@ -223,9 +298,11 @@ class TableSpanPass:
     A table is changed only if every other row covers the same N >= 2 columns, there are at
     least two such rows and they are half the table or more, with the lone cells widened to N
     the table is a full grid, and every lone cell holds only marked content of pages whose
-    text has a letter or is all blank (a number belongs to one column). The widened table must
-    also pass 7.5-1, or be one that ``table-scope`` gives its scopes. Otherwise nothing in it is
-    changed. No note is left for a table that stays irregular: veraPDF rejects it, and
+    text has a letter or is all blank (a number belongs to one column). Visible text must also
+    start where the first column does or before, be wider than the column it starts in, or be
+    centred on the table (a wrapped line of one column is none of these). The widened table
+    must also pass 7.5-1, or be one that ``table-scope`` gives its scopes. Otherwise nothing in
+    it is changed. No note is left for a table that stays irregular: veraPDF rejects it, and
     ``table-scope`` reports the ones it cannot work on.
     """
 
@@ -270,20 +347,31 @@ class TableSpanPass:
                         if items is None or any(pg not in pages for pg, _ in items):
                             raise Held("a lone cell holds more than text of a page")
                         content.append([(pages[pg], m) for pg, m in items])
+                    near = {page for marks in content for page, _ in marks}
+                    others: list[tuple[int, list[_Mark]]] = []
+                    for row in rows:
+                        if row and (len(row) > 1 or row[0].col):  # not alone in its row
+                            for cell in row:
+                                marks = [
+                                    (pages[pg], m)
+                                    for pg, m in tree.content(cell.elem)
+                                    if pg in pages and pages[pg] in near
+                                ]
+                                others.append((cell.col, marks))
                     page = page_of(numbers, table.elem, every)
-                    plans.append(_Plan(table.elem, rows, cells, width, page, content, fails_75))
+                    plans.append(
+                        _Plan(table.elem, rows, cells, width, page, content, others, fails_75)
+                    )
                 except Held:
                     continue
         except ScanLimit:
             return PassResult()  # table-scope reads the same tree and says so
-        doubts = iter(_unproven(pdf, ctx, [items for p in plans for items in p.content]))
-        kept: list[_Plan] = []
-        for plan in plans:
-            if any([next(doubts) for _ in plan.content]):
-                continue
-            if any(c.elem.objgen == (0, 0) or used[c.elem.objgen] > 1 for c in plan.cells):
-                continue
-            kept.append(plan)
+        kept = [
+            plan
+            for plan, doubt in zip(plans, _doubtful(pdf, ctx, plans), strict=True)
+            if not doubt
+            and not any(c.elem.objgen == (0, 0) or used[c.elem.objgen] > 1 for c in plan.cells)
+        ]
         done: dict[int, list[int]] = {}  # page (0: unknown) to [cells, tables]
         for plan in _without_new_7_5_1(pdf, ctx, root, kept):
             try:  # everything that can fail comes before the first write of a table

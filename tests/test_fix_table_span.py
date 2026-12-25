@@ -8,7 +8,7 @@ from typing import Any
 
 import pikepdf
 import pytest
-from builders import add_page, new_pdf, save
+from builders import add_page, new_pdf, save, tagged_at
 from pikepdf import Array, Dictionary, Name, String
 from test_fix_table_scope import Doc
 
@@ -259,6 +259,63 @@ def test_shading_beside_the_text(tmp_path: Path, title: str | None, widened: boo
     data = doc.page.Contents.read_bytes() + b" /TD <</MCID 99>> BDC 300 640 8 8 re f EMC"
     doc.page.Contents = doc.pdf.make_stream(data)
     doc.cells[0][0].K = 99 if title is None else Array([99, 0])
+    assert run(doc, tmp_path)[0].changed is widened
+
+
+# BODY is drawn with its columns at x = 40, 150 and 260; its text ends near 266. Text is 10 pt
+# Helvetica, in which an M is 8.33 points wide.
+FULL = [(40, 660), (150, 660), (260, 660), (40, 640), (150, 640), (260, 640)]
+
+
+@pytest.mark.parametrize(
+    ("title", "x", "widened"),
+    [
+        ("Seminar", 40, True),  # where the first column starts
+        ("Seminar", 20, True),  # before it
+        ("Seminar", 150, False),  # the next line of a text in the second column
+        ("Seminar", 100, False),  # in no column's line, and not centred
+        ("MMMM", 136, True),  # centred: its middle is at 153
+        ("MMMM", 120, False),
+        ("M" * 16, 150, True),  # wider than the column it starts in: it ends at 283
+        ("M" * 16, 60, True),
+        ("M" * 9, 150, False),  # ends at 225, inside its column
+        # a wrapped line that happens to be centred: in line with a later column
+        ("M" * 1, 150, False),
+    ],
+)
+def test_where_the_lone_text_starts(tmp_path: Path, title: str, x: int, widened: bool) -> None:
+    doc = Doc([[f"D:{title}"], *BODY], at=[(x, 700), *FULL])
+    assert run(doc, tmp_path)[0].changed is widened
+
+
+def test_one_wrapped_line_leaves_the_whole_table(tmp_path: Path) -> None:
+    rows = [["D:Title"], BODY[0], ["D:Seminar"], BODY[1]]
+    at = [(40, 700), *FULL[:3], (150, 650), *FULL[3:]]
+    assert run(Doc(rows, at=at), tmp_path)[0] == PassResult()
+
+
+def test_columns_that_cannot_be_placed(tmp_path: Path) -> None:
+    for body in ([["D:", "D:", "D:"]] * 2, [["D:", "D:b", "D:c"]] * 2, [["D:a", "D:", "D:"]] * 2):
+        assert run(Doc([["D:Title"], *body]), tmp_path)[0] == PassResult()
+
+
+@pytest.mark.parametrize(("x", "widened"), [(40, True), (150, False)])
+def test_columns_are_read_on_the_page_of_the_lone_text(
+    tmp_path: Path, x: int, widened: bool
+) -> None:
+    # the lone cell is on page 2, where the columns start at 140 and 250
+    doc = Doc([["D:"], *BODY, *BODY], at=[*FULL, (140, 660), (250, 660), (290, 660)] * 2)
+    second = add_page(
+        doc.pdf,
+        tagged_at(0, x + 100, 700, "Seminar")
+        + tagged_at(1, 140, 660, "a")
+        + tagged_at(2, 250, 660, "b"),
+    )
+    doc.cells[0][0].K = 0
+    doc.cells[0][0].Pg = second.obj
+    for cell, mcid in ((doc.cells[3][0], 1), (doc.cells[3][1], 2)):
+        cell.K = mcid
+        cell.Pg = second.obj
     assert run(doc, tmp_path)[0].changed is widened
 
 

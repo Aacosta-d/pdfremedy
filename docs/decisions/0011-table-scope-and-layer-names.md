@@ -123,6 +123,9 @@ It changes a table only if all of this holds:
 - with those cells widened to N the table is a full grid;
 - the text of a lone cell has a letter, not counting `(cid:N)`, which stands for a code with no
   known character, or all its marked content shows blank text;
+- on each page, the visible text of a lone cell starts where the first column's text starts or
+  before it, is wider than the column it starts in, or is centred on the table's text (and is not
+  in line with a later column);
 - the widened table passes 7.5-1 as veraPDF counts it, or `table-scope` gives it its scopes.
 
 Otherwise nothing in the table changes. Attribute objects are copied before they are edited.
@@ -134,6 +137,13 @@ to read all of a lone cell: an object reference, content inside a form or conten
 leaves the table as it is. Marked content that shows no text (a drawing, an image, the grey
 background of a divider row) is accepted only beside text that has a letter.
 
+The rule about where the text starts is there because of a course catalog (68d19a7e, 504
+pages). Its tables have number, title and credits, and the second line of a long title is tagged
+as a row of its own with the empty cells missing: "Learning", "Seminar", "Function". The text
+starts where the second column does. The columns are placed from the other rows on the same
+page. If the first column or every later one shows no text there, the table is left alone. Edges
+up to 5 points apart count as in line.
+
 The rule about 7.5-1 is there because veraPDF does not test it on an irregular table, so widening
 one can make it start to fail. The project does not trade one failure for another. The pass does
 not judge the headers itself: it runs the decision of `table-scope` with the cells widened and
@@ -142,14 +152,19 @@ so skipping that pass while keeping this one can leave 7.5-1 failures.
 
 ### Data
 
-325 PDFs of up to 400 pages: 22 cells in 17 tables of 6 files (727f1df5, 7fdc0665, 821f27be,
-cd143a03, d827fca1, f449afe8). 727f1df5, 821f27be, cd143a03 and d827fca1 stop failing 7.2-42 and
-7.2-43, and d827fca1 stops failing 7.5-1. 7fdc0665 and f449afe8 fail 7.2-42 or 7.2-43 less. No
-rule fails more often in any of the six.
+All 334 PDFs of the corpus: 44 cells in 33 tables of 12 files (0f550678, db5b845b, 345eba6a,
+99b37b27, 68d19a7e, d827fca1, f449afe8, 2bbaae3c, 821f27be, 7fdc0665, cd143a03, 727f1df5). Every
+row with visible text was drawn on its page and looked at on 2026-12-25, and the cell covers the
+row. A few of the 44 are blank.
 
-Without the rule about 7.5-1 and the rules about what a lone cell holds, it was 40 cells in 23
-tables. Each of those 40 rows was drawn on its page and looked at on 2026-12-25; the cell covers
-the row in all of them. The 22 are among them.
+The files of up to 400 pages were measured first, and that hid the wrapped lines. Before the rule
+about where the text starts it was 56 cells in 45 tables; the 12 cells that it drops are all
+wrapped lines of 68d19a7e.
+
+727f1df5, 821f27be, cd143a03 and d827fca1 stop failing 7.2-42 and 7.2-43, and d827fca1 stops
+failing 7.5-1. 7fdc0665 and f449afe8 fail 7.2-42 or 7.2-43 less, with no rule failing more often. In
+68d19a7e, 7.2-42 goes from 8 to 4 and 7.2-43 stays at 10: the tables with a wrapped line are left
+whole.
 
 33a5e343, 896ce4bf and b4bf62f1 are left as they were. Their divider or footnote rows are tagged
 `TH` where `table-scope` cannot give a scope.
@@ -160,4 +175,8 @@ the row in all of them. The 22 are among them.
 - A lone word or a value with a unit (`12 kg`, `N/A`) that belongs to one column, with the other
   cells missing from the tags, would be widened. No such case was found.
 - A drawing or an image in the same marked content as text is not seen.
-- The pass reads the tags and the letters of the lone cells. It does not look for ruled lines.
+- A wrapped line of the first column, tagged as a row of its own, starts where a title would and
+  is widened. No such case was seen. The size and line spacing do not tell them apart: a real
+  divider of f449afe8 sits as close to the row above as a wrapped line would.
+- A title that is indented, or centred but in line with a later column, is left alone.
+- The pass does not look for ruled lines or shading.
