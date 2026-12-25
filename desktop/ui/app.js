@@ -50,6 +50,9 @@
     $("problem-detail").textContent = detail || "";
   }
 
+  // the icon and the strip show "improved" without a veraPDF result as "not checked"
+  const kind = (file) => (file.state === "improved" && file.failed_after === null ? "unchecked" : file.state);
+
   /* ---------- words for a file ---------- */
 
   function stateText(file) {
@@ -129,7 +132,7 @@
 
   function paint(row, file) {
     row.dataset.state = file.state;
-    row.querySelector(".line > .icon use").setAttribute("href", "#i-" + (file.state === "improved" && file.failed_after === null ? "unchecked" : file.state));
+    row.querySelector(".line > .icon use").setAttribute("href", "#i-" + kind(file));
     row.querySelector(".name").textContent = file.name;
     const folder = row.querySelector(".folder");
     folder.textContent = file.folder ? "In " + file.folder : "";
@@ -232,6 +235,78 @@
     $("summary").hidden = !title && !lines.length;
   }
 
+  /* ---------- the strip and the folder ---------- */
+
+  const KINDS = ["passes", "improved", "unchanged", "unchecked", "failed", "working", "waiting"];
+  const MAX_SEGMENTS = 120; // more files than this are grouped into one block per result
+
+  // A picture of the list, one segment per file in its order. The words next to it are what a
+  // screen reader gets.
+  function paintStrip() {
+    const strip = $("strip");
+    const running = Boolean(job) && job.action === "fix";
+    strip.hidden = !(running || (!job && files.length > waiting()));
+    if (strip.hidden) return;
+    const grouped = files.length > MAX_SEGMENTS;
+    let parts = files.map((f) => [kind(f), 1]);
+    if (grouped) {
+      parts = KINDS.map((k) => [k, parts.filter((p) => p[0] === k).length]).filter((p) => p[1]);
+    }
+    strip.classList.toggle("grouped", grouped);
+    strip.classList.toggle("dense", !grouped && files.length > 40);
+    while (strip.children.length > parts.length) strip.lastChild.remove();
+    while (strip.children.length < parts.length) strip.append(element("span"));
+    parts.forEach(([state, n], i) => {
+      strip.children[i].dataset.state = state;
+      strip.children[i].style.flexGrow = n;
+    });
+  }
+
+  // Two parts, so that a long path loses its middle and keeps its last folder. The whole text
+  // stays in the page.
+  function showPath(box, path) {
+    if (box.textContent === path) return;
+    const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    box.textContent = "";
+    if (at > 0) box.append(element("span", path.slice(0, at), "lead"));
+    box.append(element("span", at > 0 ? path.slice(at) : path, "end"));
+    box.classList.remove("full");
+  }
+
+  // the button that shows the whole path is there only when some of it is cut off
+  function fitPaths() {
+    for (const button of document.querySelectorAll(".fullpath")) {
+      const box = $(button.getAttribute("aria-controls"));
+      const full = box.classList.contains("full");
+      button.hidden = !full && ![...box.children].some((part) => part.scrollWidth > part.clientWidth);
+      button.textContent = full ? "Hide full path" : "Show full path";
+      button.setAttribute("aria-expanded", String(full));
+    }
+  }
+
+  // What cannot be changed any more is said in one line instead of shown as a disabled control.
+  function paintOptions() {
+    // one language for the whole list
+    const ran = files.some((f) => f.state !== "waiting" && f.state !== "working");
+    const running = Boolean(job) && job.action !== "look";
+    const fixedOutput = running || locked;
+    const fixedLang = running || ran;
+    $("options").hidden = !files.length;
+    $("lang").disabled = Boolean(job) || ran;
+    $("lang-option").hidden = fixedLang;
+    $("out-option").hidden = fixedOutput;
+    $("change").setAttribute("aria-disabled", String(Boolean(job) || locked));
+    showPath($("out"), output || "");
+    $("saved").hidden = !fixedOutput || !output;
+    $("saved-word").textContent = running ? "Saving to" : "Saved in";
+    showPath($("saved-path"), output || "");
+    const picked = $("lang").value ? $("lang").selectedOptions[0].textContent : "";
+    $("saved-lang").hidden = !fixedLang || !picked;
+    $("saved-lang").textContent = "Language: " + picked;
+    document.querySelector(".quietline").hidden = $("saved").hidden && $("saved-lang").hidden;
+    fitPaths();
+  }
+
   function primaryAction() {
     if (job) return { label: cancelling ? "Cancelling…" : "Cancel", run: cancel };
     const todo = toFix();
@@ -249,6 +324,8 @@
     primary.setAttribute("aria-disabled", String(Boolean(job && cancelling)));
 
     $("progress").hidden = !job;
+    // in a run the strip is the bar; <progress> stays for screen readers
+    $("progress").classList.toggle("stripped", Boolean(job) && job.action === "fix");
     if (preparing()) {
       $("progress-text").textContent = job.action === "look" ? "Looking for PDFs" : "Reading your PDFs";
       $("bar").removeAttribute("value"); // how long it takes is not known
@@ -258,20 +335,14 @@
       $("bar").max = job.total;
       $("bar").value = job.done;
     }
-    $("options").hidden = !files.length;
     $("folder").hidden = Boolean(job) || main.label === "Open folder" || !files.some((f) => f.has_copy);
     $("report").hidden = Boolean(job) || !report;
 
     for (const id of ["add-files", "add-folder", "clear"]) {
       $(id).setAttribute("aria-disabled", String(Boolean(job)));
     }
-    // one language for the whole list
-    const ran = files.some((f) => f.state !== "waiting" && f.state !== "working");
-    $("lang").disabled = Boolean(job) || ran;
-    $("change").setAttribute("aria-disabled", String(Boolean(job) || locked));
-    $("out").textContent = output || "";
-    $("out-hint").hidden = !locked || Boolean(job);
-
+    paintStrip();
+    paintOptions();
     paintSummary();
     $("caveat").hidden = Boolean(job) || !files.some((f) => f.state === "passes");
     $("no-checker").hidden = !noChecker;
@@ -309,7 +380,7 @@
       show(listed ? "list" : "start");
       if (was !== current()) {
         if (listed) $("primary").focus();
-        else $("drop").focus();
+        else $("choose-files").focus();
       }
     }
     paintList();
@@ -499,7 +570,7 @@
 
   /* ---------- buttons ---------- */
 
-  $("drop").addEventListener("click", () => add("choose_files"));
+  $("choose-files").addEventListener("click", () => add("choose_files"));
   $("start-folder").addEventListener("click", () => add("choose_folder"));
   $("add-files").addEventListener("click", () => add("choose_files"));
   $("add-folder").addEventListener("click", () => add("choose_folder"));
@@ -521,6 +592,14 @@
   $("folder").addEventListener("click", () => run("open_folder"));
   $("report").addEventListener("click", () => run("open_report", { id: report }));
   $("back").addEventListener("click", leaveQuestions);
+  for (const button of document.querySelectorAll(".fullpath")) {
+    button.addEventListener("click", () => {
+      $(button.getAttribute("aria-controls")).classList.toggle("full");
+      fitPaths();
+    });
+  }
+  new ResizeObserver(fitPaths).observe($("options"));
+  document.fonts.ready.then(fitPaths);
 
   run("snapshot").then((snapshot) => snapshot && apply(snapshot));
 })();

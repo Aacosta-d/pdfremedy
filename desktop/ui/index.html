@@ -13,12 +13,14 @@
 
 <main id="start" class="screen" aria-labelledby="start-h">
   <h1 id="start-h" tabindex="-1">Make PDFs more accessible</h1>
-  <button type="button" class="drop" id="drop">
+  <div class="drop" id="drop">
     <svg aria-hidden="true" viewBox="0 0 24 24" width="48" height="48"><path d="M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm7 1.5V8h4.5M12 11v7m-3.5-3.5h7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    <span class="drop-title">Choose PDFs</span>
-    <span class="drop-hint">or drop files and folders here</span>
-  </button>
-  <button type="button" class="button" id="start-folder">Choose a folder</button>
+    <p class="drop-title">Drop PDFs or folders here</p>
+    <div class="drop-buttons">
+      <button type="button" class="button primary" id="choose-files">Choose PDFs</button>
+      <button type="button" class="button" id="start-folder">Choose a folder</button>
+    </div>
+  </div>
   <p class="notice warn missing" role="alert" hidden></p>
   <p class="promise">Your original files are never changed, and nothing leaves this computer.</p>
 </main>
@@ -34,7 +36,7 @@
   </header>
 
   <div class="options" id="options">
-    <div class="option">
+    <div class="option" id="lang-option">
       <label for="lang">Document language</label>
       <select id="lang" name="lang" aria-describedby="lang-hint">
         <option value="">Detect automatically</option>
@@ -53,13 +55,20 @@
       </select>
       <p class="hint" id="lang-hint">A language picked here replaces what each file says and what you answer in the questions.</p>
     </div>
-    <div class="option">
+    <div class="option" id="out-option">
       <p class="label" id="out-label">Save copies to</p>
       <div class="out">
         <p class="path" id="out" translate="no"></p>
         <button type="button" class="button" id="change" aria-describedby="out-label out">Change</button>
       </div>
-      <p class="hint" id="out-hint" hidden>To save somewhere else, clear the list first.</p>
+      <button type="button" class="button quiet fullpath" aria-controls="out" aria-expanded="false" hidden>Show full path</button>
+    </div>
+    <div class="quietline">
+      <div class="saved" id="saved" hidden>
+        <p class="said"><span id="saved-word"></span> <span class="path" id="saved-path" translate="no"></span></p>
+        <button type="button" class="button quiet fullpath" aria-controls="saved-path" aria-expanded="false" hidden>Show full path</button>
+      </div>
+      <p class="saved" id="saved-lang" hidden></p>
     </div>
   </div>
 
@@ -71,6 +80,7 @@
     </div>
     <button type="button" class="button" id="folder" hidden>Open folder</button>
     <button type="button" class="button" id="report" hidden>Open report</button>
+    <div class="strip" id="strip" aria-hidden="true" hidden></div>
   </div>
 
   <p class="notice warn missing" role="alert" hidden></p>
@@ -112,8 +122,8 @@
         <p class="labels"><span class="state"></span><span class="asks"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><use href="#i-questions"></use></svg> Has questions for you</span></p>
         <p class="reason"></p>
       </div>
-      <button type="button" class="button quiet more" aria-expanded="false">Details</button>
-      <button type="button" class="button quiet remove">Remove</button>
+      <button type="button" class="button quiet more" aria-expanded="false"><span class="word">Details</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><use href="#i-chevron"></use></svg></button>
+      <button type="button" class="button quiet remove"><span class="word">Remove</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><use href="#i-cross"></use></svg></button>
     </div>
     <div class="details" hidden></div>
   </li>
@@ -129,6 +139,8 @@
     <symbol id="i-unchecked" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.6M12 17v.01"/></symbol>
     <symbol id="i-questions" viewBox="0 0 24 24"><path d="M4 4h16v12H10l-5 4v-4H4z"/><path d="M10 8.5a2 2 0 1 1 2.6 1.9c-.4.1-.6.4-.6.9M12 13.5v.01"/></symbol>
     <symbol id="i-failed" viewBox="0 0 24 24"><path d="M8 3h8l5 5v8l-5 5H8l-5-5V8z"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-cross" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   </g>
 </svg>
 </body>
