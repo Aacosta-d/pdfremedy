@@ -41,9 +41,10 @@ For a custom type, the pass changes the `/RoleMap` entry that names the level. F
 because veraPDF reports the rule itself.
 
 The rule about text is there because an H1 that says nothing would make veraPDF pass and hide a
-true fault: the document still has no main heading. The text is read from the page content, within
-the work limits of ADR 0008. Text that cannot be read, is inside a form or has no page counts as
-not proven. `/ActualText` and `/Alt` are not read.
+true fault: the document still has no main heading. Only the first page the heading is on is read,
+within the work limits of ADR 0008. A file can put one heading on hundreds of pages, and reading
+them all took 442 MB for a 40 KB file with 200 pages. Text that cannot be read, is inside a form or
+has no page counts as not proven. `/ActualText` and `/Alt` are not read.
 
 It runs before `title`, which writes a title from the only H1 (ADR 0005), so that `title` sees
 the final levels.

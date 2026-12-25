@@ -205,8 +205,9 @@ def _content(elem: Any) -> list[tuple[Any, int]] | None:
 
 
 def _says_something(pdf: pikepdf.Pdf, ctx: Context, elem: Any) -> bool:
-    """True if the page text of the element is proven to have a letter and to be more than web
-    or e-mail addresses."""
+    """True if the text of the element is proven to have a letter and to be more than web or
+    e-mail addresses. Only its first page is read: a file can put one element on every page, and
+    text found there is proof enough."""
     content = _content(elem)
     if not content:
         return False
@@ -216,18 +217,14 @@ def _says_something(pdf: pikepdf.Pdf, ctx: Context, elem: Any) -> bool:
         if page.objgen not in index:
             return False
         wanted.setdefault(index[page.objgen], set()).add(mcid)
-    bounds = bounds_of(pdf, ctx)
-    if any(bounds.problem([number]) is not None for number in wanted):
+    first = min(wanted)
+    if bounds_of(pdf, ctx).problem([first]) is not None:
         return False
-    pages = {number: pdf.pages[number].obj.objgen[0] for number in wanted}
-    read = _mcidtext.extract(Path(ctx.source), pages)
-    if len(read) != len(wanted):
+    read = _mcidtext.extract(Path(ctx.source), {first: pdf.pages[first].obj.objgen[0]}).get(first)
+    if read is None:
         return False
-    words = " ".join(
-        text_of([g for g in read[number].glyphs if g.mcid in wanted[number]])
-        for number in sorted(wanted)
-    )
-    words = _NO_UNICODE.sub("", words).split()
+    text = text_of([g for g in read.glyphs if g.mcid in wanted[first]])
+    words = _NO_UNICODE.sub("", text).split()
     return any(c.isalpha() for word in words for c in word) and not all(
         _ADDRESS.fullmatch(word.strip("<>()[].,;:")) for word in words
     )

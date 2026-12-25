@@ -278,7 +278,9 @@
     for (const button of document.querySelectorAll(".fullpath")) {
       const box = $(button.getAttribute("aria-controls"));
       const full = box.classList.contains("full");
-      button.hidden = !full && ![...box.children].some((part) => part.scrollWidth > part.clientWidth);
+      const cut = [...box.children].some((part) => part.scrollWidth > part.clientWidth);
+      // not while it has the focus, which would be lost
+      button.hidden = !full && !cut && button !== document.activeElement;
       button.textContent = full ? "Hide full path" : "Show full path";
       button.setAttribute("aria-expanded", String(full));
     }
@@ -298,7 +300,10 @@
     $("change").setAttribute("aria-disabled", String(Boolean(job) || locked));
     showPath($("out"), output || "");
     $("saved").hidden = !fixedOutput || !output;
-    $("saved-word").textContent = running ? "Saving to" : "Saved in";
+    const saving = Boolean(job) && (job.action === "fix" || job.action === "apply");
+    const saved = files.some((f) => f.has_copy);
+    $("saved-word").textContent = saving ? "Saving to" : saved ? "Saved in" : "Copies go to";
+    $("out-hint").hidden = !locked || Boolean(job);
     showPath($("saved-path"), output || "");
     const picked = $("lang").value ? $("lang").selectedOptions[0].textContent : "";
     $("saved-lang").hidden = !fixedLang || !picked;

@@ -12,7 +12,7 @@ from builders import add_page, new_pdf, save, tagged_at
 from pikepdf import Array, Dictionary, Name, String
 
 from pdfremedy.core.model import Context, PassResult
-from pdfremedy.fixes import REGISTRY
+from pdfremedy.fixes import REGISTRY, _mcidtext
 from pdfremedy.fixes.heading_levels import HeadingLevelsPass
 
 PDF2 = "http://iso.org/pdf2/ssn"
@@ -325,6 +325,27 @@ def test_a_link_in_the_first_heading(tmp_path: Path) -> None:
     elem = top(pdf).K[0]
     elem.K = Array([0, Dictionary(Type=Name.OBJR, Obj=Dictionary())])
     assert run(pdf).changed
+
+
+def test_only_the_first_page_of_the_heading_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = new_pdf()
+    pages = [add_page(pdf, tagged_at(0, 72, 700, f"Heading {i}")) for i in range(20)]
+    root = pdf.make_indirect(Dictionary(Type=Name.StructTreeRoot))
+    marks = [Dictionary(Type=Name.MCR, Pg=page.obj, MCID=0) for page in reversed(pages)]
+    root.K = Array([pdf.make_indirect(Dictionary(S=Name.H2, P=root, K=Array(marks)))])
+    pdf.Root.StructTreeRoot = root
+    asked: list[list[int]] = []
+    extract = _mcidtext.extract
+
+    def spy(path: Path, wanted: dict[int, int]) -> dict[int, _mcidtext.PageGlyphs]:
+        asked.append(list(wanted))
+        return extract(path, wanted)
+
+    monkeypatch.setattr(_mcidtext, "extract", spy)
+    assert run(pikepdf.open(save(pdf, tmp_path / "in.pdf"))).changed
+    assert asked == [[0]]
 
 
 def test_runs_before_the_title_pass() -> None:
