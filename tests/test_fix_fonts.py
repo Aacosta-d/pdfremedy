@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +40,9 @@ def one_page(make: Any, content: str = show(65, 66)) -> pikepdf.Pdf:
 
 
 def run(pdf: pikepdf.Pdf, tmp_path: Path) -> tuple[PassResult, pikepdf.Pdf]:
-    out = tmp_path / "out.pdf"
-    res = run_pipeline([FontsPass()], save(pdf, tmp_path / "in.pdf"), out)
+    folder = Path(tempfile.mkdtemp(dir=tmp_path))  # Windows cannot replace a file that is open
+    out = folder / "out.pdf"
+    res = run_pipeline([FontsPass()], save(pdf, folder / "in.pdf"), out)
     return res.results["fonts"], pikepdf.open(out)
 
 

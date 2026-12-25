@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,8 @@ TITLED = [["D:Title"], *BODY]
 
 
 def run(doc: Doc, tmp_path: Path) -> tuple[PassResult, pikepdf.Pdf, Path]:
-    path = save(doc.pdf, tmp_path / "in.pdf")
+    folder = Path(tempfile.mkdtemp(dir=tmp_path))  # Windows cannot replace a file that is open
+    path = save(doc.pdf, folder / "in.pdf")
     pdf = pikepdf.open(path)
     return TableSpanPass().apply(pdf, Context(path)), pdf, path
 
