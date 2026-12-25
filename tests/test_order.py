@@ -225,6 +225,7 @@ def test_a_page_answered_twice_is_refused() -> None:
 # applying ------------------------------------------------------------------------------
 
 
+@pytest.mark.needs_pdftoppm
 def test_the_tree_follows_the_confirmed_order_and_nothing_visible_changes(tmp_path: Path) -> None:
     src = build(tmp_path, BACKWARDS, lines(700))
     out = tmp_path / "out.pdf"
