@@ -283,6 +283,8 @@ class _State:
         return max(declared, top + 1)
 
     def set_entry(self, key: int, elem: Any) -> None:
+        if get(self.tree_dict, "/Kids") is None and get(self.tree_dict, "/Nums") is None:
+            self.tree_dict["/Nums"] = pikepdf.Array()  # an empty tree: pikepdf needs a leaf
         self.tree[key] = elem
         self.entries[key] = elem
 
