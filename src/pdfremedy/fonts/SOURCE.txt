@@ -1,0 +1,23 @@
+Built by tools/build_fonts.py. Do not edit by hand.
+
+sans-*, serif-*, mono-*: subsets of Liberation 2.1.5 (SIL OFL 1.1), renamed to Remedy.
+dingbats.cff: Foxit Dingbats from pdf.js 5.4.149 (BSD), with ZapfDingbats widths.
+data.json: widths (Adobe AFM files from Apache PDFBox 3.0.5) and encoding tables.
+
+7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0  https://github.com/liberationfonts/liberation-fonts/files/7261482/liberation-fonts-ttf-2.1.5.tar.gz
+845c752392b6c914fb989c75a08b7792b88f542d2499042ef2889f8c814a16ed  https://raw.githubusercontent.com/mozilla/pdf.js/v5.4.149/external/standard_fonts/FoxitDingbats.pfb
+b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7  https://raw.githubusercontent.com/mozilla/pdf.js/v5.4.149/external/standard_fonts/LICENSE_FOXIT
+f6394e3cb8a447e84a1dad75d4baaf2aa7f45dc104faf369f4720e1a774ef2dc  https://raw.githubusercontent.com/adobe-type-tools/agl-aglfn/4036a9ca80a62f64f9de4f7321a9a045ad0ecfd6/zapfdingbats.txt
+e72833dda79161e3aaf385adfeb59c61c89a4a3e184f27d21c178056eea30e17  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/Courier.afm
+1e86f0a949e316c08df32adc2fc2e2a92ed9902ffd54e3516e5a66a32db856da  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/Courier-Bold.afm
+e1349f5f306b16338972eaf7f43d7913535cc075a15189b5f3efc841aee3d02e  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/Courier-BoldOblique.afm
+9e3494b4abb127a6586c095a377924514dd6956973f8f3b0bd7d6d00fcc89ea6  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/Courier-Oblique.afm
+5654761eab868ccb3080122accf13b4fb79edf37af09e1c57a881c35c334ee03  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/Helvetica.afm
+59ac93091bc7e76eb6baf60210526a4df88fe107dd5e13eb0ae70c9fc6d91fb9  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/Helvetica-Bold.afm
+1f848276efd76c0e5020ef98ccb459005f5a022f56cb8579e52c98e33ffab03b  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/Helvetica-BoldOblique.afm
+8c00ac46ca5963df22d4fc1153ea1246c8778475820378640c8d54d4fd3a46fe  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/Helvetica-Oblique.afm
+37efa084183acfb06f45ad73bd75f6dd09b20d1e498c66ce1b9aa72b00db4ac7  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/Times-Bold.afm
+1bf83cee5300d4de1ce90681a2a2d70fd1876c664e91c1c4c6b6b5b12873b6da  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/Times-BoldItalic.afm
+2f34d3bc49530532daa690aec165b68368162d4c27d24fbe6a3fb24aae49a74a  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/Times-Italic.afm
+b6dbde33196ff61f051f8468fb81a0dece63997a80b7fba058e8295f49480026  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/Times-Roman.afm
+d3e7b9f6366ab0df06acbb217c8586c5962ff2efbd4e1b5566c7eaf5b745dd41  https://raw.githubusercontent.com/apache/pdfbox/3.0.5/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/ZapfDingbats.afm

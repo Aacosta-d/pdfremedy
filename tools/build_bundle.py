@@ -85,6 +85,10 @@ def licences(target: Path) -> None:
             if not text:
                 sys.exit(f"no licence found for {name}")
             (folder / "LICENSE.txt").write_text(f"{name} {dist.version}: {text}\n", "utf-8")
+    # the fonts the engine puts into PDFs (ADR 0015)
+    (target / "fonts").mkdir()
+    for text in (ROOT / "src" / "pdfremedy" / "fonts").glob("LICENSE-*"):
+        shutil.copy(text, target / "fonts" / text.name)
     python = Path(sys.base_prefix)
     texts = [*python.glob("LICENSE*"), *python.glob("lib/python3*/LICENSE.txt")]
     if not texts:
