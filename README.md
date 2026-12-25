@@ -120,4 +120,5 @@ H3 with no H1, say); other skipped levels stay. Signed and password-protected fi
 - [Security](SECURITY.md): how it handles hostile files
 
 Apache-2.0. See [LICENSE](LICENSE). The fonts in `src/pdfremedy/fonts/` are subsets of Liberation
-(SIL OFL 1.1) and Foxit Dingbats (BSD), with their licences next to them.
+(SIL OFL 1.1) and Foxit Dingbats (BSD), with their licences next to them. The screens and reports use
+Atkinson Hyperlegible Next (SIL OFL 1.1), made for readers with low vision.
