@@ -223,10 +223,10 @@ class TableSpanPass:
     A table is changed only if every other row covers the same N >= 2 columns, there are at
     least two such rows and they are half the table or more, with the lone cells widened to N
     the table is a full grid, and every lone cell holds only marked content of pages whose
-    text has a letter or is all blank (a number belongs to one column). The widened table must also pass 7.5-1, or be one that
-    ``table-scope`` gives its scopes. Otherwise nothing in it is changed. No note is left for a
-    table that stays irregular: veraPDF rejects it, and ``table-scope`` reports the ones it
-    cannot work on.
+    text has a letter or is all blank (a number belongs to one column). The widened table must
+    also pass 7.5-1, or be one that ``table-scope`` gives its scopes. Otherwise nothing in it is
+    changed. No note is left for a table that stays irregular: veraPDF rejects it, and
+    ``table-scope`` reports the ones it cannot work on.
     """
 
     name: ClassVar[str] = "table-span"
