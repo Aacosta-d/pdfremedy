@@ -19,7 +19,7 @@ from typing import Any
 
 import pikepdf
 
-from pdfremedy.fixes._artifact_shapes import Underlay, grown
+from pdfremedy.fixes._artifact_shapes import Pairs, Underlay, grown
 from pdfremedy.fixes._content import MAX_FORM_DEPTH, ScanLimit
 from pdfremedy.fixes._linktext import number
 from pdfremedy.fixes._util import get, is_dict
@@ -544,14 +544,16 @@ def scan_page(
     resources: Any,
     budget: Budget,
     form_memo: dict[tuple[int, int], Counts],
+    pairs: Pairs | None = None,
 ) -> PageScan:
     """Find the painted paths of one page that are outside marked content. ``problem`` is set
-    when the content cannot be trusted (unbalanced marked content, unreadable operands)."""
+    when the content cannot be trusted (unbalanced marked content, unreadable operands).
+    ``white`` is filled only when ``pairs``, the comparisons of the document, is given."""
     scan = PageScan()
     ctm = IDENTITY
     stack: list[tuple[Matrix, float, Fill, _Look]] = []
     look = _Look()
-    under = Underlay()
+    under = None if pairs is None else Underlay(pairs)
     artifact = 0  # the marked-content depth where the outermost /Artifact began
     spaces = get(resources, "/ColorSpace")
     remapped = {space for space, name in _DEFAULTS.items() if get(spaces, name) is not None}
@@ -566,7 +568,8 @@ def scan_page(
                 path.broken = True
             if mc == 0:
                 scan.counts.images += 1
-            under.add(_placed(ctm, (0, 0, 1, 1)))
+            if under is not None:
+                under.add(_placed(ctm, (0, 0, 1, 1)))
             continue
         budget.left -= 1
         if budget.left < 0:
@@ -591,7 +594,7 @@ def scan_page(
                     continue
                 unmarked = not (mc or finished.in_text or in_text)
                 ours = unmarked and not finished.marked
-                invisible = (
+                if under is not None and (
                     ours
                     and op in _FILL
                     and finished.is_re
@@ -601,11 +604,10 @@ def scan_page(
                     and not look.changed
                     and _is_rectangle(finished.pts)
                     and under.clear(_bbox(finished.pts))
-                )
-                if invisible:
+                ):
                     span = Span(finished.start, index, _bbox(finished.pts))
                     scan.white.append((span, under.anything))
-                else:
+                elif under is not None:
                     under.add(_painted_box(finished, op, ctm, width, look.miter))
                 if unmarked:
                     _classify(finished, op, index, scan, ctm, width, fill)
@@ -670,19 +672,23 @@ def scan_page(
         elif op == "ET":
             in_text = False
         elif op in _SHOW:
-            under.anything = True  # where the text is, the pass asks pdfminer
+            if under is not None:
+                under.anything = True  # where the text is, the pass asks pdfminer
             if not mc:
                 scan.counts.untagged_text += 1
         elif op == "sh":
-            under.add(None)  # a shading fills the clipping path, which is not tracked
+            if under is not None:
+                under.add(None)  # a shading fills the clipping path, which is not tracked
             if not mc:
                 scan.counts.shadings += 1
         elif op == "Do":
             if len(ops) != 1 or not isinstance(ops[0], pikepdf.Name):
-                under.add(None)
+                if under is not None:
+                    under.add(None)
                 continue
             xobj = get(get(resources, "/XObject"), str(ops[0]))
-            under.add(_xobject_box(xobj, ctm))
+            if under is not None:
+                under.add(_xobject_box(xobj, ctm))
             if mc:
                 continue
             sub = get(xobj, "/Subtype")

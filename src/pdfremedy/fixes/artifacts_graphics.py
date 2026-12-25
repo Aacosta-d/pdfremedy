@@ -29,9 +29,11 @@ rectangles next to a graphic. Images and shadings are not counted as neighbours.
 
 Three more shapes are artifacts too:
 
-4. a corner: a filled ``re`` at most 2 pt across both ways that touches (gap at most 0.1 pt)
-   a rule the pass marks on the page, or one already inside ``/Artifact``, directly or through
-   other such squares. More than 8 different squares touching each other are a drawing;
+4. a corner: a filled ``re`` at most 2 pt across both ways that covers or adjoins (gap at most
+   0.1 pt) an end of a rule the pass marks on the page, or of one already inside ``/Artifact``,
+   or that touches two or more of them. Squares touching each other count as one. A square
+   along the middle of a single rule may be a point of a plot and is left. More than 8
+   different squares touching each other are a drawing;
 5. an invisible rectangle: a ``re`` only filled with plain DeviceGray, DeviceRGB or
    DeviceCMYK white, with no ExtGState in force that changes blending, alpha, soft mask,
    overprint or transfer, and with nothing painted under it (an overlap of up to 0.15 pt does
@@ -41,7 +43,9 @@ Three more shapes are artifacts too:
 6. a frame: a ``re`` only stroked, more than 12 pt across both ways, with at least 3 non-blank
    characters inside and no untagged one.
 
-Corners and frames are left alone next to a graphic, like the other candidates.
+Corners and frames are left alone next to a graphic, like the other candidates. The
+comparisons of rules 4 to 6 have a budget for the whole document; once it is spent they mark
+nothing more, and the other rules go on.
 
 Everything else is left as it is and counted in the report.
 """
@@ -69,7 +73,7 @@ from pdfremedy.fixes._artifact_scan import (
     Span,
     scan_page,
 )
-from pdfremedy.fixes._artifact_shapes import corners, grown
+from pdfremedy.fixes._artifact_shapes import Pairs, corners, grown
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect
@@ -117,6 +121,8 @@ class PageAnalysis:
     """Frames around tagged text."""
     corners: list[Span] = field(default_factory=lambda: [])
     """Tiny rectangles that may be corners of the rules on the page."""
+    pairs: Pairs = field(default_factory=Pairs)
+    """The comparisons the document may still make for corners, white boxes and frames."""
 
 
 def _groups(decorative: list[Span], instructions: list[Any]) -> list[tuple[int, int]]:
@@ -251,6 +257,7 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
     bounds = bounds_of(pdf, ctx)
     document_left = MAX_DOCUMENT_OPERATORS
     form_memo: dict[tuple[int, int], Counts] = {}
+    pairs = Pairs()
     pages: list[PageAnalysis] = []
     skipped: list[Note] = []
     for index, page in enumerate(pdf.pages):
@@ -265,7 +272,7 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
             budget = Budget(allowed)
             instructions = list(pikepdf.parse_content_stream(page))
             try:
-                scan = scan_page(instructions, resources, budget, form_memo)
+                scan = scan_page(instructions, resources, budget, form_memo, pairs)
             finally:
                 document_left -= allowed - max(budget.left, 0)
         except ScanLimit:
@@ -281,7 +288,9 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
         if scan.problem is not None:
             skipped.append(Note(f"Page left alone: {scan.problem}.", number))
             continue
-        page_analysis = PageAnalysis(index, scan, list(scan.thin), left=list(scan.left))
+        page_analysis = PageAnalysis(
+            index, scan, list(scan.thin), left=list(scan.left), pairs=pairs
+        )
         pages.append(page_analysis)
     _resolve_boxes(pdf, ctx, pages, skipped)
     for page_analysis in pages:
@@ -320,7 +329,7 @@ def _admit(p: PageAnalysis) -> None:
     _take(p, extra)
     p.decorative = sorted(p.decorative + extra, key=lambda s: s.start)
     tiny = [s for s in p.scan.tiny if s.start not in p.hidden]
-    hung = corners([s.bbox for s in tiny], _rules(p))
+    hung = corners([s.bbox for s in tiny], _rules(p), p.pairs)
     p.corners = [s for i, s in enumerate(tiny) if i in hung]
     _take(p, p.corners)
 
@@ -340,7 +349,7 @@ def _hang_corners(p: PageAnalysis) -> None:
     """A corner is decoration only while a rule it hangs from is."""
     if not p.corners:
         return
-    hung = corners([s.bbox for s in p.corners], _rules(p))
+    hung = corners([s.bbox for s in p.corners], _rules(p), p.pairs)
     lost = [s for i, s in enumerate(p.corners) if i not in hung]
     p.decorative = sorted(
         p.decorative + [s for i, s in enumerate(p.corners) if i in hung], key=lambda s: s.start
@@ -355,15 +364,24 @@ def _drop_near_graphics(p: PageAnalysis) -> None:
     candidates = p.decorative + p.corners
     if not candidates or not p.left:
         return
-    near = near_graphics([s.bbox for s in candidates], p.left)
-    if near is None:
-        near = set(range(len(candidates)))
-        p.near_capped = True
-    near = {i for i in near if candidates[i].start not in p.hidden}
+    lines = len(p.decorative)
+    # frames and corners are compared on the document's budget, the rest as before
+    new = {s.start for s in p.framed} | {s.start for s in p.corners}
+    old = [i for i, s in enumerate(candidates) if s.start not in new and s.start not in p.hidden]
+    extra = [i for i, s in enumerate(candidates) if s.start in new and s.start not in p.hidden]
+    near: set[int] = set()
+    for group, pairs in ((old, None), (extra, p.pairs)):
+        if not group:
+            continue
+        got = near_graphics([candidates[i].bbox for i in group], p.left, pairs)
+        if got is None:
+            near.update(group)
+            p.near_capped = p.near_capped or pairs is None
+        else:
+            near.update(group[i] for i in got)
     if not near:
         return
     p.left.extend(s.bbox for i, s in enumerate(candidates) if i in near)
-    lines = len(p.decorative)
     p.corners = [s for i, s in enumerate(candidates) if i >= lines and i not in near]
     p.scan.counts.other_paths += sum(1 for i in near if i >= lines)
     p.decorative = [s for i, s in enumerate(p.decorative) if i not in near]
@@ -449,7 +467,8 @@ def _check_shapes(pdf: pikepdf.Pdf, p: PageAnalysis, chars: PageChars) -> None:
     """The white rectangles with no text over them, and the frames around tagged text."""
     if _mismatch(pdf, p.index, chars) is not None:
         return
-    budget = [MAX_CHECKS]
+    allowed = max(min(MAX_CHECKS, p.pairs.left), 0)
+    budget = [allowed]
     after = [s for s, painted in p.scan.white if painted]
     if after:
         reach = max(((b[2] - b[0]) / 2 for b in chars.boxes), default=0.0)
@@ -460,6 +479,7 @@ def _check_shapes(pdf: pikepdf.Pdf, p: PageAnalysis, chars: PageChars) -> None:
             break
         if got[0] >= FRAME_TEXT and not got[1]:
             p.framed.append(span)
+    p.pairs.take(allowed - max(budget[0], 0))
 
 
 def _rotation(pdf: pikepdf.Pdf, index: int) -> int:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from pdfremedy.fixes._artifact_shapes import Pairs
 from pdfremedy.fixes._linktext import Rect
 
 REACH = 3.0  # points, on every side
@@ -23,10 +24,12 @@ def _cells(b: Rect) -> tuple[int, int, int, int]:
     return (int(b[0] // CELL), int(b[1] // CELL), int(b[2] // CELL), int(b[3] // CELL))
 
 
-def near_graphics(candidates: Sequence[Rect], left: Sequence[Rect]) -> set[int] | None:
+def near_graphics(
+    candidates: Sequence[Rect], left: Sequence[Rect], pairs: Pairs | None = None
+) -> set[int] | None:
     """Indexes of the ``candidates`` that sit next to ``NEIGHBOURS`` or more ``left`` boxes.
     None when the page needs more than ``MAX_PAIRS`` comparisons (treat every candidate as
-    near)."""
+    near). With ``pairs``, the comparisons also count against the document's budget."""
     grid: dict[tuple[int, int], list[int]] = {}
     big: list[int] = []
     for i, b in enumerate(left):
@@ -37,7 +40,8 @@ def near_graphics(candidates: Sequence[Rect], left: Sequence[Rect]) -> set[int] 
         for cx in range(x0, x1 + 1):
             for cy in range(y0, y1 + 1):
                 grid.setdefault((cx, cy), []).append(i)
-    budget = MAX_PAIRS
+    budget = MAX_PAIRS if pairs is None else max(min(MAX_PAIRS, pairs.left), 0)
+    allowed = budget
     near: set[int] = set()
     for ci, c in enumerate(candidates):
         g = (c[0] - REACH, c[1] - REACH, c[2] + REACH, c[3] + REACH)
@@ -53,6 +57,8 @@ def near_graphics(candidates: Sequence[Rect], left: Sequence[Rect]) -> set[int] 
         for li in seen:
             budget -= 1
             if budget < 0:
+                if pairs is not None:
+                    pairs.take(allowed)
                 return None
             b = left[li]
             if b[0] <= g[2] and b[2] >= g[0] and b[1] <= g[3] and b[3] >= g[1]:
@@ -60,4 +66,6 @@ def near_graphics(candidates: Sequence[Rect], left: Sequence[Rect]) -> set[int] 
                 if hits >= NEIGHBOURS:
                     near.add(ci)
                     break
+    if pairs is not None:
+        pairs.take(allowed - budget)
     return near
