@@ -13,11 +13,12 @@ from typing import Any
 
 from pdfminer.converter import PDFPageAggregator
 from pdfminer.layout import LTChar, LTFigure
-from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
+from pdfminer.pdfinterp import PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdftypes import resolve1
 from pdfminer.psparser import PSLiteral
 
+from pdfremedy.fixes._fasttokens import FastInterpreter
 from pdfremedy.fixes._linktext import Rect, to_layout_space
 
 MAX_NODES_PER_PAGE = 2_000_000
@@ -88,7 +89,7 @@ class _Aggregator(PDFPageAggregator):
         return super().render_char(*args, **kwargs)
 
 
-class _Interpreter(PDFPageInterpreter):
+class _Interpreter(FastInterpreter):
     def do_BDC(self, tag: Any, props: Any) -> None:
         if isinstance(props, PSLiteral):  # a name: look it up in /Properties
             table = resolve1(self.resources.get("Properties"))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
