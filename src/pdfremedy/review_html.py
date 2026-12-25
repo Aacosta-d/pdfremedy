@@ -14,7 +14,8 @@ import os
 import shlex
 import struct
 import unicodedata
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from importlib import resources
 
@@ -181,11 +182,15 @@ def _lang_question(i: int, f: ReviewFile) -> str:
     )
 
 
-def _figures(i: int, f: ReviewFile) -> str:
+def _figures(i: int, f: ReviewFile, files_with: Mapping[str, int]) -> str:
     """The questions about pictures. Those that are only a line go together at the end."""
     plain = [q for q in f.figures if not q.line]
     lines = [q for q in f.figures if q.line]
-    out = [_figure_question(i, n, f, q) for n, q in enumerate(plain, 1)]
+
+    def others(q: FigureQuestion) -> int:
+        return files_with[q.cutout] - 1 if q.cutout else 0
+
+    out = [_figure_question(i, n, f, q, others(q)) for n, q in enumerate(plain, 1)]
     if lines:
         total = len(lines)
         head, button = (
@@ -193,7 +198,9 @@ def _figures(i: int, f: ReviewFile) -> str:
             if total == 1
             else (f"{total} pictures are only lines", f"Mark all {total} as decoration")
         )
-        items = "".join(_figure_question(i, n, f, q) for n, q in enumerate(lines, len(plain) + 1))
+        items = "".join(
+            _figure_question(i, n, f, q, others(q)) for n, q in enumerate(lines, len(plain) + 1)
+        )
         out.append(
             f'<fieldset class="lines"><legend>{head}</legend>'
             '<p class="hint">Lines like these are often decoration. Mark them all at once, or '
@@ -204,7 +211,8 @@ def _figures(i: int, f: ReviewFile) -> str:
     return "".join(out)
 
 
-def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion) -> str:
+def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion, others: int) -> str:
+    """``others`` is in how many other files of the page the same picture is asked."""
     where = _pages(q.pages)
     previous = {a.id: a for a in f.previous.figures}
     before = next((previous[x] for x in q.ids if x in previous), None)
@@ -250,8 +258,21 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion) -> str:
             "One answer covers all of them.</p>"
         )
     ids = _e(" ".join(q.ids), 1_000_000)
+    same = everywhere = ""
+    if others and q.cutout:
+        same = f' data-same="{_e(q.cutout, 64)}"'
+        files, button = (
+            ("1 other file", "Use this answer in that file too")
+            if others == 1
+            else (f"{others} other files", "Use this answer in all of them")
+        )
+        everywhere = (
+            f'<div class="suggestion"><p id="f{i}-p{n}-same">This picture is also in {files}.</p>'
+            '<button type="button" class="everywhere" aria-disabled="true" '
+            f'aria-describedby="f{i}-p{n}-same">{button}</button></div>'
+        )
     return (
-        f'<fieldset class="question" data-type="figure" data-ids="{ids}">'
+        f'<fieldset class="question" data-type="figure" data-ids="{ids}"{same}>'
         f"<legend>Picture {n}, {where}</legend>{picture}{again}"
         f'<label for="f{i}-p{n}">Describe what the image tells the reader</label>'
         f'<textarea id="f{i}-p{n}" maxlength="{MAX_ALT}" aria-describedby="f{i}-p{n}-error">'
@@ -259,7 +280,7 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion) -> str:
         f'<p class="error" id="f{i}-p{n}-error" hidden>This description is too long. The limit '
         f"is {MAX_ALT} characters.</p>"
         f'<label class="check"><input type="checkbox"{checked}> Decorative, skip it</label>'
-        "</fieldset>"
+        f"{everywhere}</fieldset>"
     )
 
 
@@ -447,6 +468,8 @@ def within_budget(
 
 def _sections(files: Sequence[ReviewFile]) -> str:
     out: list[str] = []
+    # in how many files each picture is asked
+    files_with = Counter(key for f in files for key in {q.cutout for q in f.figures if q.cutout})
     for i, f in enumerate(files, 1):
         if not f.questions and not f.notes:
             continue
@@ -458,7 +481,7 @@ def _sections(files: Sequence[ReviewFile]) -> str:
             body.append(_lang_question(i, f))
         body.append(_order_intro(f))
         body += [_order_question(i, f, q) for q in f.orders]
-        body.append(_figures(i, f))
+        body.append(_figures(i, f, files_with))
         out.append(
             f'<section class="file" data-sha="{_e(f.sha, 64)}" '
             f'data-name="{_e(f.name, MAX_NAME)}">{"".join(body)}</section>'
@@ -527,11 +550,14 @@ def render(
         '<label class="filebutton">Load answers'
         '<input type="file" id="load" accept=".json,application/json"></label>'
     )
+    progress = f'<div class="progress"><p class="count" id="count">0 of {total} answered</p>'
+    if total > 1:
+        progress += '<button type="button" id="next">Next unanswered</button>'
+    progress += "</div>"
     if total and embedded:
         intro = (
             "<p>Answer the questions you can and leave the rest empty.</p>"
-            '<div class="toolbar"><p class="count" id="count">'
-            f"0 of {total} answered</p>"
+            f'<div class="toolbar">{progress}'
             '<button type="button" class="primary" id="save">Apply answers</button>'
             '<p id="status" role="status"></p></div>'
         )
@@ -541,8 +567,7 @@ def render(
             "<p>pdfremedy can fix a lot on its own. The questions below need a person. "
             "Answer the ones you can and leave the rest empty. This page does not change your "
             "PDF files and sends nothing over the internet.</p>"
-            '<div class="toolbar"><p class="count" id="count">'
-            f"0 of {total} answered</p>"
+            f'<div class="toolbar">{progress}'
             f"{load}"
             '<button type="button" class="primary" id="save">Save answers</button>'
             '<p id="status" role="status"></p></div>'
