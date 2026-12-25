@@ -185,6 +185,7 @@ class Renderer:
         self._bounds = bounds
         self._safe: dict[int, bool] = {}
         self._boxes: dict[int, dict[int, list[Rect]]] = {}
+        self._not_paths: dict[int, set[int]] = {}
         self._bitmap: tuple[tuple[int, float], Any, int, int, bytes] | None = None
 
     def close(self) -> None:
@@ -207,15 +208,23 @@ class Renderer:
         """The rectangles drawn inside each MCID of the page, in page coordinates."""
         if page not in self._boxes:
             found: dict[int, list[Rect]] = {}
+            other: set[int] = set()
             try:
                 for obj in self._doc[page].get_objects(max_depth=1):
                     mcid = pdfium_c.FPDFPageObj_GetMarkedContentID(obj.raw)
                     if mcid >= 0:
                         found.setdefault(mcid, []).append(obj.get_bounds())
+                        if pdfium_c.FPDFPageObj_GetType(obj.raw) != pdfium_c.FPDF_PAGEOBJ_PATH:
+                            other.add(mcid)
             except Exception:
-                found = {}
+                found, other = {}, set()
             self._boxes[page] = found
+            self._not_paths[page] = other
         return self._boxes[page]
+
+    def only_paths(self, page: int, mcid: int) -> bool:
+        """True if the MCID draws something on the page, and only lines and shapes."""
+        return mcid in self.boxes(page) and mcid not in self._not_paths[page]
 
     def _render(self, index: int, scale: float) -> tuple[Any, int, int, bytes]:
         """The page at ``scale``: (converter, width, height, RGB rows without padding)."""

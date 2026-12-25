@@ -25,6 +25,11 @@ from pdfremedy.render import Rect, Renderer
 MAX_IMAGES = 100  # pictures per file
 MAX_IMAGE_BYTES = 12 * 1024 * 1024  # of PNG per file
 ORDER_SIDE = 1100  # pixels of the page picture of a reading-order question
+# A picture that is only a line, in points as pdfium measures it (a stroke counts twice).
+# Chosen on the corpus: a raster logo 6 pt high was
+# the thinnest wide thing that was not a line.
+LINE_THICKNESS = 5.0
+LINE_RATIO = 20.0  # times longer than thick
 
 
 @dataclass(frozen=True)
@@ -38,6 +43,8 @@ class FigureQuestion:
     missing: str | None = None
     """Why there is no picture."""
     has_text: bool = False
+    line: bool = False
+    """It draws only a thin, long line. Asked together with the others like it."""
 
 
 @dataclass(frozen=True)
@@ -78,6 +85,21 @@ def _area(renderer: Renderer, figure: Figure, page: int) -> Rect | None:
     if rects:
         return _union(rects)
     return figure.bbox if len(figure.pages) == 1 else None
+
+
+def _is_line(renderer: Renderer, figure: Figure) -> bool:
+    """True only if everything the figure draws is paths that together make one thin, long
+    rectangle. Images are never lines: a thin strip of an image can hold words."""
+    if figure.unplaced or figure.objects or len(figure.pages) != 1 or not figure.content:
+        return False
+    page = figure.pages[0]
+    if not renderer.safe(page):
+        return False
+    if not all(p == page and renderer.only_paths(p, mcid) for p, mcid in figure.content):
+        return False
+    x0, y0, x1, y1 = _union([r for p, mcid in figure.content for r in renderer.boxes(p)[mcid]])
+    thick, long = sorted((x1 - x0, y1 - y0))
+    return thick <= LINE_THICKNESS and long >= LINE_RATIO * max(thick, 1.0)
 
 
 def _picture(renderer: Renderer, figure: Figure, ident: str) -> tuple[FigureQuestion, bool]:
@@ -150,7 +172,7 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
                 continue
             full = shown >= MAX_IMAGES or size >= MAX_IMAGE_BYTES
             made, mergeable = _picture(renderer, figure, ident)
-            made = replace(made, has_text=text)
+            made = replace(made, has_text=text, line=not text and _is_line(renderer, figure))
             if mergeable and made.png is not None and made.png in same:
                 at = same[made.png]
                 old = questions[at]
@@ -159,6 +181,7 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
                     ids=(*old.ids, ident),
                     pages=tuple(sorted({*old.pages, *made.pages})),
                     has_text=old.has_text or text,
+                    line=old.line and made.line,
                 )
                 continue
             if made.png is not None:
