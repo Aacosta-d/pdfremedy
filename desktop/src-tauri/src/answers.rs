@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 const MAX_BYTES: usize = 5 * 1024 * 1024;
 const MAX_FILES: usize = 10_000;
 const MAX_FIGURES: usize = 5_000;
+// the limits of the engine (core/model.py)
+const MAX_ORDER_PAGES: usize = 10;
+const MAX_ORDER_BLOCKS: usize = 40;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +30,8 @@ pub struct FileAnswers {
     pub lang: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub figures: Vec<Figure>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orders: Vec<Order>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -37,6 +42,30 @@ pub struct Figure {
     pub alt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decorative: Option<bool>,
+}
+
+/// The reading order of one page (ADR 0013).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Order {
+    pub page: u32,
+    pub id: String,
+    pub order: Vec<usize>,
+}
+
+/// True when `orders` answers each page once, with each block number of the page once.
+fn valid_orders(orders: &[Order]) -> bool {
+    let mut pages = HashSet::new();
+    orders.len() <= MAX_ORDER_PAGES
+        && orders.iter().all(|o| {
+            let mut blocks = o.order.clone();
+            blocks.sort_unstable();
+            (1..=1_000_000).contains(&o.page)
+                && pages.insert(o.page)
+                && is_hash(&o.id)
+                && (2..=MAX_ORDER_BLOCKS).contains(&blocks.len())
+                && blocks.into_iter().eq(1..=o.order.len())
+        })
 }
 
 fn is_hash(text: &str) -> bool {
@@ -84,7 +113,8 @@ impl Answers {
                             (None, Some(true)) => true,
                             _ => false,
                         }
-                });
+                })
+                && valid_orders(&file.orders);
             if !ok {
                 return invalid();
             }
@@ -109,6 +139,9 @@ impl Answers {
             }
             old.figures.retain(|f| !f.ids.is_empty());
             old.figures.extend(new.figures.iter().cloned());
+            old.orders
+                .retain(|o| !new.orders.iter().any(|n| n.page == o.page));
+            old.orders.extend(new.orders.iter().cloned());
         }
     }
 
@@ -116,7 +149,12 @@ impl Answers {
     pub fn answered(&self) -> HashSet<&str> {
         self.files
             .iter()
-            .filter(|f| f.title.is_some() || f.lang.is_some() || !f.figures.is_empty())
+            .filter(|f| {
+                f.title.is_some()
+                    || f.lang.is_some()
+                    || !f.figures.is_empty()
+                    || !f.orders.is_empty()
+            })
             .map(|f| f.sha256.as_str())
             .collect()
     }
@@ -155,6 +193,29 @@ mod tests {
         assert!(Answers::parse(r#"{"schema_version":2,"files":[]}"#).is_err());
         assert!(Answers::parse("null").is_err());
         assert!(Answers::parse(&" ".repeat(MAX_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn a_confirmed_reading_order_is_an_answer() {
+        let a = hash('a');
+        let file = |orders: &str| format!(r#"{{"sha256":"{a}","name":"x","orders":[{orders}]}}"#);
+        let order =
+            |page: u32, order: &str| format!(r#"{{"page":{page},"id":"{a}","order":{order}}}"#);
+        let mut all = parse(&file(&order(1, "[2,1]"))).unwrap();
+        assert_eq!(all.answered().len(), 1);
+        all.merge(&parse(&file(&order(2, "[1,2]"))).unwrap());
+        all.merge(&parse(&file(&order(1, "[1,2]"))).unwrap());
+        assert_eq!(all.files[0].orders.len(), 2);
+        assert_eq!(all.files[0].orders[1].order, [1, 2]);
+        for bad in [
+            order(0, "[1,2]"),
+            order(1, "[1]"),
+            order(1, "[1,1]"),
+            order(1, "[2,3]"),
+            format!("{},{}", order(1, "[1,2]"), order(1, "[2,1]")),
+        ] {
+            assert!(parse(&file(&bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]
