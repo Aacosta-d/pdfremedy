@@ -137,6 +137,36 @@ def test_table_scope_and_layer_names(tmp_path: Path) -> None:
     assert not {"7.5-1", "7.10-1"} & failed_rules(out)
 
 
+def test_table_span(tmp_path: Path) -> None:
+    texts = ["Courses", "Term", "Days", "Fall", "10"]
+    places = [(40, 700), (40, 680), (150, 680), (40, 660), (150, 660)]
+    tags = ["TH", "TH", "TH", "TD", "TD"]
+    content = "".join(
+        tagged_at(m, x, y, s, t)
+        for m, ((x, y), s, t) in enumerate(zip(places, texts, tags, strict=True))
+    )
+    pdf = tagged_pdf([content])
+    doc = pdf.Root.StructTreeRoot.K[0]
+
+    def elem(tag: str, **extra: Any) -> pikepdf.Object:
+        return pdf.make_indirect(
+            Dictionary(Type=Name.StructElem, S=Name(f"/{tag}"), Pg=pdf.pages[0].obj, **extra)
+        )
+
+    table = elem("Table", P=doc)
+    rows = [elem("TR", P=table, K=Array()) for _ in range(3)]
+    for m, tag in enumerate(tags):
+        row = rows[(m + 1) // 2]
+        row.K = Array([*row.K, elem(tag, P=row, K=m)])
+    table.K = Array(rows)
+    doc.K = Array([table])
+    src = save(pdf, tmp_path / "doc.pdf")
+    assert "7.2-42" in failed_rules(src)
+    out = tmp_path / "out.pdf"
+    fix(src, ["table-span", "table-scope"], out)
+    assert not {"7.2-15", "7.2-41", "7.2-42", "7.2-43", "7.5-1"} & failed_rules(out)
+
+
 def test_fonts(tmp_path: Path) -> None:
     fonts = {
         "A": ("Helvetica", "Type1", {}),

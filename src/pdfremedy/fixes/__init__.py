@@ -14,6 +14,7 @@ from pdfremedy.fixes.link_contents import LinkContentsPass
 from pdfremedy.fixes.link_struct import LinkStructPass
 from pdfremedy.fixes.marked import MarkedPass
 from pdfremedy.fixes.table_scope import TableScopePass
+from pdfremedy.fixes.table_span import TableSpanPass
 from pdfremedy.fixes.tabs_order import TabsOrderPass
 from pdfremedy.fixes.tag_basic import TagBasicPass
 from pdfremedy.fixes.title import TitlePass
@@ -28,6 +29,7 @@ REGISTRY: dict[str, Callable[[], Pass]] = {
     LayerNamesPass.name: LayerNamesPass,
     LinkContentsPass.name: LinkContentsPass,
     LinkStructPass.name: LinkStructPass,
+    TableSpanPass.name: TableSpanPass,
     TableScopePass.name: TableScopePass,
     ArtifactsGraphicsPass.name: ArtifactsGraphicsPass,
     # last: the passes before it read the fonts of the source file as they were

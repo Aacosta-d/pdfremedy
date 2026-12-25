@@ -106,3 +106,45 @@ file has it. All 11 files stop failing 7.10-1, with identical rendering and text
   only header row of a wide table, gets a scope.
 - A section row is noticed only if it is a single cell or has nothing after its first cell.
 - The README figures from the full bench run do not include these two passes yet.
+
+## Rows of a single cell (2026-12-25)
+
+Title and divider rows are often one cell that covers the whole width on the page and has no
+`/ColSpan`. veraPDF then rejects the table under 7.2-42 or 7.2-43. The `table-span` pass runs
+before `table-scope` and adds the `/ColSpan`.
+
+It changes a table only if all of this holds:
+
+- every row can be read: only `TH` and `TD` in it, no loose content, no table inside or around;
+- every row other than the lone cells covers the same N columns, N is 2 or more, there are at
+  least two such rows and they are half the table or more;
+- each lone cell has content, no `/ColSpan` or `/RowSpan` above 1, no row span reaching into its
+  row, and no `/ColSpan` from a class;
+- with those cells widened to N the table is a full grid;
+- no lone cell shows text without a letter.
+
+Otherwise nothing in the table changes. Attribute objects are copied before they are edited.
+
+The last condition is there because of real files. Before it, the pass also widened totals and
+counts such as `72` or `0` that stood under their own column, with the empty cells beside them
+missing from the tags. Widening those says the number belongs to every column.
+
+### Data
+
+325 PDFs of up to 400 pages: 40 cells in 23 tables of 9 files. Each changed row was drawn on its
+page and looked at, and the cell covers the row in all of them. 821f27be, b4bf62f1, cd143a03,
+727f1df5, 896ce4bf and d827fca1 stop failing 7.2-42 and 7.2-43. 33a5e343, 7fdc0665 and f449afe8
+fail them less.
+
+veraPDF does not test 7.5-1 on an irregular table, so a repaired table can start to fail it. That
+happens when `table-scope` cannot set the scopes, mostly because of a `TH` on a divider row or a
+footnote in the middle or end of the table. b4bf62f1 and 33a5e343 go from 0 to 2 failures of
+7.5-1, 896ce4bf stays at 2 and d827fca1 goes from 2 to 0. The headers in those tables had no
+scope before and have none now.
+
+### Limits
+
+- A title with no letter, such as a bare year, is left alone.
+- A lone word that belongs to one column, with the other cells missing from the tags, would be
+  widened. No such case was found.
+- The pass reads the tags and the letters of the lone cells. It does not look for ruled lines.

@@ -65,6 +65,7 @@ by file, what was fixed and what is left.
 - Links with no description
 - Missing document language, when the text makes it clear
 - Titles that are there but stored in the wrong place or in a form the standard rejects
+- Title rows in a table that are not marked as covering the whole width
 - Table headers that do not say whether they belong to a column or a row
 - Lines, borders and shading that a screen reader would announce as content
 - Missing standard fonts (Helvetica, Arial, Times, Courier, ZapfDingbats), replaced by free ones
