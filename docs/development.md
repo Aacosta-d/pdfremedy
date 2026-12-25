@@ -9,6 +9,15 @@ uv run ruff check . && uv run ruff format --check . && uv run pyright
 Some tests need external tools and are skipped when they are missing: `pdftoppm` (poppler),
 `qpdf`, and veraPDF with Java (marker `verapdf`).
 
+## Fonts
+
+The `fonts` pass uses the files in `src/pdfremedy/fonts/`. They are built from pinned releases,
+and the same bytes come out on every run:
+
+```sh
+uv run --group fonts python tools/build_fonts.py
+```
+
 ## Bench
 
 The bench measures what a fix changes. It runs the pipeline over a corpus of PDFs and checks

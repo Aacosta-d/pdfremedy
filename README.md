@@ -67,6 +67,8 @@ by file, what was fixed and what is left.
 - Titles that are there but stored in the wrong place or in a form the standard rejects
 - Table headers that do not say whether they belong to a column or a row
 - Lines, borders and shading that a screen reader would announce as content
+- Missing standard fonts (Helvetica, Arial, Times, Courier, ZapfDingbats), replaced by free ones
+  with the same letter widths
 - Untagged documents, when the reading order can be proven, or a person confirms it, on every page
 - Font lists, tab order, layer names and other technical failures
 
@@ -103,8 +105,8 @@ is in [bench/results](bench/results/).
 
 Passing the automated checks does not make a file accessible, and pdfremedy does not claim WCAG or
 ADA compliance. A person still has to check the reading order, the tables and whether each
-description says the right thing. It does not embed missing fonts, fix heading levels or repair
-irregular tables. Signed and password-protected files are rejected.
+description says the right thing. It does not embed missing fonts other than the standard ones above,
+fix heading levels or repair irregular tables. Signed and password-protected files are rejected.
 
 ## More
 
@@ -113,4 +115,5 @@ irregular tables. Signed and password-protected files are rejected.
 - [Decisions](docs/decisions/): why each rule is the way it is, with the data
 - [Security](SECURITY.md): how it handles hostile files
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE). The fonts in `src/pdfremedy/fonts/` are subsets of Liberation
+(SIL OFL 1.1) and Foxit Dingbats (BSD), with their licences next to them.
