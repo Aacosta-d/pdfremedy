@@ -51,7 +51,9 @@
   const emit = (name, payload) => (listeners[name] || []).forEach((cb) => cb({ payload }));
   const commands = {
     snapshot,
-    choose_files() {
+    async choose_files() {
+      window.__fake.dialogs += 1;
+      await new Promise((done) => setTimeout(done, 100)); // the person is choosing
       state.files = waiting();
       return { said: "Added 6 PDFs.", notice: "", snapshot: snapshot() };
     },
@@ -67,6 +69,7 @@
     event: { listen: async (name, cb) => (listeners[name] = listeners[name] || []).push(cb) },
   };
   window.__fake = {
+    dialogs: 0,
     looking() {
       state.files = [];
       state.job = { action: "look", done: 0, total: 0 };

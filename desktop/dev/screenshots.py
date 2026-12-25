@@ -128,7 +128,10 @@ def main():
                 page.evaluate("__fake.looking()")
                 shot("1-looking")
                 page.goto(base + "/index.html")
-                page.click("#drop")
+                page.dblclick("#drop")
+                page.locator("#list").wait_for()
+                if page.evaluate("__fake.dialogs") != 1:
+                    problems.append("a double click opened two dialogs")
                 shot("2-list")
                 page.click("#primary")
                 page.evaluate("__fake.progress()")

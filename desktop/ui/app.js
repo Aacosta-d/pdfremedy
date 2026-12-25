@@ -328,9 +328,20 @@
     }
   }
 
+  // a double click must not open a second dialog behind the first
+  let choosing = false;
+  async function choose(command) {
+    if (job || choosing) return undefined;
+    choosing = true;
+    try {
+      return await run(command);
+    } finally {
+      choosing = false;
+    }
+  }
+
   async function add(command) {
-    if (job) return;
-    const added = await run(command);
+    const added = await choose(command);
     if (added) received(added);
   }
 
@@ -501,8 +512,8 @@
     apply(snapshot);
   });
   $("change").addEventListener("click", async () => {
-    if (job || locked) return;
-    const snapshot = await run("choose_output");
+    if (locked) return;
+    const snapshot = await choose("choose_output");
     if (snapshot) apply(snapshot);
   });
   $("primary").addEventListener("click", () => primaryAction().run());
