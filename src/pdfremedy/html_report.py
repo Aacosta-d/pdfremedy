@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from pdfremedy import __version__, declare, report
+from pdfremedy import __version__, declare, report, rules
 from pdfremedy.core.model import Note, PassResult
 from pdfremedy.fixes._title import Doubt
 from pdfremedy.folder import FileOutcome
@@ -171,10 +171,12 @@ def _person(results: Mapping[str, PassResult], v: report.Verification) -> str:
     if v.error is not None:
         parts.append(f"<p>veraPDF could not check this file: {_e(v.error)}</p>")
     elif v.after is not None and v.after.rules:
-        parts.append(
-            "<p>veraPDF still reports failed rules in this file. They are listed under "
-            "the technical details below.</p>"
-        )
+        said = rules.explain(v.after.rules, v.after.descriptions)
+        items = "".join(f"<li>{_e(line, 300)}</li>" for line in said[:SHOWN_RULES])
+        more = len(said) - SHOWN_RULES
+        if more > 0:
+            items += f"<li>and {more} more.</li>"
+        parts.append(f"<p>veraPDF still finds:</p><ul>{items}</ul>")
     if not parts and declare.NAME in results:
         return (
             "<p>Nothing else was flagged, but a person still has to review alt text and "
@@ -196,7 +198,7 @@ def title_warning(results: Mapping[str, PassResult]) -> str | None:
 
 def _warning(results: Mapping[str, PassResult]) -> str:
     said = title_warning(results)
-    return "" if said is None else f"<h4>Worth a check</h4><p>{_e(said, 400)}</p>"
+    return "" if said is None else f"<h4>Title to check</h4><p>{_e(said, 400)}</p>"
 
 
 def _rules(o: FileOutcome) -> str:
@@ -208,16 +210,16 @@ def _rules(o: FileOutcome) -> str:
         f"veraPDF {_e(v.version or '')}: failed checks {v.before.failed_checks} before, "
         f"{after.failed_checks} after."
     )
-    rules = []
+    listed: list[str] = []
     for rule, count in sorted(after.rules.items())[:SHOWN_RULES]:
         desc = _e(after.descriptions.get(rule, ""), 110)
-        rules.append(f"<li><code>{_e(rule)}</code> x{count} {desc}</li>")
+        listed.append(f"<li><code>{_e(rule)}</code> x{count} {desc}</li>")
     if len(after.rules) > SHOWN_RULES:
-        rules.append(f"<li>and {len(after.rules) - SHOWN_RULES} more.</li>")
-    body = f"<ul>{''.join(rules)}</ul>" if rules else ""
+        listed.append(f"<li>and {len(after.rules) - SHOWN_RULES} more.</li>")
+    body = f"<ul>{''.join(listed)}</ul>" if listed else ""
     return (
         f'<div class="tech"><p><small>Technical details for experts. {head}'
-        f"{' Rules still failing:' if rules else ''}</small></p>"
+        f"{' Rules still failing:' if listed else ''}</small></p>"
         f"<small>{body}</small></div>"
     )
 

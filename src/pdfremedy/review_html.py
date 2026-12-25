@@ -196,8 +196,8 @@ def _figures(i: int, f: ReviewFile) -> str:
         items = "".join(_figure_question(i, n, f, q) for n, q in enumerate(lines, len(plain) + 1))
         out.append(
             f'<fieldset class="lines"><legend>{head}</legend>'
-            '<p class="hint">Lines like these are usually decoration, but only you can say so. '
-            "Mark them together, or answer each one.</p>"
+            '<p class="hint">Lines like these are often decoration. Mark them all at once, or '
+            "answer each one.</p>"
             f'<button type="button" class="all-lines" aria-pressed="false">{button}</button>'
             f"{items}</fieldset>"
         )
