@@ -218,7 +218,7 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
 fn stamp_of(meta: &fs::Metadata) -> Option<Stamp> {
     let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     let modified_ns = u64::try_from(modified.as_nanos()).ok()?;
-    meta.is_file().then(|| Stamp {
+    meta.is_file().then_some(Stamp {
         size: meta.len(),
         modified_ns,
     })
