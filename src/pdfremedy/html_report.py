@@ -15,6 +15,7 @@ from typing import Literal
 
 from pdfremedy import __version__, declare, report
 from pdfremedy.core.model import Note, PassResult
+from pdfremedy.fixes._title import Doubt
 from pdfremedy.folder import FileOutcome
 
 VeraMode = Literal["ran", "off", "missing", "none"]
@@ -22,6 +23,7 @@ VeraMode = Literal["ran", "off", "missing", "none"]
 SHOWN_GROUPS = 8  # distinct notes per pass and file; the JSON output has all of them
 SHOWN_PAGES = 12
 SHOWN_RULES = 25
+MAX_SHOWN_TITLE = 200
 
 # Plain-language names for what each pass does. Unknown passes fall back to their own name.
 FIXED = {
@@ -183,6 +185,20 @@ def _person(results: Mapping[str, PassResult], v: report.Verification) -> str:
     return "".join(parts)
 
 
+def title_warning(results: Mapping[str, PassResult]) -> str | None:
+    """The sentence about a title that was kept and looks wrong, or None."""
+    res = results.get("title")
+    doubt = None if res is None else res.data
+    if not isinstance(doubt, Doubt):
+        return None
+    return f'Check the title "{report.clean(doubt.title, MAX_SHOWN_TITLE)}". {doubt.why}'
+
+
+def _warning(results: Mapping[str, PassResult]) -> str:
+    said = title_warning(results)
+    return "" if said is None else f"<h4>Worth a check</h4><p>{_e(said, 400)}</p>"
+
+
 def _rules(o: FileOutcome) -> str:
     v = o.verification
     if v.error is not None or v.before is None:
@@ -225,6 +241,7 @@ def _file(i: int, o: FileOutcome) -> str:
         + _fixed(o.result.results)
         + "<h4>What still needs a person</h4>"
         + _person(o.result.results, o.verification)
+        + _warning(o.result.results)
         + _rules(o)
         + "</article>"
     )

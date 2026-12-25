@@ -23,6 +23,7 @@ from pdfremedy.answers import MAX_ALT, MAX_NAME
 from pdfremedy.core.model import FileAnswers
 from pdfremedy.fixes._tagplan_ask import OrderQuestion
 from pdfremedy.fixes._title import MAX_LENGTH as MAX_TITLE
+from pdfremedy.fixes._title import Doubt
 from pdfremedy.fixes.lang import LANG_PATTERN
 from pdfremedy.questions import FigureQuestion
 
@@ -59,6 +60,8 @@ class ReviewFile:
     previous: FileAnswers = field(default_factory=FileAnswers)
     error: str | None = None
     same_as: str | None = None
+    title_doubt: Doubt | None = None
+    """The title the file has now, when it looks wrong."""
 
     @property
     def questions(self) -> int:
@@ -122,8 +125,21 @@ def _title_question(i: int, f: ReviewFile) -> str:
             '<p class="hint">The title can only be saved if the document also has a language, '
             "so answer that question too.</p>"
         )
+    now = ""
+    doubt = f.title_doubt
+    if doubt is not None:
+        title = _e(doubt.title, MAX_TITLE, report.JOINERS)
+        keep = ""
+        if len(doubt.title) <= MAX_TITLE:
+            keep = (
+                f'<button type="button" class="use" data-title="{title}">Keep this title</button>'
+            )
+        now = (
+            f'<div class="suggestion"><p>The title now is <strong>{title}</strong>. '
+            f"{_e(doubt.why)} Keep it, or write a better one.</p>{keep}</div>"
+        )
     suggestion = ""
-    if f.suggestion:
+    if f.suggestion and (doubt is None or f.suggestion != doubt.title):
         text = _e(f.suggestion, MAX_TITLE)
         suggestion = (
             f'<div class="suggestion"><p>Text on page 1 that may be the title: '
@@ -132,6 +148,7 @@ def _title_question(i: int, f: ReviewFile) -> str:
         )
     return (
         '<fieldset class="question" data-type="title"><legend>Document title</legend>'
+        f"{now}"
         f'<label for="{field_id}">A short name that says what the document is</label>'
         f'<input type="text" id="{field_id}" maxlength="{MAX_TITLE}" value="{value}" '
         f'autocomplete="off" aria-describedby="{field_id}-error">'

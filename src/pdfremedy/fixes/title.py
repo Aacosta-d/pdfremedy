@@ -35,6 +35,24 @@ def _form(metadata: Any) -> str:
         return "ok"
 
 
+DOUBT = "title-doubt"  # Context.cache: the _title.Doubt of the title that was kept
+
+
+def _doubt(pdf: pikepdf.Pdf, ctx: Context, title: str) -> _title.Doubt | None:
+    """Why the title that is kept looks wrong. Never raises and changes nothing."""
+    try:
+        why = _title.title_doubt(title)
+        if why is None and _title.names_years(title) and bounds_of(pdf, ctx).problem([0]) is None:
+            why = _title.title_doubt(title, *_pdfminer.first_page_lines(ctx.source))
+    except Exception:
+        return None
+    if why is None:
+        return None
+    found = _title.Doubt(title, why)
+    ctx.cache[DOUBT] = found
+    return found
+
+
 def _alts(metadata: Any, fallback: str | None) -> dict[str, str]:
     """``dc:title`` alternatives by language. Without an ``rdf:Alt``, the value pikepdf read
     counts as the default one."""
@@ -146,8 +164,15 @@ class TitlePass:
         changes: list[Note] = []
         show_ok = is_true(get(prefs, "/DisplayDocTitle"))
 
+        # a title the person gave is theirs to judge
+        doubt = None
+        if explicit is None and title is not None:
+            doubt = _doubt(pdf, ctx, title)
+
         if lang is None:
-            if explicit is None and dc_good and title is not None:
+            # the same title given by a person counts as keeping it
+            kept = dc_raw is not None and title == _title.normalize_title(dc_raw)
+            if dc_good and title is not None and kept:
                 if prefs_ok and not show_ok:
                     _set_display_doc_title(pdf, prefs)
                     changes.append(Note("Set DisplayDocTitle to true."))
@@ -157,7 +182,7 @@ class TitlePass:
                     )
             else:
                 pending.append(Note("A title needs a valid /Lang first; use --lang."))
-            return PassResult(tuple(changes), tuple(pending))
+            return PassResult(tuple(changes), tuple(pending), doubt)
 
         if title is None:
             too_much = bounds_of(pdf, ctx).problem([0])
@@ -221,7 +246,7 @@ class TitlePass:
         if prefs_ok and not show_ok:
             _set_display_doc_title(pdf, prefs)
             changes.append(Note("Set DisplayDocTitle to true."))
-        return PassResult(tuple(changes), tuple(pending))
+        return PassResult(tuple(changes), tuple(pending), doubt)
 
 
 def _set_display_doc_title(pdf: pikepdf.Pdf, prefs: Any) -> None:

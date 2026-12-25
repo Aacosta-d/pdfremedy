@@ -20,6 +20,7 @@ from pdfremedy.fixes._figures import Figure, Tree, find_figures
 from pdfremedy.fixes._tagplan_ask import OrderQuestion
 from pdfremedy.fixes.lang import existing_lang
 from pdfremedy.fixes.tag_basic import ORDER_QUESTIONS
+from pdfremedy.fixes.title import DOUBT
 from pdfremedy.render import Rect, Renderer
 
 MAX_IMAGES = 100  # pictures per file
@@ -56,6 +57,7 @@ class Questions:
     figures: tuple[FigureQuestion, ...] = ()
     notes: tuple[str, ...] = field(default=())
     orders: tuple[OrderQuestion, ...] = ()
+    title_doubt: _title.Doubt | None = None
 
 
 def _suggestion(pdf: pikepdf.Pdf, ctx: Context) -> str | None:
@@ -261,6 +263,7 @@ class CollectPass:
 
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
         figures, notes = _figure_questions(pdf, ctx)
+        doubt = ctx.cache.get(DOUBT)
         return PassResult(
             data=Questions(
                 existing_lang(pdf) is not None,
@@ -268,5 +271,6 @@ class CollectPass:
                 tuple(figures),
                 tuple(notes),
                 _order_questions(pdf, ctx),
+                doubt if isinstance(doubt, _title.Doubt) else None,
             )
         )
