@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
+from pdfremedy.fixes import _mcidtext
+from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import MAX_TREE_NODES
-from pdfremedy.fixes._structtree import MAX_ROLE_STEPS, MAX_ROLES
+from pdfremedy.fixes._heading import text_of
+from pdfremedy.fixes._structtree import MAX_ROLE_STEPS, MAX_ROLES, kids_of, plain_int
 from pdfremedy.fixes._util import get, is_dict, struct_root
+from pdfremedy.fixes.table_scope import inherited_page
 
 # The standard types of PDF 1.7, as veraPDF 1.30.4 lists them for PDF/UA-1.
 _STANDARD = frozenset(
@@ -23,6 +28,14 @@ _STANDARD = frozenset(
     ).split()
 )
 _NUMBERED = re.compile(r"/H([0-9]+)")
+_NO_UNICODE = re.compile(r"\(cid:\d+\)")  # pdfminer's text for a code it cannot name
+# one word that is a web or e-mail address
+_ADDRESS = re.compile(
+    r"(?:https?://|mailto:|www\.)\S*"
+    r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|(?:[\w-]+\.)+(?:com|org|net|edu|gov|mil|info|us|uk|ca|mx|es|de|fr)(?:/\S*)?",
+    re.IGNORECASE,
+)
 # the standard structure namespaces of PDF 1.7 and PDF 2.0 (ISO 32000-2, 14.8.6)
 _NAMESPACES = (b"http://iso.org/pdf/ssn", b"http://iso.org/pdf2/ssn")
 
@@ -153,6 +166,73 @@ def _headings(root: Any, roles: dict[str, str]) -> list[_Heading]:
     return found
 
 
+def _content(elem: Any) -> list[tuple[Any, int]] | None:
+    """The marked content under the element as (page, MCID). None if some of it cannot be
+    looked up on a page: it is inside a form, or has no page or number."""
+    out: list[tuple[Any, int]] = []
+    seen: set[tuple[int, int]] = set()
+    stack: list[tuple[Any, Any]] = [(elem, inherited_page(elem))]
+    budget = MAX_TREE_NODES
+    while stack:
+        node, page = stack.pop()
+        if node.objgen != (0, 0):
+            if node.objgen in seen:
+                continue
+            seen.add(node.objgen)
+        own = get(node, "/Pg")
+        page = own if is_dict(own) else page
+        for item in kids_of(node):
+            budget -= 1
+            if budget < 0:
+                return None
+            mcid, where = plain_int(item), page
+            if is_dict(item):
+                kind = get(item, "/Type")
+                if kind == pikepdf.Name.OBJR:
+                    continue  # an annotation draws no text of the page
+                if kind != pikepdf.Name.MCR:
+                    stack.append((item, page))
+                    continue
+                if get(item, "/Stm") is not None:
+                    return None
+                mcid = plain_int(get(item, "/MCID"))
+                pg = get(item, "/Pg")
+                where = pg if is_dict(pg) else page
+            if mcid is None or where is None:
+                return None
+            out.append((where, mcid))
+    return out
+
+
+def _says_something(pdf: pikepdf.Pdf, ctx: Context, elem: Any) -> bool:
+    """True if the page text of the element is proven to have a letter and to be more than web
+    or e-mail addresses."""
+    content = _content(elem)
+    if not content:
+        return False
+    index = {page.obj.objgen: number for number, page in enumerate(pdf.pages)}
+    wanted: dict[int, set[int]] = {}
+    for page, mcid in content:
+        if page.objgen not in index:
+            return False
+        wanted.setdefault(index[page.objgen], set()).add(mcid)
+    bounds = bounds_of(pdf, ctx)
+    if any(bounds.problem([number]) is not None for number in wanted):
+        return False
+    pages = {number: pdf.pages[number].obj.objgen[0] for number in wanted}
+    read = _mcidtext.extract(Path(ctx.source), pages)
+    if len(read) != len(wanted):
+        return False
+    words = " ".join(
+        text_of([g for g in read[number].glyphs if g.mcid in wanted[number]])
+        for number in sorted(wanted)
+    )
+    words = _NO_UNICODE.sub("", words).split()
+    return any(c.isalpha() for word in words for c in word) and not all(
+        _ADDRESS.fullmatch(word.strip("<>()[].,;:")) for word in words
+    )
+
+
 def _skips(levels: list[int]) -> bool:
     """True if veraPDF 7.4.2-1 fails: a heading more than one level below the one before it,
     the start counting as level 0."""
@@ -165,7 +245,9 @@ class HeadingLevelsPass:
     Only for a document that never uses some level, such as one with H2 and H3 and no H1. The
     levels it does use become 1, 2, 3... in the same order, so headings of one level stay
     equal and a lower one stays lower. Nothing is changed unless the headings then pass the
-    rule. A custom type is changed in /RoleMap, a standard H1 to H6 in its /S.
+    rule, and the first of them, which becomes H1, shows text on its page with a letter that is
+    not just an address: an H1 that says nothing would pass the rule and hide the fault. A
+    custom type is changed in /RoleMap, a standard H1 to H6 in its /S.
 
     Left alone: ``/H`` headings, H7 and above, a namespace other than the standard ones of PDF
     1.7 and 2.0 (or one with its own role map), a standard type mapped to another, and a
@@ -177,7 +259,6 @@ class HeadingLevelsPass:
     rules: ClassVar[tuple[str, ...]] = ("7.4.2-1",)
 
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
-        del ctx
         try:
             root = struct_root(pdf)
             if root is None:
@@ -189,6 +270,12 @@ class HeadingLevelsPass:
         used = sorted({h.level for h in headings})
         new = {old: number for number, old in enumerate(used, start=1)}
         if used == list(new.values()) or _skips([new[h.level] for h in headings]):
+            return PassResult()
+        try:  # the first heading is the first that becomes H1, or the rule would still fail
+            proven = _says_something(pdf, ctx, headings[0].elem)
+        except Exception:
+            proven = False
+        if not proven:
             return PassResult()
         changed = [h for h in headings if new[h.level] != h.level]
         for heading in changed:
