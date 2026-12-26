@@ -8,14 +8,16 @@ from typing import Any
 
 import pikepdf
 import pytest
+from builders import add_page, new_pdf, text_at
 from forms import Form
-from pikepdf import Name, String
+from pikepdf import Array, Dictionary, Name, String
 from test_fix_verapdf import failed_rules
 from test_review import collect, entry, invoke, no_vera, write_answers  # noqa: F401
 
-from pdfremedy import answers
-from pdfremedy.core.model import FieldAnswer
+from pdfremedy import answers, questions
+from pdfremedy.core.model import Context, FieldAnswer, Options
 from pdfremedy.fixes import _fieldlabels as labels
+from pdfremedy.render import Renderer
 
 BOX = (300, 500, 312, 512)
 
@@ -205,3 +207,65 @@ def test_field_names_moves_both_rules_to_pass(tmp_path: Path) -> None:
     after = failed_rules(out)
     assert "7.18.1-3" not in after, result.output
     assert after <= before
+
+
+def on_every_page(pages: int, names: list[str]) -> pikepdf.Pdf:
+    """Text fields that each have a widget on every page, or on one page each."""
+    pdf = new_pdf()
+    for _ in range(pages):
+        add_page(pdf, text_at(40, 700, "Name:")).obj.Annots = Array()
+    pdf.Root.AcroForm = Dictionary(Fields=Array())
+    for n, name in enumerate(names):
+        parent = pdf.make_indirect(Dictionary(T=String(name), FT=Name.Tx, Kids=Array()))
+        for page in [pdf.pages[n]] if len(names) > 1 else pdf.pages:
+            widget = pdf.make_indirect(
+                Dictionary(
+                    Type=Name.Annot,
+                    Subtype=Name.Widget,
+                    Parent=parent,
+                    Rect=Array([90, 697, 200, 712]),
+                )
+            )
+            page.obj.Annots.append(widget)
+            parent.Kids.append(widget)
+        pdf.Root.AcroForm.Fields.append(parent)
+    return pdf
+
+
+def drawn_pages(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    drawn: list[int] = []
+    view = Renderer.view
+
+    def counting(self: Renderer, index: int, scale: float = 1.6) -> Any:
+        drawn.append(index)
+        return view(self, index, scale)
+
+    monkeypatch.setattr(Renderer, "view", counting)
+    return drawn
+
+
+def ask(pdf: pikepdf.Pdf, tmp_path: Path) -> list[Any]:
+    path = tmp_path / "many.pdf"
+    pdf.save(path)
+    with pikepdf.open(path) as opened:
+        return questions._field_questions(opened, Context(path, Options(pictures=True)))[0]
+
+
+def test_a_field_on_many_pages_draws_only_a_few(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drawn = drawn_pages(monkeypatch)
+    (q,) = ask(on_every_page(12, ["header"]), tmp_path)
+    assert drawn == [0, 1, 2]
+    assert q.png is not None and q.suggestion == "Name" and len(q.pages) == 12
+
+
+def test_beyond_the_page_limit_a_field_is_asked_without_a_picture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(questions, "MAX_FIELD_PAGES", 2)
+    drawn = drawn_pages(monkeypatch)
+    asked = ask(on_every_page(4, ["a", "b", "c", "d"]), tmp_path)
+    assert drawn == [0, 1]
+    assert [q.png is not None for q in asked] == [True, True, False, False]
+    assert asked[3].missing == "Picture left out to keep this page small."

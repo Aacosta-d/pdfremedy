@@ -138,3 +138,42 @@ def test_fingerprints_differ_for_alike_fields() -> None:
     form.field("same", RECT)
     first, second = _fields.fingerprints(_fields.find_fields(form.pdf))
     assert first != second
+
+
+@pytest.mark.parametrize(
+    "texts", [("Yes", None), ("Yes", "Yes"), ("Choice of meal", None), (None, "No")]
+)
+def test_one_button_does_not_name_its_group(
+    tmp_path: Path, texts: tuple[str | None, str | None]
+) -> None:
+    form = Form()
+    _, kids = form.parent(
+        "answer", [(40, 700, 52, 712), (100, 700, 112, 712)], FT=Name.Btn, Ff=1 << 15
+    )
+    for kid, text in zip(kids, texts, strict=True):
+        if text:
+            kid.TU = String(text)
+    result, out = run(form, tmp_path)
+    assert not result.changes and len(result.pending) == 1
+    assert "have no description" in result.pending[0].message
+    with pikepdf.open(out) as pdf:
+        assert "/TU" not in pdf.pages[0].Annots[0].Parent
+
+
+def test_a_text_that_every_button_shares_names_the_group(tmp_path: Path) -> None:
+    form = Form()
+    _, kids = form.parent("meal", [(40, 700, 52, 712), (100, 700, 112, 712)], FT=Name.Btn)
+    for kid in kids:
+        kid.TU = String("Choice of meal")
+    result, out = run(form, tmp_path)
+    assert result.changes and not result.pending
+    with pikepdf.open(out) as pdf:
+        assert str(pdf.pages[0].Annots[0].Parent.TU) == "Choice of meal"
+
+
+def test_a_repeated_text_field_takes_the_text_that_one_widget_has(tmp_path: Path) -> None:
+    form = Form()
+    _, kids = form.parent("name", [(40, 700, 140, 712), (40, 600, 140, 612)])
+    kids[0].TU = String("Name")
+    result, _ = run(form, tmp_path)
+    assert result.changes and not result.pending
