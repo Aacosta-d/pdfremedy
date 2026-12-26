@@ -6,10 +6,11 @@ marked content belongs to the form's own stream and not to the page's ``/ParentT
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from pdfminer.converter import PDFPageAggregator
 from pdfminer.layout import LTChar, LTFigure
@@ -154,7 +155,7 @@ def _glyphs(agg: _Aggregator) -> list[Glyph]:
     return out
 
 
-def extract(path: Path, pages: dict[int, int]) -> dict[int, PageGlyphs]:
+def extract(source: Path | BinaryIO, pages: dict[int, int]) -> dict[int, PageGlyphs]:
     """Glyphs of each page in ``pages`` (index -> page object number), keyed by index. A page
     that pdfminer cannot read, or that does not match, is missing from the result."""
     out: dict[int, PageGlyphs] = {}
@@ -163,7 +164,8 @@ def extract(path: Path, pages: dict[int, int]) -> dict[int, PageGlyphs]:
     rsrc = PDFResourceManager()
     device = _Aggregator(rsrc)
     interp = _Interpreter(rsrc, device)
-    with path.open("rb") as fh:
+    with source.open("rb") if isinstance(source, Path) else contextlib.nullcontext(source) as fh:
+        fh.seek(0)
         try:
             for index, page in enumerate(PDFPage.get_pages(fh, check_extractable=False)):
                 if index > max(pages):
