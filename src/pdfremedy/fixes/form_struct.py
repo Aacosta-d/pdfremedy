@@ -27,6 +27,8 @@ from pdfremedy.fixes._util import MAX_DEPTH, get, inherited, is_dict, struct_roo
 
 MAX_ANNOTS = 200_000  # per document
 MAX_CELL_NODES = 10_000
+MAX_FIELDS = 10_000  # per document
+MAX_COMPARISONS = 20_000_000  # fields to place times characters on their pages
 _FORM = "/Form"
 _DESCRIBED = ("/Alt", "/ActualText", "/E")
 # where a run of text taken out of a Form becomes a paragraph, not a span
@@ -199,6 +201,9 @@ class FormStructPass:
         if not widgets:
             return PassResult()
         report = _Report()
+        if len(widgets) > MAX_FIELDS:
+            report.hold(0, "the document has too many form fields", len(widgets))
+            return report.result()
         try:
             tree_dict, entries, roles = read_parent_tree(root, _FORM)
             tree = _Tree(root)
@@ -305,7 +310,7 @@ class _State(ParentTreeEditor):
                 self.report.hold(widget.page, "its /ParentTree entry is not a structure element")
             elif len(forms) > 1:
                 self.report.hold(widget.page, "several Form elements name it")
-            elif forms:
+            elif forms and forms[0].objgen != (0, 0):
                 self._set_widget_entry(widget, forms[0])
                 self.report.did(widget.page, REPAIRED)
             elif entry is not None:
@@ -363,9 +368,13 @@ class _State(ParentTreeEditor):
         except Exception:
             found = {}
         added: dict[tuple[int, int], _Added] = {}
+        budget = MAX_COMPARISONS
         for index, group in readable.items():
             page = found.get(index)
-            if page is None:
+            budget -= len(group) * len(page.glyphs) if page is not None else 0
+            if budget < 0:
+                self.report.hold(index + 1, "too much text to compare the fields with", len(group))
+            elif page is None:
                 self.report.hold(index + 1, "the page text could not be read", len(group))
             else:
                 self._add_on_page(group, page, added)

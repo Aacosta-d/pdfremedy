@@ -12,6 +12,7 @@ from builders import StructDoc, tagged_at, text_at
 from pikepdf import Array, Dictionary, Name, String
 
 from pdfremedy.core.model import Context, PassResult
+from pdfremedy.fixes import form_struct
 from pdfremedy.fixes.form_struct import FormStructPass
 
 TEXT = tagged_at(0, 40, 700, "Name") + tagged_at(1, 40, 600, "Elsewhere")
@@ -444,3 +445,41 @@ def test_empty_forms_go_once_every_field_is_tagged(tmp_path: Path, loose: bool) 
     assert len(tops(pdf)) == (4 if loose else 3)
     assert ("gone" in pikepdf.NameTree(pdf.Root.StructTreeRoot.IDTree)) == loose
     again(pdf, tmp_path)
+
+
+# ---- hostile input
+
+
+@pytest.mark.parametrize(
+    "kids",
+    [
+        Array([String("x"), 1.5, Array([1])]),
+        Array([Dictionary(Type=Name.OBJR), Dictionary(Type=Name.MCR)]),
+        Array([Dictionary(Type=Name.OBJR, Obj=1), 0]),
+        String("not a list"),
+    ],
+)
+def test_broken_kids_do_not_crash(tmp_path: Path, kids: Any) -> None:
+    doc = StructDoc(TEXT, [0, 1])
+    field_at(doc, 80, 200)
+    elem = form(doc, doc.doc, [])
+    elem.K = kids
+    elem.A = Array([1, String("x")])
+    _, pdf = run(doc, tmp_path)
+    again(pdf, tmp_path)
+
+
+def test_a_form_that_contains_itself_does_not_loop(tmp_path: Path) -> None:
+    doc = StructDoc(TEXT, [0, 1])
+    field_at(doc, 80, 200)
+    elem = form(doc, doc.doc, [])
+    elem.K = Array([elem, elem])
+    run(doc, tmp_path)
+
+
+def test_too_many_fields_are_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(form_struct, "MAX_FIELDS", 1)
+    doc = StructDoc(TEXT, [0, 1])
+    shared_form(doc, 2)
+    res, _ = run(doc, tmp_path)
+    assert not res.changes and "too many form fields" in res.pending[0].message
