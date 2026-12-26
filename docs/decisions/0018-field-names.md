@@ -19,7 +19,11 @@ The passes use the same rules (`fixes/_fields.py`). `/AcroForm /Fields` is not w
 
 ## The pass
 
-In 8 files every widget had a `/TU` but was only a kid of its field, so no screen reader found it. `field-names` copies the text to the field when the widgets that have one agree. When they differ (a radio group where each button has its own text) no text names the group. Each text then goes to the `/Alt` of the button's `Form` element, only if every visible button has a text and sits alone in such an element. Nothing is written without a document language, since a `/TU` in an unknown language fails 7.2-25.
+In 8 files every widget had a `/TU` but was only a kid of its field, so no screen reader found it. `field-names` copies the text to the field when the widgets that have one agree.
+
+Several visible radio buttons or check boxes of one field are stricter, because the text of a button is often its answer. A group where only the first button says "Yes" would be named "Yes", the rule would pass and nobody would be asked. The text is copied only if every visible button has it and it is not an answer such as "Yes", "No" or "N/A". Otherwise a person is asked. A field repeated in several places that is not such a group still needs only the agreement of the widgets that have a text.
+
+When the texts differ (a radio group where each button has its own text) no text names the group. Each text then goes to the `/Alt` of the button's `Form` element, only if every visible button has a text and sits alone in such an element. Nothing is written without a document language, since a `/TU` in an unknown language fails 7.2-25.
 
 Result on the 8 files: 7.18.1-3 from 9 to 34 failed checks per file down to 0, and no other rule went up.
 
@@ -37,11 +41,15 @@ A wrong suggestion is worse than none, because it is one click from the file. Th
 - Other fields: the text before on the same line, else the line just above, else just below.
 - A push button: its `/MK /CA`.
 - Otherwise the field's `/T` when it reads as words and is not the start of a longer text of the page. Form tools name fields after the first words of a label.
-- A radio group with several buttons gets none from the page text. This differs from the first plan: the text beside one button names that button, not the group.
+- A field with several radio buttons or check boxes gets none from the page text. This differs from the first plan: the text beside one button names that button, not the group.
 
 No suggestion is made when the text could belong to a neighbouring field, when captions above and below are equally near, or when the text reads as cut.
 
 On the 10 files used to tune the rules, every suggestion was compared with the page: none named another field. One box, on two pages, gets only the first sentence of its item ("Copy of lease agreement(s)", which also asks for proof of payments). The counts on the same files are not an independent measure.
+
+### Memory
+
+A field can have a widget on every page. The picture comes from its first page, the suggestion from its first 3 pages. At most 3 drawn pages are in memory, and at most 200 pages are drawn for the fields of one file. Later fields are asked without a picture. A field on 600 pages took 2.2 GB when every page was kept.
 
 ## Limits
 

@@ -30,6 +30,8 @@ from pdfremedy.render import Rect, Renderer, View
 MAX_IMAGES = 100  # pictures per file
 MAX_IMAGE_BYTES = 12 * 1024 * 1024  # of PNG per file
 MAX_FIELD_IMAGES = 200
+MAX_FIELD_PAGES = 200  # pages drawn for the field questions of one file
+SUGGEST_PAGES = 3  # of the pages of one field, also the pages kept in memory
 # around a field, in points: its label above or beside it, a caption below
 CROP_ABOVE, CROP_BELOW, CROP_SIDE, CROP_WIDTH = 48.0, 30.0, 10.0, 300.0
 KINDS = {
@@ -347,9 +349,42 @@ def _shown(renderer: Renderer, page: int, fields: list[_fields.Field]) -> _Shown
     return _Shown(view, found, rects, boxes)
 
 
+class _Pages:
+    """The pages drawn for the field questions: a few in memory, a limited number in all."""
+
+    def __init__(self, renderer: Renderer | None, fields: list[_fields.Field]) -> None:
+        self.renderer = renderer
+        self.fields = fields
+        self.kept: dict[int, _Shown | None] = {}
+        self.drawn = 0
+
+    def get(self, page: int) -> _Shown | None:
+        if page in self.kept:
+            self.kept[page] = self.kept.pop(page)  # the last used goes to the end
+            return self.kept[page]
+        if self.renderer is None or self.drawn >= MAX_FIELD_PAGES or not self.renderer.safe(page):
+            return None
+        while len(self.kept) >= SUGGEST_PAGES:
+            del self.kept[next(iter(self.kept))]
+        self.drawn += 1
+        try:
+            self.kept[page] = _shown(self.renderer, page, self.fields)
+        except Exception:  # the question is asked without it
+            self.kept[page] = None
+        return self.kept[page]
+
+    def why_not(self, page: int) -> str:
+        if self.renderer is not None:
+            if not self.renderer.safe(page):
+                return "This page is too large to draw here."
+            if page not in self.kept and self.drawn >= MAX_FIELD_PAGES:
+                return "Picture left out to keep this page small."
+        return "The page could not be drawn."
+
+
 def _near(item: _fields.Field, kind: str, pages: dict[int, _Shown]) -> str | None:
     """The text around the widgets of a field, when they all say the same."""
-    if kind == "radio" and len(item.counted) > 1:
+    if kind in ("radio", "checkbox") and len(item.counted) > 1:
         return None  # the text of one button does not name the group
     found: set[str] = set()
     for widget in item.counted:
@@ -436,7 +471,7 @@ def _field_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FieldQuestion
     except Exception:
         renderer = None
     questions: list[FieldQuestion] = []
-    pages: dict[int, _Shown] = {}
+    pages = _Pages(renderer, fields)
     drawn = size = 0
     try:
         for item, ident in asked:
@@ -446,25 +481,16 @@ def _field_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FieldQuestion
             made = FieldQuestion(
                 ident, numbers, KINDS[kind], _where(pdf.pages[first.page], first.rect)
             )
-            if renderer is not None:
-                for page in {w.page for w in item.counted} - set(pages):
-                    if renderer.safe(page):
-                        try:
-                            # one page at a time: a shown page holds its bitmap
-                            pages[page] = _shown(renderer, page, fields)
-                        except Exception:  # noqa: S112  (the question is asked without it)
-                            continue
-            suggestion = _caption(item) if kind == "button" else _near(item, kind, pages)
-            shown = pages.get(first.page)
+            some = list(dict.fromkeys(w.page for w in item.counted))[:SUGGEST_PAGES]
+            near = {p: found for p in some if (found := pages.get(p)) is not None}
+            suggestion = _caption(item) if kind == "button" else _near(item, kind, near)
+            shown = near.get(first.page)
             if suggestion is None and shown is not None:
                 name = _fields.partial_name(item.holder)
                 suggestion = _fieldlabels.from_name(name, shown.phrases)
             made = replace(made, suggestion=suggestion)
             if shown is None:
-                why = "The page could not be drawn."
-                if renderer is not None and not renderer.safe(first.page):
-                    why = "This page is too large to draw here."
-                made = replace(made, missing=why)
+                made = replace(made, missing=pages.why_not(first.page))
             elif drawn >= MAX_FIELD_IMAGES or size >= MAX_IMAGE_BYTES:
                 made = replace(made, missing="Picture left out to keep this page small.")
             else:
@@ -481,9 +507,6 @@ def _field_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FieldQuestion
                     drawn += 1
                     size += len(cut[0])
             questions.append(made)
-            # fields come in page order: earlier pages are done with
-            for page in [p for p in pages if p < first.page]:
-                del pages[page]
     finally:
         if renderer is not None:
             renderer.close()

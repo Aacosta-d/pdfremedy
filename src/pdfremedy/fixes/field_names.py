@@ -8,7 +8,14 @@ from typing import Any, ClassVar
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
-from pdfremedy.fixes._fields import Elements, Field, find_fields, is_named, readable
+from pdfremedy.fixes._fields import (
+    Elements,
+    Field,
+    field_type,
+    find_fields,
+    is_named,
+    readable,
+)
 from pdfremedy.fixes._util import get
 from pdfremedy.fixes.lang import existing_lang
 
@@ -23,6 +30,11 @@ _NO_LANG = (
 )
 _COPIED = "Named {n} form field(s) with the description of their widget."
 _ALT = "Described {n} button(s) of a group in the structure tree."
+# texts that say what one button answers, never what the group asks
+_ANSWERS = frozenset(
+    {"yes", "no", "y", "n", "true", "false", "on", "off"}
+    | {"n/a", "na", "not applicable", "none", "other", "maybe"}
+)
 
 
 @dataclass(frozen=True)
@@ -36,10 +48,23 @@ class Plan:
     why: str = NO_DESCRIPTION
 
 
+def _is_group(item: Field) -> bool:
+    """Several visible radio buttons or check boxes: one text of theirs may be one answer."""
+    return len(item.counted) > 1 and field_type(item.holder) in ("radio", "checkbox")
+
+
+def _names_group(item: Field, found: dict[str, Any]) -> bool:
+    """True if every visible button says the same, and it is more than an answer."""
+    every = all(readable(get(w.annot, "/TU")) is not None for w in item.counted)
+    return every and next(iter(found)).strip(" .:?").casefold() not in _ANSWERS
+
+
 def plan(item: Field, elements: Elements) -> Plan:
     texts = [(w, get(w.annot, "/TU")) for w in item.widgets]
     found = {str(t).strip(): t for _, t in texts if readable(t) is not None}
     if len(found) == 1:
+        if _is_group(item) and not _names_group(item, found):
+            return Plan()
         return Plan(copy=next(iter(found.values())))
     if not found:
         return Plan()
@@ -60,9 +85,11 @@ class FieldNamesPass:
 
     A screen reader takes the name of a field from the /TU of the field, not from the /TU of a
     widget that is only one of its kids. If the widgets that have a text agree, it is copied to
-    the field; the widgets keep theirs. A group whose buttons have different texts gets each
-    text as the /Alt of the ``Form`` element of its button, only when every button can.
-    Nothing is written without a document language, and no text is ever made up.
+    the field; the widgets keep theirs. For several radio buttons or check boxes of one field,
+    every visible one must have that text, and it must not be an answer such as "Yes". A group
+    whose buttons have different texts gets each text as the /Alt of the ``Form`` element of its
+    button, only when every button can. Nothing is written without a document language, and no
+    text is ever made up.
     """
 
     name: ClassVar[str] = "field-names"
