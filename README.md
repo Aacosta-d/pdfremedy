@@ -57,7 +57,8 @@ pdfremedy fix reports/ -o fixed/ --recursive --answers answers.json
 ```
 
 The form asks for missing titles, for languages it could not detect, for a description of each
-picture that has none, and for the reading order of some untagged pages. You can leave questions
+picture that has none, for the name of each form field that has none, and for the reading order of
+some untagged pages. You can leave questions
 empty. `fixed/pdfremedy-report.html` then lists, file
 by file, what was fixed and what is left.
 

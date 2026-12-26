@@ -41,7 +41,7 @@ A wrong suggestion is worse than none, because it is one click from the file. Th
 
 No suggestion is made when the text could belong to a neighbouring field, when captions above and below are equally near, or when the text reads as cut.
 
-On the 10 files used to tune the rules, every suggestion was compared with the page: none was wrong. The counts on the same files are not an independent measure.
+On the 10 files used to tune the rules, every suggestion was compared with the page: none named another field. One box, on two pages, gets only the first sentence of its item ("Copy of lease agreement(s)", which also asks for proof of payments). The counts on the same files are not an independent measure.
 
 ## Limits
 

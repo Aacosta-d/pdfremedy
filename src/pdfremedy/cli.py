@@ -825,6 +825,7 @@ def _review_one(
         ask_lang=not found.has_lang or previous.lang is not None,
         figures=found.figures,
         orders=found.orders,
+        fields=found.fields,
         notes=notes,
         previous=previous,
     )
@@ -976,6 +977,7 @@ def review(
                 code = max(code, error_code)
             made.orders, left = review_html.within_budget_orders(made.orders, left)
             made.figures, left = review_html.within_budget(made.figures, left)
+            made.fields, left = review_html.within_budget_fields(made.fields, left)
             files.append(made)
             if made.questions or made.notes:
                 code = max(code, EXIT_REMAINS)

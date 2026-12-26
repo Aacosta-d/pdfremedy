@@ -1,4 +1,4 @@
-"""Apply what a person answered: alternative text and decorative figures.
+"""Apply what a person answered: alternative text, decorative figures and field names.
 
 Not in ``fixes.REGISTRY``: it runs after the other passes, only with ``--answers``. The title
 and the language are applied by their own passes; this one only checks that they took effect.
@@ -15,14 +15,16 @@ from typing import Any, ClassVar
 
 import pikepdf
 
-from pdfremedy.core.model import Context, FigureAnswer, FileAnswers, Note, PassResult
+from pdfremedy.core.model import Context, FieldAnswer, FigureAnswer, FileAnswers, Note, PassResult
 from pdfremedy.core.pipeline import PipelineResult
 from pdfremedy.fixes import _structtree
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit
+from pdfremedy.fixes._fields import Elements, find_fields, fingerprints, is_named, readable
 from pdfremedy.fixes._figures import Figure, PageContent, Tree, find_figures
 from pdfremedy.fixes._tagwrite import roundtrip_problem
 from pdfremedy.fixes._util import get, is_dict, struct_root
+from pdfremedy.fixes.field_names import NO_DESCRIPTION, FieldNamesPass
 from pdfremedy.fixes.lang import existing_lang
 from pdfremedy.fixes.tag_basic import ORDER_SEEN
 
@@ -37,19 +39,25 @@ _TAG_NOTE = re.compile(r"\d+ figure\(s\) have no alternative text; a person has 
 
 
 def settle(result: PipelineResult) -> PipelineResult:
-    """Drop tag-basic's note about figures without text once this step has looked at every
-    figure: it was written before the answers were applied."""
+    """Drop the notes about figures without text and fields without a name once this step has
+    looked at every one: they were written before the answers were applied."""
     mine = result.results.get(AnswersPass.name)
-    tags = result.results.get("tag-basic")
-    if mine is None or tags is None or not isinstance(mine.data, Outcome):
+    if mine is None or not isinstance(mine.data, Outcome):
         return result
-    kept = tuple(n for n in tags.pending if not _TAG_NOTE.fullmatch(n.message))
-    return replace(result, results={**result.results, "tag-basic": replace(tags, pending=kept)})
+    results = dict(result.results)
+    tags = results.get("tag-basic")
+    if tags is not None:
+        kept = tuple(n for n in tags.pending if not _TAG_NOTE.fullmatch(n.message))
+        results["tag-basic"] = replace(tags, pending=kept)
+    names = results.get(FieldNamesPass.name)
+    if names is not None:  # the answers step reports the fields that are left
+        results[FieldNamesPass.name] = replace(names, pending=())
+    return replace(result, results=results)
 
 
 @dataclass(frozen=True)
 class Outcome:
-    """The data of :class:`AnswersPass` once it has looked at every figure."""
+    """The data of :class:`AnswersPass` once it has looked at every figure and field."""
 
     all_applied: bool
     """Everything the person answered is in the file."""
@@ -217,11 +225,50 @@ def _check_title_and_lang(pdf: pikepdf.Pdf, ctx: Context, answers: FileAnswers, 
         run.pending.append(Note("The language in answers.json was not applied."))
 
 
+def _name_fields(pdf: pikepdf.Pdf, answers: tuple[FieldAnswer, ...], run: _Run) -> list[Note]:
+    """Write the names a person gave to fields. Returns the notes for the fields that still
+    have none."""
+    fields = find_fields(pdf)
+    by_id = dict(zip(fingerprints(fields), fields, strict=True))
+    elements = Elements(pdf)
+    lang = existing_lang(pdf) is not None
+    unmatched = 0
+    for answer in answers:
+        item = by_id.get(answer.id)
+        if item is None:
+            unmatched += 1
+            continue
+        page = item.widgets[0].page + 1
+        if item.counted and is_named(item, elements):
+            if readable(get(item.holder, "/TU")) != answer.name:
+                run.pending.append(Note("Not changed: the form field already has a name.", page))
+        elif not lang:
+            run.pending.append(
+                Note("Not named: the document has no language, which the name needs.", page)
+            )
+        else:
+            item.holder["/TU"] = pikepdf.String(answer.name)
+            run.changes.append(Note("Named a form field with your text.", page))
+    if unmatched:
+        run.pending.append(
+            Note(
+                f"{unmatched} answer(s) about form fields match no field in this file; not "
+                "applied. Run review again."
+            )
+        )
+    left: dict[int, int] = {}
+    for item in fields:
+        if item.counted and not is_named(item, elements):
+            page = item.counted[0].page + 1
+            left[page] = left.get(page, 0) + 1
+    return [Note(NO_DESCRIPTION.format(n=n), page) for page, n in sorted(left.items())]
+
+
 class AnswersPass:
-    """Apply a person's answers about figures, and report what was not applied."""
+    """Apply a person's answers about figures and fields, and report what was not applied."""
 
     name: ClassVar[str] = "answers"
-    rules: ClassVar[tuple[str, ...]] = ("7.3-1",)
+    rules: ClassVar[tuple[str, ...]] = ("7.3-1", "7.18.1-3")
 
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
         answers = ctx.options.answers
@@ -238,11 +285,12 @@ class AnswersPass:
                     "this file (it is already tagged, has no language, or the pass was skipped)."
                 )
             )
+        unnamed = _name_fields(pdf, answers.fields, run)
         try:
             tree = find_figures(pdf, bounds_of(pdf, ctx))
         except ScanLimit:
             run.pending.append(Note("The structure is too large to read; no picture was changed."))
-            return PassResult(pending=tuple(run.pending))
+            return PassResult(tuple(run.changes), tuple(run.pending))
         by_id: dict[str, list[Figure]] = {}
         for figure in tree.figures:
             by_id.setdefault(figure.fingerprint, []).append(figure)
@@ -277,7 +325,7 @@ class AnswersPass:
                     _page_of(left[0]),
                 )
             )
-        return PassResult(tuple(run.changes), tuple(run.pending), data=outcome)
+        return PassResult(tuple(run.changes), (*run.pending, *unnamed), data=outcome)
 
     def _one(
         self, figure: Figure, answer: FigureAnswer, decorative: list[Figure], run: _Run

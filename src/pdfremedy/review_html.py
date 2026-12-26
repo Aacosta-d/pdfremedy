@@ -20,13 +20,13 @@ from dataclasses import dataclass, field, replace
 from importlib import resources
 
 from pdfremedy import html_report, report
-from pdfremedy.answers import MAX_ALT, MAX_NAME
+from pdfremedy.answers import MAX_ALT, MAX_FIELD_NAME, MAX_NAME
 from pdfremedy.core.model import FileAnswers
 from pdfremedy.fixes._tagplan_ask import OrderQuestion
 from pdfremedy.fixes._title import MAX_LENGTH as MAX_TITLE
 from pdfremedy.fixes._title import Doubt
 from pdfremedy.fixes.lang import LANG_PATTERN
-from pdfremedy.questions import FigureQuestion
+from pdfremedy.questions import FieldQuestion, FigureQuestion
 
 MAX_HTML_IMAGE_BYTES = 40 * 1024 * 1024  # of PNG in the whole page
 SHOWN_PAGES = 30
@@ -57,6 +57,7 @@ class ReviewFile:
     ask_lang: bool = False
     figures: tuple[FigureQuestion, ...] = ()
     orders: tuple[OrderQuestion, ...] = ()
+    fields: tuple[FieldQuestion, ...] = ()
     notes: tuple[str, ...] = ()
     previous: FileAnswers = field(default_factory=FileAnswers)
     error: str | None = None
@@ -66,7 +67,8 @@ class ReviewFile:
 
     @property
     def questions(self) -> int:
-        return self.ask_title + self.ask_lang + len(self.figures) + len(self.orders)
+        asked = len(self.figures) + len(self.orders) + len(self.fields)
+        return self.ask_title + self.ask_lang + asked
 
 
 def _e(text: object, limit: int = report.MAX_LINE, keep: str = "") -> str:
@@ -284,6 +286,99 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion, others: i
     )
 
 
+def _field_picture(q: FieldQuestion) -> str:
+    """A cut-out of the page with the field outlined: a heavy line with a white rim, which is
+    seen without its colour."""
+    if q.png is None:
+        why = q.missing or "Open the PDF to see it."
+        return (
+            f'<p class="hint">No picture here. {_e(why)} The field is {_e(q.where)} on page '
+            f"{q.pages[0]}.</p>"
+        )
+    data = base64.b64encode(q.png).decode()
+    width, height = struct.unpack(">II", q.png[16:24])
+    shapes: list[str] = []
+    for x0, y0, x1, y1 in q.boxes:
+        box = (
+            f'x="{x0 * width - 6:.1f}" y="{y0 * height - 6:.1f}" '
+            f'width="{(x1 - x0) * width + 12:.1f}" height="{(y1 - y0) * height + 12:.1f}" rx="3"'
+        )
+        shapes.append(f'<rect class="halo" {box}/><rect class="mark" {box}/>')
+    return (
+        '<button type="button" class="zoom" aria-pressed="false">Larger picture</button>'
+        f'<div class="sheet crop" tabindex="0" role="group" aria-label="Picture of the field">'
+        '<div class="page">'
+        f'<img src="data:image/png;base64,{data}" alt="Part of page {q.pages[0]}, with the '
+        'field this question is about outlined" loading="lazy">'
+        f'<svg viewBox="0 0 {width} {height}" aria-hidden="true">{"".join(shapes)}</svg>'
+        "</div></div>"
+    )
+
+
+def _field_question(i: int, n: int, f: ReviewFile, q: FieldQuestion) -> str:
+    before = next((a.name for a in f.previous.fields if a.id == q.id), "")
+    field_id = f"f{i}-x{n}"
+    page = q.pages[0]
+    suggestion = ""
+    if q.suggestion:
+        text = _e(q.suggestion, MAX_FIELD_NAME, report.JOINERS)
+        suggestion = (
+            f'<div class="suggestion"><p id="{field_id}-near">Suggestion: <q>{text}</q></p>'
+            f'<button type="button" class="use" data-title="{text}" '
+            f'aria-describedby="{field_id}-near">Use</button></div>'
+        )
+    several = ""
+    if len(q.pages) > 1:
+        several = (
+            f'<p class="hint">This field appears on {_pages(q.pages)}. One answer covers all '
+            "of them.</p>"
+        )
+    return (
+        f'<fieldset class="question" data-type="field" data-id="{_e(q.id, 64)}">'
+        f"<legend>Field {n}, page {page}: {_e(q.kind.lower())}</legend>"
+        f"{_field_picture(q)}{several}"
+        f'<label for="{field_id}">Name of this field</label>'
+        f'<input type="text" id="{field_id}" maxlength="{MAX_FIELD_NAME}" '
+        f'value="{_e(before, MAX_FIELD_NAME, report.JOINERS)}" autocomplete="off" '
+        f'aria-describedby="{field_id}-error">'
+        f'<p class="error" id="{field_id}-error" hidden>This name is too long. The limit is '
+        f"{MAX_FIELD_NAME} characters.</p>"
+        f"{suggestion}</fieldset>"
+    )
+
+
+def _field_questions(i: int, f: ReviewFile) -> str:
+    if not f.fields:
+        return ""
+    hint = ""
+    if f.ask_lang:
+        hint = (
+            " A name can only be saved if the document also has a language, so answer that "
+            "question too."
+        )
+    items = "".join(_field_question(i, n, f, q) for n, q in enumerate(f.fields, 1))
+    return (
+        "<h3>Form fields</h3>"
+        '<p class="note">What does each field ask for? A screen reader says this when someone '
+        f"reaches the field.{hint}</p>{items}"
+    )
+
+
+def within_budget_fields(
+    fields: Sequence[FieldQuestion], left: int
+) -> tuple[tuple[FieldQuestion, ...], int]:
+    """Like :func:`within_budget`, for the pictures of the form fields."""
+    out: list[FieldQuestion] = []
+    for q in fields:
+        if q.png is not None:
+            if len(q.png) > left:
+                q = replace(q, png=None, missing="Picture left out to keep this page small.")
+            else:
+                left -= len(q.png)
+        out.append(q)
+    return tuple(out), left
+
+
 Area = tuple[float, float, float, float]
 
 
@@ -482,6 +577,7 @@ def _sections(files: Sequence[ReviewFile]) -> str:
         body.append(_order_intro(f))
         body += [_order_question(i, f, q) for q in f.orders]
         body.append(_figures(i, f, files_with))
+        body.append(_field_questions(i, f))
         out.append(
             f'<section class="file" data-sha="{_e(f.sha, 64)}" '
             f'data-name="{_e(f.name, MAX_NAME)}">{"".join(body)}</section>'
@@ -519,7 +615,7 @@ def render(
     total = sum(f.questions for f in files)
     ids = "".join(
         f"{f.sha}:{f.ask_title}{f.ask_lang}{[q.ids for q in f.figures]}"
-        f"{[q.id for q in f.orders]}{f.previous};"
+        f"{[q.id for q in f.orders]}{[q.id for q in f.fields]}{f.previous};"
         for f in files
     )
     key = hashlib.sha256(ids.encode()).hexdigest()[:32]

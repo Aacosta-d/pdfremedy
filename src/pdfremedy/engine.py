@@ -357,7 +357,7 @@ def _needs_answers(o: folder.FileOutcome) -> bool:
     # a file tagged in this run has the order it was given; its questions are not open
     tags = results.get("tag-basic")
     orders = bool(asked.orders) and (tags is None or not tags.changed)
-    return orders or not asked.has_lang or bool(asked.figures)
+    return orders or not asked.has_lang or bool(asked.figures) or bool(asked.fields)
 
 
 def _answers_left(o: folder.FileOutcome, found: FileAnswers | None) -> bool:
@@ -488,6 +488,7 @@ def _review(job: Job, events: _Events) -> None:
                 made = review_html.ReviewFile(name, error=cli._classify(e, Path(name))[0])
             made.orders, left = review_html.within_budget_orders(made.orders, left)
             made.figures, left = review_html.within_budget(made.figures, left)
+            made.fields, left = review_html.within_budget_fields(made.fields, left)
             files.append(made)
             events.send(
                 "file",

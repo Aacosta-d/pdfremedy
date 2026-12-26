@@ -45,7 +45,7 @@ FIXED = {
     "layer-names": "Named the layer settings",
     "fonts": "Embedded free fonts in place of missing ones",
     declare.NAME: declare.MESSAGE,
-    "answers": "Applied your answers about pictures",
+    "answers": "Applied your answers about pictures and form fields",
 }
 PERSON = {
     "lang": "Document language",
@@ -63,7 +63,7 @@ PERSON = {
     "table-scope": "Table headers",
     "layer-names": "Layer settings",
     "fonts": "Fonts that are not in the file",
-    "answers": "Pictures and answers",
+    "answers": "Pictures, form fields and answers",
 }
 
 

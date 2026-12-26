@@ -141,10 +141,23 @@ pdfremedy fix reports/ -o fixed/ --recursive --answers answers.json
 
 - An entry is used only for the file whose SHA-256 it holds. A file that changed since the review gets nothing from it, and this is reported.
 - A description becomes the picture's alternative text. "Decorative" turns the picture into an artifact, only when its element holds nothing but page content of its own; otherwise it is left for you. The page looks the same and the text extracts the same.
+- A field name becomes the `/TU` of the field. A field that already has a name keeps it, and this is reported.
 - `--lang` and `--title` win over the answers.
 - A confirmed reading order lets `tag-basic` tag the page in that order (see "Reading order" below).
 - When an answered language lets `fix` tag an untagged document, new pictures appear. Run `review` again with `--answers answers.json`: the page keeps your earlier answers and adds the new questions.
 - The PDF/UA identifier is added under the rules above. A file tagged by `tag-basic` never gets it.
+
+### Form fields
+
+`review` asks for the name of each form field that `field-names` cannot name. A radio group, or a field shown in several places, is asked once. The question shows the page number, the kind of field and a cut-out of the page with the field outlined. The box starts empty. Beside it there may be a suggestion with a "Use" button: the printed label next to the field, the caption of a push button, or the field's internal name when it reads as words. There is no suggestion when the tool is not sure. A group of several radio buttons gets none from the page text, because the text beside one button names that button. A file lists at most 1,000 fields and 200 pictures of them.
+
+In `answers.json` a file entry can hold:
+
+```json
+"fields": [{"id": "<64 hexadecimal characters>", "name": "First name"}]
+```
+
+A name is at most 300 characters. `id` comes from the field's full name, its type and where its widgets are, so an answer for a field that changed is reported and not applied. A field left unanswered stays in the report and the file gets no PDF/UA identifier.
 
 ### Reading order
 

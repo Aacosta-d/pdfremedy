@@ -23,7 +23,7 @@
     status.textContent = text;
   }
 
-  const LIMITS = { title: 200, figure: 2000 };
+  const LIMITS = { title: 200, figure: 2000, field: 300 };
 
   // one line of text: no control characters or lone surrogates, no space at the ends
   function oneLine(text) {
@@ -135,17 +135,24 @@
     }
   }
 
+  // Enlarge the picture of a question and bring its outline into view.
+  for (const button of document.querySelectorAll("button.zoom")) {
+    button.addEventListener("click", function () {
+      const sheet = button.closest("fieldset").querySelector(".sheet");
+      const big = sheet.classList.toggle("zoomed");
+      button.setAttribute("aria-pressed", String(big));
+      const mark = sheet.querySelector("rect.mark");
+      if (big && mark) mark.scrollIntoView({ block: "nearest", inline: "center" });
+    });
+  }
+
   for (const q of questions.filter((x) => x.dataset.type === "order")) {
     number(q);
     q.addEventListener("click", function (e) {
       const button = e.target.closest("button");
       if (!button) return;
-      if (button.classList.contains("zoom")) {
-        const big = q.querySelector(".sheet").classList.toggle("zoomed");
-        button.setAttribute("aria-pressed", String(big));
-        return;
-      }
       const li = button.closest("li");
+      if (!li) return; // the picture's own button
       const at = itemsOf(q).indexOf(li);
       if (button.classList.contains("up")) move(q, li, at - 1, button);
       if (button.classList.contains("down")) move(q, li, at + 1, button);
@@ -193,6 +200,7 @@
     const value = oneLine(textField(q).value);
     if (blank(value)) return {};
     if (Array.from(value).length > LIMITS[q.dataset.type]) return { bad: textField(q) };
+    if (q.dataset.type === "field") return { answer: { name: value } };
     return { answer: q.dataset.type === "title" ? { title: value } : { alt: value } };
   }
 
@@ -225,6 +233,9 @@
       if (q.dataset.type === "order") {
         file.orders = file.orders || [];
         file.orders.push(answer);
+      } else if (q.dataset.type === "field") {
+        file.fields = file.fields || [];
+        file.fields.push({ id: q.dataset.id, name: answer.name });
       } else if (q.dataset.type === "figure") {
         file.figures = file.figures || [];
         file.figures.push(Object.assign({ ids: q.dataset.ids.split(" ") }, answer));
@@ -358,6 +369,9 @@
       for (const order of Array.isArray(file.orders) ? file.orders : []) {
         if (order && typeof order === "object") parts.push(["order", order]);
       }
+      for (const field of Array.isArray(file.fields) ? file.fields : []) {
+        if (field && typeof field.name === "string") parts.push(["field", field]);
+      }
       for (const [type, value] of parts) {
         const found = section ? find(section, type, value) : [];
         if (!found.length) missed += 1;
@@ -367,6 +381,8 @@
             textField(q).value = value;
           } else if (type === "lang") {
             setLang(q, value);
+          } else if (type === "field") {
+            textField(q).value = value.name;
           } else if (type === "order") {
             arrange(q, value.order);
             q.querySelector("input.confirm").checked = true; // a saved answer was confirmed
@@ -384,6 +400,7 @@
     return Array.from(section.querySelectorAll("fieldset.question")).filter(function (q) {
       if (q.dataset.type !== type) return false;
       if (type === "order") return q.dataset.id === value.id && fits(q, value.order);
+      if (type === "field") return q.dataset.id === value.id;
       if (type !== "figure") return true;
       return q.dataset.ids.split(" ").some(function (id) {
         return value.ids.includes(id);
