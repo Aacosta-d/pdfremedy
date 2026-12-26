@@ -1,16 +1,18 @@
-# 0019. Two nesting faults: several /H in a section, extra content in a list item
+# 0019. Nesting faults: headings in a section, list items, table rows
 
 Date: 2026-12-25. Status: accepted.
 
 ## Context
 
-Two rules of veraPDF 1.30.4 are about where elements sit, not about what they say:
+Three rules of veraPDF 1.30.4 are about where elements sit, not about what they say:
 
 - 7.4.4-1: a node may have at most one `H` child.
 - 7.2-20: an `LI` may contain only `Lbl` and `LBody`.
+- 7.2-10: a `TR` may contain only `TH` and `TD`.
 
-Both can be fixed by changing parents. Marked content, the `/ParentTree` and page content stay
-as they are, because elements keep owning the same content.
+The first two can be fixed by changing parents. Marked content, the `/ParentTree` and page
+content stay as they are, because elements keep owning the same content. The third needs the
+page content to change.
 
 ## heading-sections
 
@@ -70,12 +72,39 @@ author's tags, which the passes keep:
 - 0004f66a: one item has no `Lbl` and its text listed directly in the `LI`, so only its form
   fields are in the new `LBody`.
 
+## row-graphics
+
+In the 7 corpus files that fail 7.2-10, the extra children of a `TR` are mostly `Span` or
+`Artifact` elements whose marked content draws cell borders and shading. Nothing there is read
+aloud, so it is decoration. ADR 0006 says tagged content is never turned into an artifact,
+because that removes text a screen reader reads. This pass is the exception for content that is
+proven to hold no text and no picture.
+
+A direct child of a `TR` that is not a `TH` or `TD`, of any type (the name `Artifact` proves
+nothing), is removed when all of this holds for it and for every element inside it:
+
+- no `/Alt`, `/ActualText`, `/E` or `/ID`, and no object reference or content of a form;
+- each MCID is pointed at once in the tree, begins once in the page, and its `/ParentTree`
+  slot names that element;
+- the sequence is not inside other marked content and has none inside, and no path crosses its
+  start or end;
+- it holds only path, colour and graphics state operators;
+- every painted path is a table line or cell shading, as `artifacts-graphics` reads shapes:
+  thin lines and rectangles, filled rectangles with both sides over 12 pt, or rectangles that
+  size only stroked. Curves, slanted lines, several subpaths, small squares and patterns hold it.
+
+`BDC` becomes `/Artifact BMC`, the `/ParentTree` slot becomes null and the element is removed. No
+other operator changes. The pass reads pages within the limits of ADR 0008. It runs before
+`table-span` and `table-scope`, which leave a row with other content alone, and before
+`artifacts-graphics`, which then sees these lines as artifacts.
+
+Result on the 7 files (all passes, `--declare`): 7.2-10 is gone from 5, and 15 of 16 elements of
+d38fde9a are removed (the last is a text box with text). The 4 in 6ce9664b stay, because the
+tree points at their MCIDs twice. No rule fails more often, pages render the same, and 7.1-1
+and 7.1-2 fail less often in 7597b9eb and 8a762b17.
+
 ## Looked at, not done
 
-- 7.2-10 (7 files): the extra children of a `TR` are `Span` or `Artifact` elements that hold only
-  path painting (cell shading and borders), 218 of them. A certain fix is to make that marked
-  content an artifact and take the empty element out. It rewrites page content, so it is its own
-  change. d38fde9a also has a text box with text in one row, which has no certain place.
 - 7.2-19: f123db1e has an `LBody` directly in an `L`, which needs an `LI` around it (that also
   fixes its 7.2-18). 3486b7ef ends a list with a footnote tagged `P`, which could move to right
   after the list. cf111e2f has an `L` whose two items are `P` elements, each with a nested list.
