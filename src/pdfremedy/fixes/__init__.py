@@ -10,10 +10,12 @@ from pdfremedy.fixes.cidset import CidSetPass
 from pdfremedy.fixes.field_names import FieldNamesPass
 from pdfremedy.fixes.fonts import FontsPass
 from pdfremedy.fixes.heading_levels import HeadingLevelsPass
+from pdfremedy.fixes.heading_sections import HeadingSectionsPass
 from pdfremedy.fixes.lang import LangPass
 from pdfremedy.fixes.layer_names import LayerNamesPass
 from pdfremedy.fixes.link_contents import LinkContentsPass
 from pdfremedy.fixes.link_struct import LinkStructPass
+from pdfremedy.fixes.list_items import ListItemsPass
 from pdfremedy.fixes.marked import MarkedPass
 from pdfremedy.fixes.table_scope import TableScopePass
 from pdfremedy.fixes.table_span import TableSpanPass
@@ -25,6 +27,7 @@ REGISTRY: dict[str, Callable[[], Pass]] = {
     LangPass.name: LangPass,
     # before title, which can take the only H1 as a title
     HeadingLevelsPass.name: HeadingLevelsPass,
+    HeadingSectionsPass.name: HeadingSectionsPass,
     TitlePass.name: TitlePass,
     TagBasicPass.name: TagBasicPass,
     MarkedPass.name: MarkedPass,
@@ -34,6 +37,7 @@ REGISTRY: dict[str, Callable[[], Pass]] = {
     LinkContentsPass.name: LinkContentsPass,
     LinkStructPass.name: LinkStructPass,
     FieldNamesPass.name: FieldNamesPass,
+    ListItemsPass.name: ListItemsPass,
     TableSpanPass.name: TableSpanPass,
     TableScopePass.name: TableScopePass,
     ArtifactsGraphicsPass.name: ArtifactsGraphicsPass,

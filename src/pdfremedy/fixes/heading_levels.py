@@ -52,7 +52,7 @@ class _Heading:
     level: int
 
 
-def _role_map(root: Any) -> dict[str, str]:
+def checked_role_map(root: Any) -> dict[str, str]:
     """/RoleMap as veraPDF reads it (values that are not names do not count). No standard type
     may be mapped to another one."""
     raw = get(root, "/RoleMap")
@@ -70,7 +70,7 @@ def _role_map(root: Any) -> dict[str, str]:
     return out
 
 
-def _is_standard_namespace(namespace: Any) -> bool:
+def is_standard_namespace(namespace: Any) -> bool:
     """True for a standard namespace that maps no type of its own."""
     uri = namespace.get("/NS") if is_dict(namespace) else None
     return (
@@ -80,13 +80,13 @@ def _is_standard_namespace(namespace: Any) -> bool:
     )
 
 
-def _check_namespaces(root: Any) -> None:
+def check_namespaces(root: Any) -> None:
     namespaces = root.get("/Namespaces")
     if namespaces is None:
         return
     if not isinstance(namespaces, pikepdf.Array) or len(namespaces) > MAX_ROLES:
         raise _Leave
-    if not all(_is_standard_namespace(namespace) for namespace in namespaces):
+    if not all(is_standard_namespace(namespace) for namespace in namespaces):
         raise _Leave
 
 
@@ -154,7 +154,7 @@ def _headings(root: Any, roles: dict[str, str]) -> list[_Heading]:
         namespaced = "/NS" in item
         # /RoleMap does not apply in a namespace, so there the two readings must agree
         if namespaced and (
-            not _is_standard_namespace(item.get("/NS"))
+            not is_standard_namespace(item.get("/NS"))
             or (isinstance(name, pikepdf.Name) and roles.get(str(name), str(name)) != str(name))
         ):
             raise _Leave
@@ -260,8 +260,8 @@ class HeadingLevelsPass:
             root = struct_root(pdf)
             if root is None:
                 return PassResult()
-            _check_namespaces(root)
-            headings = _headings(root, _role_map(root))
+            check_namespaces(root)
+            headings = _headings(root, checked_role_map(root))
         except Exception:  # damaged in any way: change nothing
             return PassResult()
         used = sorted({h.level for h in headings})

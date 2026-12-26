@@ -31,6 +31,7 @@ MAX_SHOWN_TITLE = 200
 FIXED = {
     "lang": "Set the document language",
     "heading-levels": "Renumbered headings so that no level is skipped",
+    "heading-sections": "Put headings without a level in sections of their own",
     "title": "Fixed the document title",
     "marked": "Marked the document as tagged",
     "tabs-order": "Set the tab order on pages with links or form fields",
@@ -38,6 +39,7 @@ FIXED = {
     "link-contents": "Added descriptions to links",
     "link-struct": "Placed links in the document structure",
     "field-names": "Gave form fields the description their widgets carried",
+    "list-items": "Put list item content inside the body of the item",
     "artifacts-graphics": "Marked lines and shapes as decoration",
     "tag-basic": "Added basic tags (headings, paragraphs, lists) to an untagged document",
     "table-span": "Widened table cells that fill a whole row",
@@ -50,6 +52,7 @@ FIXED = {
 PERSON = {
     "lang": "Document language",
     "heading-levels": "Heading levels",
+    "heading-sections": "Headings without a level",
     "title": "Document title",
     "marked": "Tagging",
     "tabs-order": "Tab order",
@@ -57,6 +60,7 @@ PERSON = {
     "link-contents": "Links without a description",
     "link-struct": "Links outside the document structure",
     "field-names": "Form fields without a description",
+    "list-items": "List items",
     "artifacts-graphics": "Graphics that were left alone",
     "tag-basic": "Tags that still need checking",
     "table-span": "Table rows",
