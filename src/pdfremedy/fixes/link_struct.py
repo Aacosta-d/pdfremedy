@@ -12,16 +12,17 @@ from pdfremedy.fixes import _linktext, _mcidtext
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._structtree import (
+    ParentTreeEditor,
     TreeUnreadable,
     element_role,
     find_objr_parents,
     is_objr_for,
+    own_page,
     plain_int,
-    read_number_tree,
-    resolve_role,
-    role_map,
+    read_parent_tree,
+    refers_to,
 )
-from pdfremedy.fixes._util import MAX_DEPTH, get, is_dict, struct_root
+from pdfremedy.fixes._util import get, is_dict, struct_root
 
 MAX_ANNOTS = 200_000  # per document
 HIDDEN = 2  # annotation flag bit 2
@@ -81,24 +82,6 @@ def _hidden(annot: Any) -> bool:
     return isinstance(flags, int) and not isinstance(flags, bool) and bool(flags & HIDDEN)
 
 
-def _own_page(elem: Any) -> tuple[int, int] | None:
-    """The page an element's own /Pg names, or the nearest ancestor's."""
-    seen: set[tuple[int, int]] = set()
-    node = elem
-    for _ in range(MAX_DEPTH):
-        if not is_dict(node):
-            return None
-        pg = get(node, "/Pg")
-        if is_dict(pg) and pg.objgen != (0, 0):
-            return pg.objgen
-        if node.objgen != (0, 0):
-            if node.objgen in seen:
-                return None
-            seen.add(node.objgen)
-        node = get(node, "/P")
-    return None
-
-
 class LinkStructPass:
     """Make every link annotation sit inside a ``Link`` structure element (7.18.5-1).
 
@@ -131,19 +114,11 @@ class LinkStructPass:
         links = self._links(pdf)
         if not links:
             return PassResult()
-        tree_dict = get(root, "/ParentTree")
         report = _Report()
-        if not is_dict(tree_dict):
-            report.hold(None, "the document has no /ParentTree", len(links))
-            return report.result()
         try:
-            entries = read_number_tree(tree_dict)
+            tree_dict, entries, roles = read_parent_tree(root, _LINK)
         except TreeUnreadable as exc:
-            report.hold(None, f"{exc}, so the tree was not changed", len(links))
-            return report.result()
-        roles = role_map(root)
-        if resolve_role(_LINK, roles) != _LINK:
-            report.hold(None, "the /RoleMap changes what /Link means", len(links))
+            report.hold(None, str(exc), len(links))
             return report.result()
         state = _State(pdf, root, tree_dict, entries, roles, report)
         self._run(pdf, ctx, links, state)
@@ -244,8 +219,8 @@ class LinkStructPass:
                 st.add_by_text(link, glyphs)
 
 
-class _State:
-    """The tree being edited, and the next free /StructParent."""
+class _State(ParentTreeEditor):
+    """The tree being edited."""
 
     def __init__(
         self,
@@ -256,41 +231,10 @@ class _State:
         roles: dict[str, str],
         report: _Report,
     ) -> None:
-        self.pdf = pdf
-        self.root = root
-        self.tree_dict = tree_dict
-        self.entries = entries
+        super().__init__(pdf, root, tree_dict, entries)
         self.roles = roles
         self.report = report
-        self.tree = pikepdf.NumberTree(tree_dict)
-        self.next_key = self._first_free_key()
         self.made: set[tuple[int, int]] = set()  # Link elements created by this run
-        self.grew = False
-
-    def _first_free_key(self) -> int:
-        top = max(self.entries, default=-1)
-        for page in self.pdf.pages:
-            key = plain_int(get(page.obj, "/StructParents"))
-            if key is not None:
-                top = max(top, key)
-            annots = get(page.obj, "/Annots")
-            if isinstance(annots, pikepdf.Array):
-                for annot in annots:
-                    sp = plain_int(get(annot, "/StructParent"))
-                    if sp is not None:
-                        top = max(top, sp)
-        declared = plain_int(get(self.root, "/ParentTreeNextKey")) or 0
-        return max(declared, top + 1)
-
-    def set_entry(self, key: int, elem: Any) -> None:
-        if get(self.tree_dict, "/Kids") is None and get(self.tree_dict, "/Nums") is None:
-            self.tree_dict["/Nums"] = pikepdf.Array()  # an empty tree: pikepdf needs a leaf
-        self.tree[key] = elem
-        self.entries[key] = elem
-
-    def finish(self) -> None:
-        if self.grew:
-            self.root.ParentTreeNextKey = self.next_key
 
     # ---- a link whose parent is not a Link
 
@@ -389,10 +333,10 @@ class _State:
             return
         items = list(kids) if isinstance(kids, pikepdf.Array) else [kids]
         page_og = link.page_obj.objgen
-        owner_page = _own_page(owner)
+        owner_page = own_page(owner)
         last = -1
         for i, item in enumerate(items):
-            if self._refers(item, mcids, page_og, owner_page):
+            if refers_to(item, mcids, page_og, owner_page):
                 last = i
         if last < 0:
             self.report.hold(link, "its marked content was not found in its structure element")
@@ -418,26 +362,9 @@ class _State:
             at += 1
         items.insert(at, new)
         owner.K = pikepdf.Array(items)
-        key = self.next_key
-        self.next_key += 1
-        self.grew = True
+        key = self.new_key()
         link.annot.StructParent = key
         self.set_entry(key, target)
         if not direct:
             self.made.add(new.objgen)
         self.report.did(link, ADDED)
-
-    @staticmethod
-    def _refers(
-        item: Any, mcids: set[int], page_og: tuple[int, int], owner_page: tuple[int, int] | None
-    ) -> bool:
-        if isinstance(item, int) and not isinstance(item, bool):
-            return item in mcids and owner_page == page_og
-        if not is_dict(item) or get(item, "/Type") != pikepdf.Name.MCR:
-            return False
-        if get(item, "/Stm") is not None:
-            return False
-        mcid = plain_int(get(item, "/MCID"))
-        pg = get(item, "/Pg")
-        own = pg.objgen if is_dict(pg) and pg.objgen != (0, 0) else owner_page
-        return mcid in mcids and own == page_og

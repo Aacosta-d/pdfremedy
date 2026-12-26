@@ -1,4 +1,5 @@
-"""Read and search the structure tree for ``link-struct``. PDFs are untrusted.
+"""Read, search and edit the structure tree for ``link-struct`` and ``form-struct``. PDFs are
+untrusted.
 
 The ``/ParentTree`` is read with a strict walk of our own before anything is changed: pikepdf's
 ``NumberTree`` reads a tree whose nodes lack ``/Limits`` as empty, and finds nothing in a leaf
@@ -13,7 +14,7 @@ from typing import Any
 import pikepdf
 
 from pdfremedy.fixes._content import MAX_TREE_NODES, ScanLimit
-from pdfremedy.fixes._util import get, is_dict
+from pdfremedy.fixes._util import MAX_DEPTH, get, is_dict
 
 MAX_PARENT_NODES = 200_000
 MAX_PARENT_ENTRIES = 5_000_000
@@ -185,3 +186,101 @@ def find_objr_parents(root: Any, wanted: set[tuple[int, int]]) -> dict[tuple[int
                 children.append(item)
         stack.extend(reversed(children))
     return found
+
+
+def read_parent_tree(root: Any, role: str) -> tuple[Any, dict[int, Any], dict[str, str]]:
+    """``(/ParentTree, its entries, the role map)`` of a tree that is safe to edit. Raises
+    :class:`TreeUnreadable`, with the reason, if there is no /ParentTree, it cannot be read
+    completely or the role map changes what ``role`` means."""
+    tree_dict = get(root, "/ParentTree")
+    if not is_dict(tree_dict):
+        raise TreeUnreadable("the document has no /ParentTree")
+    try:
+        entries = read_number_tree(tree_dict)
+    except TreeUnreadable as exc:
+        raise TreeUnreadable(f"{exc}, so the tree was not changed") from exc
+    roles = role_map(root)
+    if resolve_role(role, roles) != role:
+        raise TreeUnreadable(f"the /RoleMap changes what {role} means")
+    return tree_dict, entries, roles
+
+
+class ParentTreeEditor:
+    """Writes to a ``/ParentTree`` that :func:`read_parent_tree` accepted, and hands out free
+    ``/StructParent`` keys."""
+
+    def __init__(
+        self, pdf: pikepdf.Pdf, root: Any, tree_dict: Any, entries: dict[int, Any]
+    ) -> None:
+        self.pdf = pdf
+        self.root = root
+        self.tree_dict = tree_dict
+        self.entries = entries
+        self.tree = pikepdf.NumberTree(tree_dict)
+        self.next_key = self._first_free_key()
+        self.grew = False
+
+    def _first_free_key(self) -> int:
+        top = max(self.entries, default=-1)
+        for page in self.pdf.pages:
+            key = plain_int(get(page.obj, "/StructParents"))
+            if key is not None:
+                top = max(top, key)
+            annots = get(page.obj, "/Annots")
+            if isinstance(annots, pikepdf.Array):
+                for annot in annots:
+                    sp = plain_int(get(annot, "/StructParent"))
+                    if sp is not None:
+                        top = max(top, sp)
+        declared = plain_int(get(self.root, "/ParentTreeNextKey")) or 0
+        return max(declared, top + 1)
+
+    def new_key(self) -> int:
+        key = self.next_key
+        self.next_key += 1
+        self.grew = True
+        return key
+
+    def set_entry(self, key: int, elem: Any) -> None:
+        if get(self.tree_dict, "/Kids") is None and get(self.tree_dict, "/Nums") is None:
+            self.tree_dict["/Nums"] = pikepdf.Array()  # an empty tree: pikepdf needs a leaf
+        self.tree[key] = elem
+        self.entries[key] = elem
+
+    def finish(self) -> None:
+        if self.grew:
+            self.root.ParentTreeNextKey = self.next_key
+
+
+def own_page(elem: Any) -> tuple[int, int] | None:
+    """The page an element's own /Pg names, or the nearest ancestor's."""
+    seen: set[tuple[int, int]] = set()
+    node = elem
+    for _ in range(MAX_DEPTH):
+        if not is_dict(node):
+            return None
+        pg = get(node, "/Pg")
+        if is_dict(pg) and pg.objgen != (0, 0):
+            return pg.objgen
+        if node.objgen != (0, 0):
+            if node.objgen in seen:
+                return None
+            seen.add(node.objgen)
+        node = get(node, "/P")
+    return None
+
+
+def refers_to(
+    item: Any, mcids: set[int], page_og: tuple[int, int], owner_page: tuple[int, int] | None
+) -> bool:
+    """True if the kid ``item`` of an element is marked content ``mcids`` of the page."""
+    if isinstance(item, int) and not isinstance(item, bool):
+        return item in mcids and owner_page == page_og
+    if not is_dict(item) or get(item, "/Type") != pikepdf.Name.MCR:
+        return False
+    if get(item, "/Stm") is not None:
+        return False
+    mcid = plain_int(get(item, "/MCID"))
+    pg = get(item, "/Pg")
+    own = pg.objgen if is_dict(pg) and pg.objgen != (0, 0) else owner_page
+    return mcid in mcids and own == page_og

@@ -8,6 +8,7 @@ from pdfremedy.core.model import Pass
 from pdfremedy.fixes.artifacts_graphics import ArtifactsGraphicsPass
 from pdfremedy.fixes.cidset import CidSetPass
 from pdfremedy.fixes.fonts import FontsPass
+from pdfremedy.fixes.form_struct import FormStructPass
 from pdfremedy.fixes.heading_levels import HeadingLevelsPass
 from pdfremedy.fixes.lang import LangPass
 from pdfremedy.fixes.layer_names import LayerNamesPass
@@ -32,6 +33,7 @@ REGISTRY: dict[str, Callable[[], Pass]] = {
     LayerNamesPass.name: LayerNamesPass,
     LinkContentsPass.name: LinkContentsPass,
     LinkStructPass.name: LinkStructPass,
+    FormStructPass.name: FormStructPass,
     TableSpanPass.name: TableSpanPass,
     TableScopePass.name: TableScopePass,
     ArtifactsGraphicsPass.name: ArtifactsGraphicsPass,
