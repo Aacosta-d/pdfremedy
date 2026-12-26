@@ -126,6 +126,7 @@ def test_an_empty_row_stays_in_a_table_that_stays_irregular(tmp_path: Path) -> N
     [
         ([[], ["D:a", "D:b"]], "fewer than two rows would be left"),
         ([[], ["D:a:1x2"], ["D:c", "D:d"]], "nothing shows to be right"),
+        ([["D:a:2x1", "D:b"], [], ["D:c"]], "may cover it"),
     ],
 )
 def test_an_empty_row_that_hides_a_doubt_stays(

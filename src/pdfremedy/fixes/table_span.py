@@ -415,6 +415,8 @@ def _keeps_empty(tree: _SpanTree, plan: _Plan) -> str | None:
         return None
     if len(plan.rows) < 2:
         return "fewer than two rows would be left"
+    if any(tree.span(c.elem, "/RowSpan") != 1 for row in plan.rows for c in row):
+        return "a cell has a /RowSpan that may cover it"
     widened = {c.elem.objgen for c, _ in plan.spans}
     if not plan.ruled and any(
         len(row) == 1
@@ -518,9 +520,10 @@ class TableSpanPass:
     on, no cell has a /RowSpan and none has a /ColSpan that says otherwise.
 
     A ``TR`` with nothing in it that nothing else refers to is removed when the table is then
-    a full grid of at least two rows, none of them one cell with a /ColSpan that nothing
-    proves; otherwise the table is reported and left alone. The changed table must also pass
-    7.5-1, or be one that ``table-scope`` gives its scopes. Otherwise nothing in it is changed.
+    a full grid of at least two rows, with no /RowSpan and no row of one cell with a /ColSpan
+    that nothing proves; otherwise the table is reported and left alone. The changed table must
+    also pass 7.5-1, or be one that ``table-scope`` gives its scopes. Otherwise nothing in it is
+    changed.
     Nested tables are left alone. No other note is left for a table that stays irregular:
     veraPDF rejects it, and ``table-scope`` reports the ones it cannot work on.
     """

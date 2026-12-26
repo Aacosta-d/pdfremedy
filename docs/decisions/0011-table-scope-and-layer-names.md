@@ -222,6 +222,8 @@ way, so removing it must not hide that. The row stays, and the table is reported
 
 - at least two rows are left: in 99390040 and ac2467be calendar weeks are tables of two rows, the
   first empty, where one date has a `/ColSpan` of 5, and one row alone is always a full grid;
+- no cell has a `/RowSpan`: it may cover the empty row, and without that row a cell below could
+  slide into the gap;
 - no row left is a single cell with a `/ColSpan` that neither this pass nor the ruling lines show.
 
 ### Data
