@@ -243,6 +243,33 @@ def _field_order(root: Any) -> dict[tuple[int, int], int]:
     return order
 
 
+def _mcid_order(root: Any, page_og: tuple[int, int]) -> dict[int, int]:
+    """For each MCID of the page, its position in reading order (the first time)."""
+    order: dict[int, int] = {}
+    seen: set[tuple[int, int]] = set()
+    stack: list[tuple[Any, tuple[int, int] | None]] = [(root, None)]
+    nodes = 0
+    while stack and nodes < MAX_TREE_NODES:
+        item, page = stack.pop()
+        nodes += 1
+        mcid = plain_int(item)
+        if mcid is None and is_dict(item) and get(item, "/Type") == pikepdf.Name.MCR:
+            pg = get(item, "/Pg")
+            page = pg.objgen if is_dict(pg) and pg.objgen != (0, 0) else page
+            mcid = None if get(item, "/Stm") is not None else plain_int(get(item, "/MCID"))
+        if mcid is not None:
+            if page == page_og:
+                order.setdefault(mcid, len(order))
+            continue
+        if not is_dict(item) or (item.objgen != (0, 0) and item.objgen in seen):
+            continue
+        seen.add(item.objgen)
+        pg = get(item, "/Pg")
+        page = pg.objgen if is_dict(pg) and pg.objgen != (0, 0) else page
+        stack.extend((kid, page) for kid in reversed(kids_of(item)))
+    return order
+
+
 def _only_blank_replacement(elem: Any) -> bool:
     texts = [value for key in _DESCRIBED if (value := get(elem, key)) is not None]
     return bool(texts) and all(isinstance(v, pikepdf.String) and not str(v).strip() for v in texts)
@@ -613,6 +640,8 @@ class _State(ParentTreeEditor):
         here = [i for i, k in enumerate(items) if refers_to(k, mine, page_og, theirs)]
         if not here:
             raise _fieldplace.Hold("the text there is not listed in its element")
+        if place.under:
+            self._reads_with_label(widget, box, glyphs, place.mcids)
         if len(here) != here[-1] - here[0] + 1:
             raise _fieldplace.Hold("the text under it is split by other content")
         if _only_blank_replacement(owner):
@@ -640,6 +669,23 @@ class _State(ParentTreeEditor):
         if new is None:
             new = self._insert(owner, items, at, widget)
         return new
+
+    def _reads_with_label(
+        self, widget: _Widget, box: Rect, glyphs: list[_mcidtext.Glyph], mcids: frozenset[int]
+    ) -> None:
+        """A field over a drawn box is read where the box is: hold it if the tree reads other
+        text between the box and its label."""
+        label = _fieldplace.label_of_mark(box, glyphs, mcids)
+        if label is None:
+            return
+        order = _mcid_order(self.root, widget.page_obj.objgen)
+        ends = [at for m in (*mcids, label) if (at := order.get(m)) is not None]
+        if len(ends) != len(mcids) + 1:
+            return
+        low, high = min(ends), max(ends)
+        worded = {g.mcid for g in glyphs if g.mcid is not None and any(map(str.isalnum, g.text))}
+        if any(low < order.get(m, low) < high for m in worded - mcids - {label}):
+            raise _fieldplace.Hold("the page reads other text between its box and its label")
 
     def _is_new(self, item: Any) -> bool:
         target = _objr_target(item)

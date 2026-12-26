@@ -606,3 +606,20 @@ def test_a_sequence_that_cannot_be_cut_is_left_alone(
     res, pdf = run(doc, tmp_path)
     assert not res.changes and reason in res.pending[0].message
     pages_alike(tmp_path, pdf)
+
+
+@pytest.mark.parametrize("apart", [True, False], ids=["apart", "together"])
+def test_a_field_over_a_drawn_box_is_read_with_its_label(tmp_path: Path, apart: bool) -> None:
+    label, other = (2, 1) if apart else (1, 2)
+    content = (
+        tagged_at(0, 80, 700, "[]")
+        + tagged_at(label, 92, 700, "I agree")
+        + tagged_at(other, 40, 600, "Elsewhere")
+    )
+    doc = StructDoc(content, [0, 1, 2])
+    field_at(doc, 79, 87)
+    res, pdf = run(doc, tmp_path)
+    if apart:
+        assert not res.changes and "between its box and its label" in res.pending[0].message
+    else:
+        assert paragraphs(pdf)[0] == ["P", 0, ["Form", "@field0"]]

@@ -153,6 +153,26 @@ def locate(field: Rect, glyphs: Sequence[Glyph], placed: Sequence[Rect]) -> Plac
     return Place(mcids, after, under=False, other=None if other is None else other.mcid)
 
 
+def label_of_mark(field: Rect, glyphs: Sequence[Glyph], mcids: frozenset[int]) -> int | None:
+    """For a field over a drawn mark, such as a box character: the MCID of the text right
+    beside it, its label."""
+    mark = "".join(g.text for g in glyphs if g.mcid in mcids and inside(g, [field]))
+    if not mark.strip(" _\t\xa0") or any(c.isalnum() for c in mark):
+        return None
+    right = [
+        g
+        for g in glyphs
+        if g.box
+        and any(c.isalnum() for c in g.text)
+        and same_line(g.box, field)
+        and g.cx > field[2]
+    ]
+    label = min(right, key=lambda g: g.cx, default=None)
+    if label is None or label.mcid in mcids or _gap(label, field) > ADJACENT:
+        return None
+    return label.mcid
+
+
 def cut_point(sequence: Sequence[Glyph], field: Rect) -> int:
     """How many characters of a sequence (in content order) are read before the field: those
     left of its centre on its line, those above, and blanks and underscores under it. 0 or

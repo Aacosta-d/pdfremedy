@@ -74,6 +74,10 @@ Text on the same line can belong to another column. Over the 25 fields placed be
 
 One placement became a hold. The other 24 were compared with the page images and none is wrong. Rulings and boxes between field and text are not looked at.
 
+## A field over a drawn box
+
+A check box is often drawn as a character of the page, with its label beside it, and the source does not always read the two together. In one corpus form (and its twin from another year) the tree reads the box of "Tuition statements" before the heading "2026 - 2027", so the field would be heard a line away from its label. When the text under a field is a mark with no letters or digits, and there is text right beside it, the tree must read no other words between the two; otherwise the field is held. In the corpus this holds one field in each of those two files and nothing else.
+
 ## Limits
 
 - A document with more than 10,000 fields, or more than 20 million field-by-character comparisons, has its loose fields reported.
