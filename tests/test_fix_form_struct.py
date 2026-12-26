@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pikepdf
 import pytest
-from builders import StructDoc, tagged_at, text_at
+from builders import StructDoc, render, tagged_at, text_at
+from pdfminer.high_level import extract_text
 from pikepdf import Array, Dictionary, Name, String
 
 from pdfremedy.core.model import Context, PassResult
@@ -332,7 +334,6 @@ def test_over_a_blank_to_write_on(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("content", "x0", "x1", "y1", "reason"),
     [
-        (line(0, 40, "Name ____ and date"), 66, 90, 712, "inside a marked content sequence"),
         (line(0, 40, "Name"), 300, 360, 612, "no text on its line"),
         (text_at(40, 700, "Name"), 80, 200, 712, "not tagged"),
         (line(0, 40, "Name") + tagged_at(1, 40, 660, "Other"), 80, 200, 712, "several lines"),
@@ -509,3 +510,99 @@ def test_the_adjacent_side_wins(tmp_path: Path) -> None:
     field_at(doc, 348, 358)
     _, pdf = run(doc, tmp_path)
     assert paragraphs(pdf) == [["P", 0], ["P", ["Form", "@field0"], 1]]
+
+
+# ---- a field inside a run of text: the sequence is cut
+
+SPLIT_TEXT = "Split 1 run(s) of text where a form field stands inside it."
+
+
+def helvetica_end(text: str, x: float = 40) -> float:
+    """Where ``text`` ends when drawn from ``x`` in 10 pt Helvetica."""
+    widths = {
+        " ": 278,
+        "N": 722,
+        "a": 556,
+        "m": 833,
+        "e": 556,
+        "_": 556,
+        "d": 556,
+        "D": 722,
+        "t": 278,
+    }
+    return x + sum(widths[c] for c in text) / 100
+
+
+def wrapped(body: str, *, outside: bool = False, props: str = "") -> str:
+    if outside:  # the sequence is around the text object, and paints a line after it
+        return f"/P <</MCID 0{props}>> BDC BT /F1 10 Tf 40 700 Td {body} ET 40 695 200 1 re f EMC"
+    return f"BT /F1 10 Tf 40 700 Td /P <</MCID 0{props}>> BDC {body} EMC ET"
+
+
+def cut_doc(content: str, fields: Sequence[tuple[float, float]]) -> StructDoc:
+    doc = StructDoc(content, [0])
+    for x0, x1 in fields:
+        field_at(doc, x0, x1)
+    return doc
+
+
+def pages_alike(tmp_path: Path, pdf: pikepdf.Pdf) -> None:
+    out = tmp_path / "cut.pdf"
+    pdf.save(out)
+    if shutil.which("pdftoppm"):
+        assert render(out) == render(tmp_path / "in.pdf")
+    assert extract_text(out) == extract_text(tmp_path / "in.pdf")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "(Name ____ Date) Tj",
+        "[(Name __) -20 (__ Date)] TJ",
+        "(Name ) Tj (____) Tj ( Date) Tj",
+    ],
+    ids=["one-string", "array", "several-operators"],
+)
+@pytest.mark.parametrize("outside", [False, True], ids=["in-text-object", "around-it"])
+def test_the_sequence_is_cut_at_the_field(tmp_path: Path, body: str, outside: bool) -> None:
+    x0 = helvetica_end("Name ")
+    doc = cut_doc(wrapped(body, outside=outside), [(x0, x0 + 20)])
+    res, pdf = run(doc, tmp_path)
+    assert [c.message for c in res.changes] == [SPLIT_TEXT, ADDED.format(1)]
+    kids = shape(pdf.Root.StructTreeRoot.K[0].K[0])
+    assert kids[:4] == ["P", 0, ["Form", "@field0"], 1]
+    listed = entries(pdf)[0]
+    assert len({e.objgen for e in listed}) == 1 and len(listed) == (3 if outside else 2)
+    ops = [str(i.operator) for i in pikepdf.parse_content_stream(pdf.pages[0])]
+    assert ops.count("BDC") == ops.count("EMC") == len(listed)
+    pages_alike(tmp_path, pdf)
+    again(pdf, tmp_path)
+
+
+def test_two_fields_in_one_sequence(tmp_path: Path) -> None:
+    first = helvetica_end("Name ")
+    second = helvetica_end("Name ____ Date ")
+    doc = cut_doc(wrapped("(Name ____ Date ____) Tj"), [(second, second + 20), (first, first + 20)])
+    _, pdf = run(doc, tmp_path)
+    kids = shape(pdf.Root.StructTreeRoot.K[0].K[0])
+    assert kids == ["P", 0, ["Form", "@field1"], 1, ["Form", "@field0"]]
+    pages_alike(tmp_path, pdf)
+    again(pdf, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (wrapped("(Name ____ and date) Tj", props=" /ActualText (x)"), "replacement text"),
+        (wrapped("(Name ) Tj /Span BMC (____) Tj EMC ( Date) Tj"), "other content"),
+        (wrapped("(Name ____ and date) '"), "one operator"),
+    ],
+)
+def test_a_sequence_that_cannot_be_cut_is_left_alone(
+    tmp_path: Path, content: str, reason: str
+) -> None:
+    x0 = helvetica_end("Name ")
+    doc = cut_doc(content, [(x0, x0 + 20)])
+    res, pdf = run(doc, tmp_path)
+    assert not res.changes and reason in res.pending[0].message
+    pages_alike(tmp_path, pdf)

@@ -24,6 +24,14 @@ class Hold(Exception):
     """The page does not show where the field is read. The message says why."""
 
 
+class Inside(Hold):
+    """The field is inside these marked-content sequences."""
+
+    def __init__(self, mcids: frozenset[int]) -> None:
+        super().__init__("it is inside a marked content sequence, with text before and after it")
+        self.mcids = mcids
+
+
 @dataclass(frozen=True)
 class Place:
     """Right after (or before) the marked content ``mcids``."""
@@ -110,7 +118,7 @@ def locate(field: Rect, glyphs: Sequence[Glyph], placed: Sequence[Rect]) -> Plac
         mcids = frozenset(g.mcid for g in under if g.mcid is not None)
         sides = _is_inside_sequence(glyphs, mcids, field)
         if len(sides) > 1:
-            raise Hold("it is inside a marked content sequence, with text before and after it")
+            raise Inside(mcids)
         return Place(mcids, after=sides != {1}, under=True)
 
     line = [g for g in glyphs if not g.blank and g.box and same_line(g.box, field)]
@@ -140,9 +148,33 @@ def locate(field: Rect, glyphs: Sequence[Glyph], placed: Sequence[Rect]) -> Plac
     mcids = frozenset((anchor.mcid,))
     after = anchor is left
     if (1 if after else -1) in _is_inside_sequence(glyphs, mcids, field):
-        raise Hold("it is inside a marked content sequence, with text before and after it")
+        raise Inside(mcids)
     other = right if after else None
     return Place(mcids, after, under=False, other=None if other is None else other.mcid)
+
+
+def cut_point(sequence: Sequence[Glyph], field: Rect) -> int:
+    """How many characters of a sequence (in content order) are read before the field: those
+    left of its centre on its line, those above, and blanks and underscores under it. 0 or
+    ``len(sequence)`` means the sequence does not need cutting."""
+    sides = [
+        None if g.blank else -1 if inside(g, [field]) and g.text == "_" else _side(g, field)
+        for g in sequence
+    ]
+    cut = next((i for i, side in enumerate(sides) if side == 1), len(sequence))
+    while cut < len(sequence):
+        g = sequence[cut]
+        if not (g.blank or (g.text == "_" and cut and sequence[cut - 1].text == "_")):
+            break
+        cut += 1
+    if -1 in sides[cut:]:
+        raise Hold("the text around it is not drawn in reading order")
+    if 0 < cut < len(sequence):
+        a, b = sequence[cut - 1], sequence[cut]
+        both = a.text.isalnum() and b.text.isalnum()
+        if both and a.box and b.box and same_line(a.box, field) and b.box[0] - a.box[2] < 1:
+            raise Hold("it lies over the middle of a word")
+    return cut
 
 
 def in_reading_order(fields: dict[Any, Rect]) -> list[Any]:

@@ -8,7 +8,7 @@ PDF/UA-1 wants every visible form field inside a `Form` element (7.18.4-1), and 
 
 ## Decision
 
-A pass `form-struct`, after `link-struct`, with the same preconditions: a tagged document, a `/ParentTree` that reads completely, a `/RoleMap` that leaves `/Form` alone. The shared tree code moved from `link-struct` to `_structtree`; `link-struct` behaves as before. No page content, field data or `/Tabs` is written, so pages render as before. Hidden fields and fields outside the crop box are left alone.
+A pass `form-struct`, after `link-struct`, with the same preconditions: a tagged document, a `/ParentTree` that reads completely, a `/RoleMap` that leaves `/Form` alone. The shared tree code moved from `link-struct` to `_structtree`; `link-struct` behaves as before. No field data or `/Tabs` is written, and page content only to cut a run of text at a field, so pages render as before. Hidden fields and fields outside the crop box are left alone.
 
 It does five things, in this order.
 
@@ -29,7 +29,7 @@ The page has to show where it is read. Glyph positions and MCIDs come from pdfmi
 
 The field is reported and left out when the page does not settle it:
 
-- the same marked content has text before and after the field, so the place is inside a sequence;
+- the same marked content has text before and after the field and cannot be cut (see below);
 - no text on its line;
 - a field already in the tree lies between it and the text;
 - the text is untagged, or belongs to more than one element;
@@ -52,6 +52,17 @@ The files with this shape (Word exports) have on the `Form` an empty `/T` and a 
 ### Empty Form elements
 
 When every field of the document is in the tree, a `Form` with no `/K`, no `/Alt`, `/ActualText`, `/E` or title, and not named by the `/ParentTree`, stands for nothing. It is removed, and its `/ID` leaves the `/IDTree`. While a field is missing, empty elements stay, because one of them may be its place.
+
+## A field inside a run of text
+
+"Name ____ Date ____" is often one marked-content sequence, so there is no place in the tree between "Name" and "Date". The sequence is cut in the page content: `EMC` and a new `BDC` with the same tag, the same properties and the next free MCID. The element lists the parts in order, with the `Form` between them, and the page's `/ParentTree` array gets the new MCIDs. This is the only thing the pass writes into a page.
+
+- Characters left of the field's centre on its line, and all lines above, stay before it, as do blanks and underscores under it. The rest goes after. If the page does not draw them in that order, or the cut would fall inside a word, the field is held.
+- A cut between two text-showing operators only adds marked content. A cut inside a `Tj` or `TJ` writes it as two operators that show the same bytes one after the other; this needs a simple font or `Identity-H`/`V`, so that a character is a known number of bytes. `'` and `"` are not cut.
+- Exports from Word and Acrobat often open the sequence before `BT` and close it after painting the lines, `BDC BT .. ET re f EMC`, and a sequence may not cross a text object. Then each text object gets its own sequence inside it, and each stretch of painting between them one of its own, all listed in the same element in order.
+- Held: replacement text (`/ActualText`, `/Alt`, `/E`) on the sequence or the element, other marked content or XObjects inside it, a content stream shared with another page, a place where `q`/`Q` do not balance, and a page on which pdfminer and the content do not count the same characters.
+
+In the 10 corpus files with a cut, 14 pages were rewritten. All render pixel for pixel as before (pdftoppm, 100 dpi), and `pdftotext` (with and without `-layout`) and pdfminer extract the same text.
 
 ## How far the text may be
 
