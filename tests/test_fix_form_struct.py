@@ -224,3 +224,51 @@ def test_elements_move_out_of_a_form(tmp_path: Path) -> None:
     assert pdf.Root.StructTreeRoot.K[0].K[2].P.objgen == pdf.Root.StructTreeRoot.K[0].objgen
     assert_entries_agree(pdf)
     again(pdf, tmp_path)
+
+
+# ---- case 3: the field's element is not a Form
+
+
+def listed_in(doc: StructDoc, parent: Any, key: int) -> pikepdf.Object:
+    annot = widget(doc, [100, 690, 200, 712], key=key)
+    parent.K = Array([0, doc.objr(annot)])
+    entry(doc, key, parent)
+    return annot
+
+
+def test_a_paragraph_parent_gets_a_form(tmp_path: Path) -> None:
+    doc = StructDoc(TEXT, [0, 1])
+    listed_in(doc, doc.elems[0], 1)
+    res, pdf = run(doc, tmp_path)
+    assert shape(pdf.Root.StructTreeRoot.K[0].K[0]) == ["P", 0, ["Form", "@field0"]]
+    assert_entries_agree(pdf)
+    assert [c.message for c in res.changes] == ["Put 1 form field(s) inside a Form element."]
+    again(pdf, tmp_path)
+
+
+def test_a_field_listed_in_a_table_is_held(tmp_path: Path) -> None:
+    doc = StructDoc(TEXT, [0, 1], tags=["TR", "P"])
+    listed_in(doc, doc.elems[0], 1)
+    res, _ = run(doc, tmp_path)
+    assert not res.changes and "a TR element" in res.pending[0].message
+
+
+def test_the_entry_follows_the_form_that_holds_the_field(tmp_path: Path) -> None:
+    doc = StructDoc(TEXT, [0, 1])
+    annot = listed_in(doc, doc.elems[0], 1)
+    form(doc, doc.doc, [doc.objr(annot)])
+    res, pdf = run(doc, tmp_path)
+    assert entries(pdf)[1].objgen == pdf.Root.StructTreeRoot.K[0].K[2].objgen
+    assert [c.message for c in res.changes] == [
+        "Repaired the structure tree entry of 1 form field(s)."
+    ]
+    assert_entries_agree(pdf)
+    again(pdf, tmp_path)
+
+
+def test_hidden_and_off_page_fields_need_no_tag(tmp_path: Path) -> None:
+    doc = StructDoc(TEXT, [0, 1])
+    widget(doc, [100, 90, 200, 112], flags=2)
+    widget(doc, [900, 90, 950, 112])
+    res, _ = run(doc, tmp_path)
+    assert not res.changes and not res.pending

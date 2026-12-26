@@ -9,6 +9,7 @@ import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes._content import MAX_TREE_NODES, ScanLimit
+from pdfremedy.fixes._linktext import annotation_rect
 from pdfremedy.fixes._structtree import (
     ParentTreeEditor,
     TreeUnreadable,
@@ -19,16 +20,22 @@ from pdfremedy.fixes._structtree import (
     read_parent_tree,
     resolve_role,
 )
-from pdfremedy.fixes._util import get, is_dict, struct_root
+from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
 
 MAX_ANNOTS = 200_000  # per document
 _FORM = "/Form"
 _DESCRIBED = ("/Alt", "/ActualText", "/E")
 # where a run of text taken out of a Form becomes a paragraph, not a span
 _GROUPING = ("/Document", "/Part", "/Art", "/Sect", "/Div")
+# a Form directly inside one of these would break the structure of a table or a list
+_NO_FORM = ("/Table", "/TR", "/THead", "/TBody", "/TFoot", "/L", "/LI")
+HIDDEN = 2  # annotation flag bit 2
 
+WRAPPED, REPAIRED = "wrapped", "repaired"
 SPLIT, UNWRAPPED = "split", "unwrapped"
 _DONE = {
+    WRAPPED: "Put {n} form field(s) inside a Form element.",
+    REPAIRED: "Repaired the structure tree entry of {n} form field(s).",
     SPLIT: "Gave {n} form field(s) that shared a Form element their own one.",
     UNWRAPPED: "Moved text and other content out of {n} Form element(s), in the same order.",
 }
@@ -39,6 +46,27 @@ class _Widget:
     annot: Any
     page: int  # 1-based
     page_obj: Any
+
+    def visible(self) -> bool:
+        """False for hidden fields and fields wholly outside the crop box, which need no tag."""
+        flags = plain_int(get(self.annot, "/F"))
+        if flags is not None and flags & HIDDEN:
+            return False
+        rect = annotation_rect(self.annot)
+        box = _box(inherited(self.page_obj, "/CropBox")) or _box(
+            inherited(self.page_obj, "/MediaBox")
+        )
+        if rect is None or box is None:
+            return True
+        return rect[0] < box[2] and rect[2] > box[0] and rect[1] < box[3] and rect[3] > box[1]
+
+
+def _box(raw: Any) -> tuple[float, float, float, float] | None:
+    try:
+        a, b, c, d = (float(v) for v in raw)
+    except Exception:
+        return None
+    return min(a, c), min(b, d), max(a, c), max(b, d)
 
 
 _FIELD, _CONTENT, _ELEMENT, _OTHER = "field", "content", "element", "other"
@@ -103,6 +131,7 @@ class _Tree:
 
     def __init__(self, root: Any) -> None:
         self.elements: list[tuple[Any, Any]] = []  # (element, parent), in document order
+        self.holders: dict[tuple[int, int], list[Any]] = {}  # annotation: elements naming it
         seen: set[tuple[int, int]] = set()
         stack: list[tuple[Any, Any]] = [(k, root) for k in reversed(kids_of(root))]
         nodes = 0
@@ -121,6 +150,10 @@ class _Tree:
             self.elements.append((elem, parent))
             kids = kids_of(elem)
             nodes += len(kids)
+            for kid in kids:
+                target = _objr_target(kid)
+                if target is not None:
+                    self.holders.setdefault(target, []).append(elem)
             stack.extend((k, elem) for k in reversed(kids))
 
 
@@ -149,6 +182,7 @@ class FormStructPass:
             report.hold(0, str(exc), len(widgets))
             return report.result()
         state = _State(pdf, root, tree_dict, entries, roles, widgets, report)
+        state.tag_listed(tree)
         state.split_forms(tree)
         state.finish()
         return report.result()
@@ -192,12 +226,66 @@ class _State(ParentTreeEditor):
         """Make the widget's /ParentTree entry name ``elem``, if it named ``old`` or nothing."""
         key = plain_int(get(widget.annot, "/StructParent"))
         entry = None if key is None else self.entries.get(key)
-        if entry is not None and not (is_dict(entry) and entry.objgen == old.objgen):
-            return
+        if entry is None or (is_dict(entry) and entry.objgen == old.objgen):
+            self._set_widget_entry(widget, elem)
+
+    # ---- a field whose element is not a Form
+
+    def tag_listed(self, tree: _Tree) -> list[_Widget]:
+        """Fix the fields the tree already names, and return the visible ones it does not."""
+        loose: list[_Widget] = []
+        for og, widget in self.widgets.items():
+            if not widget.visible():
+                continue
+            key = plain_int(get(widget.annot, "/StructParent"))
+            entry = None if key is None else self.entries.get(key)
+            if is_dict(entry) and element_role(entry, self.roles) == _FORM:
+                continue
+            holders = {h.objgen: h for h in tree.holders.get(og, [])}
+            forms = [h for h in holders.values() if element_role(h, self.roles) == _FORM]
+            if entry is None and not holders:
+                loose.append(widget)
+            elif entry is not None and not is_dict(entry):
+                self.report.hold(widget.page, "its /ParentTree entry is not a structure element")
+            elif len(forms) > 1:
+                self.report.hold(widget.page, "several Form elements name it")
+            elif forms:
+                self._set_widget_entry(widget, forms[0])
+                self.report.did(widget.page, REPAIRED)
+            elif entry is not None:
+                if entry.objgen in holders:
+                    self._wrap(widget, holders[entry.objgen])
+                else:
+                    self.report.hold(widget.page, "its /ParentTree element does not name it")
+            elif len(holders) == 1:
+                self._wrap(widget, next(iter(holders.values())))
+            else:
+                self.report.hold(widget.page, "several elements name it")
+        return loose
+
+    def _set_widget_entry(self, widget: _Widget, elem: Any) -> None:
+        key = plain_int(get(widget.annot, "/StructParent"))
         if key is None or key < 0:
             key = self.new_key()
             widget.annot.StructParent = key
         self.set_entry(key, elem)
+
+    def _wrap(self, widget: _Widget, parent: Any) -> None:
+        """A new Form takes the place of the field's /OBJR in ``parent``."""
+        role = element_role(parent, self.roles)
+        if role is None or parent.objgen == (0, 0):
+            self.report.hold(widget.page, "the element that names it cannot hold a Form")
+            return
+        if role in _NO_FORM:
+            self.report.hold(widget.page, f"it is listed directly in a {role[1:]} element")
+            return
+        items = kids_of(parent)
+        at = next(i for i, k in enumerate(items) if _objr_target(k) == widget.annot.objgen)
+        elem = self._new_element(_FORM, parent, [items[at]], widget.page_obj)
+        items[at] = elem
+        parent.K = pikepdf.Array(items)
+        self._set_widget_entry(widget, elem)
+        self.report.did(widget.page, WRAPPED)
 
     def split_forms(self, tree: _Tree) -> None:
         # children first, so that a parent moves what its Form children became
