@@ -216,3 +216,18 @@ def test_fonts(tmp_path: Path) -> None:
     out = tmp_path / "out.pdf"
     fix(src, ["fonts"], out)
     assert not {r for r in failed_rules(out) if r.startswith("7.21")}
+
+
+def test_heading_levels(tmp_path: Path) -> None:
+    content = "\n".join(tagged_at(i, 72, 700 - 30 * i, f"Heading {i}") for i in range(3))
+    pdf = tagged_pdf([content], [[0, 1, 2]])
+    root = pdf.Root.StructTreeRoot
+    for elem, kind in zip(root.K[0].K, ["/H2", "/Sub", "/H4"], strict=True):
+        elem.S = Name(kind)
+    root.RoleMap = Dictionary(Sub=Name.H4)
+    src = save(pdf, tmp_path / "doc.pdf")
+    assert "7.4.2-1" in failed_rules(src)
+    before = failed_rules(src)
+    out = tmp_path / "out.pdf"
+    fix(src, ["heading-levels"], out)
+    assert failed_rules(out) == before - {"7.4.2-1"}

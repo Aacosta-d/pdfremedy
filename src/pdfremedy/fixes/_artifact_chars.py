@@ -15,11 +15,12 @@ from typing import Any
 
 from pdfminer.converter import PDFPageAggregator
 from pdfminer.layout import LTChar
-from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
+from pdfminer.pdfinterp import PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfminer.psparser import PSLiteral
 
 from pdfremedy.fixes._artifact_shapes import over
+from pdfremedy.fixes._fasttokens import FastInterpreter
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
 
 MAX_CHARS_PER_PAGE = 50_000
@@ -192,7 +193,7 @@ def iter_chars(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageCha
         return
     rsrc = PDFResourceManager()
     device = _Recorder(rsrc)
-    interp = PDFPageInterpreter(rsrc, device)
+    interp = FastInterpreter(rsrc, device)
     last = max(pages)
     try:
         with path.open("rb") as fh:

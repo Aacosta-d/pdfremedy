@@ -19,21 +19,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pdfminer import settings
 from pdfminer.converter import PDFPageAggregator
 from pdfminer.layout import LTChar
-from pdfminer.pdfinterp import (
-    PDFContentParser,
-    PDFInterpreterError,
-    PDFPageInterpreter,
-    PDFResourceManager,
-)
+from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdftypes import resolve1, stream_value
-from pdfminer.psexceptions import PSEOF
-from pdfminer.psparser import PSKeyword, keyword_name
 
 from pdfremedy.fixes._artifact_chars import MAX_CHARS_PER_PAGE
+from pdfremedy.fixes._fasttokens import FastInterpreter
 
 MAX_CHARS_PER_DOCUMENT = 3_000_000  # pdfminer needs about 50 us a character
 _SHOW = frozenset({"Tj", "TJ", "'", '"'})
@@ -175,7 +168,7 @@ class _Recorder(PDFPageAggregator):
         return adv
 
 
-class _Interpreter(PDFPageInterpreter):
+class _Interpreter(FastInterpreter):
     """Counts the operators of the page's own content (not of forms) and tells the device
     which one is running."""
 
@@ -200,7 +193,7 @@ class _Interpreter(PDFPageInterpreter):
         super().process_page(page)
 
     def execute(self, streams: Any) -> None:
-        # The loop of PDFPageInterpreter.execute, with the operator count added.
+        # only this interpreter's own forms count as circular
         valid: list[Any] = []
         mine: list[int] = []
         for obj in streams:
@@ -211,42 +204,18 @@ class _Interpreter(PDFPageInterpreter):
             mine.append(stream.objid)
         self.active.update(mine)
         try:
-            self._run(valid)
+            self.run_streams(valid)
         finally:
             self.active.difference_update(mine)
 
-    def _run(self, valid: list[Any]) -> None:
-        try:
-            parser = PDFContentParser(valid)
-        except PSEOF:
-            return
+    def run_operator(self, name: str) -> None:
         device: Any = self.device
-        while True:
-            try:
-                (_, obj) = parser.nextobject()
-            except PSEOF:
-                break
-            if not isinstance(obj, PSKeyword):
-                self.push(obj)
-                continue
-            name = keyword_name(obj)
-            if not self.nested:
-                self.names.append(name)
-                device.op = len(self.names) - 1
-            if name in _SHOW:
-                device.render = int(self.textstate.render)
-            method = "do_" + name.replace("*", "_a").replace('"', "_w").replace("'", "_q")
-            if hasattr(self, method):
-                func = getattr(self, method)
-                nargs = func.__code__.co_argcount - 1
-                if nargs:
-                    args = self.pop(nargs)
-                    if len(args) == nargs:
-                        func(*args)
-                else:
-                    func()
-            elif settings.STRICT:
-                raise PDFInterpreterError(f"Unknown operator: {name!r}")
+        if not self.nested:
+            self.names.append(name)
+            device.op = len(self.names) - 1
+        if name in _SHOW:
+            device.render = int(self.textstate.render)
+        super().run_operator(name)
 
 
 def read_pages(path: Path, wanted: dict[int, int]) -> Iterator[tuple[int, PageRead | str]]:

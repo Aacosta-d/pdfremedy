@@ -6,7 +6,7 @@ what can be decided without guessing, and asks a person about the rest in a form
 It targets PDF/UA-1, the ISO standard for accessible PDF. There is no AI and no upload: your files
 stay on your computer.
 
-**81 of 333 real PDFs from 41 US public universities pass every automated PDF/UA-1 check after
+**82 of 333 real PDFs from 41 US public universities pass every automated PDF/UA-1 check after
 `pdfremedy fix` (with veraPDF installed). Before, 2 did.** No text changed or moved out of place. In
 files that did not include their fonts, letter shapes can change slightly.
 
@@ -83,18 +83,19 @@ Run on 333 PDFs with no options given and no answers from a person:
 
 | PDFs | Before | After |
 |---|---|---|
-| **Pass every automated PDF/UA-1 check** | **2** | **81** |
+| **Pass every automated PDF/UA-1 check** | **2** | **82** |
 | Links with no description | 170 | 9 |
 | Text in an unknown language | 71 | 9 |
-| No title in the form the standard asks for | 160 | 82 |
+| No title in the form the standard asks for | 160 | 81 |
 | Content neither tagged nor marked as decoration | 218 | 109 |
 | Font lists (`CIDSet`) that do not match the font | 159 | 0 |
 | Table headers with no scope | 22 | 14 |
 | Fonts missing from the file | 111 | 4 |
+| Skipped heading levels | 36 | 25 |
 
 302 of the 333 files improved. In no file did the look, the text or the tag structure get worse, and
 no rule failed more often. The look is compared pixel by pixel; where fonts were added, with the
-original plus only those fonts. 65 more files are held back only by a title or picture descriptions,
+original plus only those fonts. 68 more files are held back only by a title or picture descriptions,
 which is what the form asks for. The rest mostly need tags, or table and heading repairs that
 pdfremedy does not do.
 
@@ -108,8 +109,9 @@ The data of each run is in [bench/results](bench/results/).
 
 Passing the automated checks does not make a file accessible, and pdfremedy does not claim WCAG or
 ADA compliance. A person still has to check the reading order, the tables and whether each
-description says the right thing. It does not embed missing fonts other than the standard ones above,
-fix heading levels or repair irregular tables. Signed and password-protected files are rejected.
+description says the right thing. It does not embed missing fonts other than the standard ones above
+or repair irregular tables. It renumbers headings only when a document never uses some level (H2 and
+H3 with no H1, say); other skipped levels stay. Signed and password-protected files are rejected.
 
 ## More
 
@@ -119,4 +121,5 @@ fix heading levels or repair irregular tables. Signed and password-protected fil
 - [Security](SECURITY.md): how it handles hostile files
 
 Apache-2.0. See [LICENSE](LICENSE). The fonts in `src/pdfremedy/fonts/` are subsets of Liberation
-(SIL OFL 1.1) and Foxit Dingbats (BSD), with their licences next to them.
+(SIL OFL 1.1) and Foxit Dingbats (BSD), with their licences next to them. The screens and reports use
+Atkinson Hyperlegible Next (SIL OFL 1.1), made for readers with low vision.

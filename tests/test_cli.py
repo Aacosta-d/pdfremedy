@@ -129,16 +129,16 @@ def test_check_groups_rules_into_fixable_and_the_rest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src = english_pdf(tmp_path)
-    monkeypatch.setenv(verapdf.ENV_VAR, fake_vera(tmp_path, {"7.2-34": 3, "7.4.2-1": 5}))
+    monkeypatch.setenv(verapdf.ENV_VAR, fake_vera(tmp_path, {"7.2-34": 3, "7.4.4-1": 5}))
     r = invoke("check", src)
     out = r.output
     assert "veraPDF 9.9.9: 8 failed checks in 2 rules" in out
     assert out.index("pdfremedy can fix") < out.index("7.2-34") < out.index("needs a person")
-    assert out.index("needs a person") < out.index("7.4.2-1")
+    assert out.index("needs a person") < out.index("7.4.4-1")
     assert "description of 7.2-34" in out
     data = json.loads(invoke("check", src, "--json").stdout)
     assert data["verapdf"]["fixable_rules"] == ["7.2-34"]
-    assert data["verapdf"]["other_rules"] == ["7.4.2-1"]
+    assert data["verapdf"]["other_rules"] == ["7.4.4-1"]
 
 
 class DonePass:
