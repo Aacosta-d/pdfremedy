@@ -17,6 +17,7 @@ from pdfremedy.fixes.link_contents import LinkContentsPass
 from pdfremedy.fixes.link_struct import LinkStructPass
 from pdfremedy.fixes.list_items import ListItemsPass
 from pdfremedy.fixes.marked import MarkedPass
+from pdfremedy.fixes.row_graphics import RowGraphicsPass
 from pdfremedy.fixes.table_scope import TableScopePass
 from pdfremedy.fixes.table_span import TableSpanPass
 from pdfremedy.fixes.tabs_order import TabsOrderPass
@@ -38,6 +39,8 @@ REGISTRY: dict[str, Callable[[], Pass]] = {
     LinkStructPass.name: LinkStructPass,
     FieldNamesPass.name: FieldNamesPass,
     ListItemsPass.name: ListItemsPass,
+    # before table-span, which leaves a table with something else in a row alone
+    RowGraphicsPass.name: RowGraphicsPass,
     TableSpanPass.name: TableSpanPass,
     TableScopePass.name: TableScopePass,
     ArtifactsGraphicsPass.name: ArtifactsGraphicsPass,

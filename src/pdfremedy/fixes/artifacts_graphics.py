@@ -158,6 +158,13 @@ def _rewrite(instructions: list[Any], decorative: list[Span]) -> bytes:
     return pikepdf.unparse_content_stream(out)
 
 
+def set_content(pdf: pikepdf.Pdf, index: int, data: bytes) -> None:
+    """Give page ``index`` one new compressed content stream."""
+    stream = pdf.make_stream(zlib.compress(data, 9))
+    stream["/Filter"] = pikepdf.Name.FlateDecode
+    pdf.pages[index].obj["/Contents"] = stream
+
+
 def _describe(
     counts: Counts,
     rects_no_text: int,
@@ -229,10 +236,7 @@ class ArtifactsGraphicsPass:
                 # parsed again rather than kept from the analysis: holding every page's
                 # instructions at once takes gigabytes on a document of a few thousand pages
                 instructions = list(pikepdf.parse_content_stream(pdf.pages[p.index]))
-                data = zlib.compress(_rewrite(instructions, p.decorative), 9)
-                stream = pdf.make_stream(data)
-                stream["/Filter"] = pikepdf.Name.FlateDecode
-                pdf.pages[p.index].obj["/Contents"] = stream
+                set_content(pdf, p.index, _rewrite(instructions, p.decorative))
                 n = len(p.decorative)
                 changes.append(Note(f"Marked {n} decorative path(s) as artifacts.", p.index + 1))
             total.add(p.scan.counts)
