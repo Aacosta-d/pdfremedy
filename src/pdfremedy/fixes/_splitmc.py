@@ -36,6 +36,16 @@ class _Sequence:
     level: list[bool]  # for start < i <= end: may instruction i be preceded by EMC BDC
 
 
+@dataclass
+class _Open:
+    """A sequence being read."""
+
+    mcid: int
+    sequence: _Sequence
+    at: tuple[int, bool]
+    low: bool = False
+
+
 def _name(instr: Any) -> str:
     if isinstance(instr, pikepdf.ContentStreamInlineImage):
         return "BI"
@@ -56,12 +66,6 @@ def _properties(instr: Any, resources: Any) -> dict[str, Any] | None:
 def _mcid(props: dict[str, Any] | None) -> int | None:
     value = None if props is None else props.get("/MCID")
     return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def used_mcids(instructions: list[Any], resources: Any) -> int:
-    """One more than the highest MCID the content names."""
-    found = [_mcid(_properties(i, resources)) for i in instructions]
-    return max((m + 1 for m in found if m is not None), default=0)
 
 
 def _width(font: Any) -> int | None:
@@ -86,60 +90,121 @@ def _strings(instr: Any) -> list[bytes]:
     return [bytes(x) for x in items if isinstance(x, pikepdf.String)]
 
 
-def _read(instructions: list[Any], resources: Any, mcid: int) -> _Sequence:
-    starts = [i for i, x in enumerate(instructions) if _mcid(_properties(x, resources)) == mcid]
-    if len(starts) != 1:
-        raise Unsplittable("its marked content is not on the page exactly once")
-    start = starts[0]
-    q = 0
-    in_text = in_path = False
-    width: int | None = None
-    saved: list[int | None] = []
-    at: tuple[int, bool] | None = None
-    low = False
-    shows: list[tuple[int, int, int]] = []
-    level: list[bool] = []
-    for i, instr in enumerate(instructions):
-        name = _name(instr)
-        if at is not None:
-            level.append((q, in_text) == at and not in_path and not low)
-            if name == "EMC":
-                props = _properties(instructions[start], resources) or {}
-                return _Sequence(
-                    instructions[start].operands[0], props, start, i, shows, at[1], level
-                )
-            if name in ("BDC", "BMC", "Do", "BI"):
-                raise Unsplittable("its marked content holds other content than text")
-        if i == start:
-            at = (q, in_text)
-        if name == "q":
-            saved.append(width)
-            q += 1
-        elif name == "Q":
-            q -= 1
-            width = saved.pop() if saved else None
-        elif name == "BT":
-            in_text = True
-        elif name == "ET":
-            in_text = False
-        elif name == "Tf" and instr.operands:
-            width = _width(get(get(resources, "/Font"), str(instr.operands[0])))
-        elif name == "gs" and instr.operands:
-            state = get(get(resources, "/ExtGState"), str(instr.operands[0]))
-            if get(state, "/Font") is not None:
-                width = None
-        elif name in _PATH:
-            in_path = True
-        elif name in _PAINT:
-            in_path = False
-        if at is not None and i > start:
-            low = low or q < at[0] or (at[1] and not in_text)
-            if name in _SHOW:
-                data = _strings(instr)
-                if width is None or any(len(s) % width for s in data):
-                    raise Unsplittable("its font does not show where one character ends")
-                shows.append((i, sum(len(s) for s in data) // width, width))
-    raise Unsplittable("its marked content is never closed")
+class PageContent:
+    """The instructions of a page, read once, and the cuts to make in them."""
+
+    def __init__(self, instructions: list[Any], resources: Any) -> None:
+        self.instructions = instructions
+        self.next_free = 0
+        """One more than the highest MCID the content names."""
+        self.sequences = 0
+        """How many marked-content sequences have an MCID."""
+        self._starts: dict[int, int] = {}
+        self._found: dict[int, _Sequence | str] = {}
+        self._before: dict[int, list[Any]] = {}
+        self._instead: dict[int, list[Any]] = {}
+        self._dropped: set[int] = set()
+        self._read(resources)
+
+    def _read(self, resources: Any) -> None:
+        q = 0
+        in_text = in_path = False
+        width: int | None = None
+        saved: list[int | None] = []
+        open_: _Open | None = None
+        for i, instr in enumerate(self.instructions):
+            name = _name(instr)
+            if open_ is not None:
+                seq = open_.sequence
+                seq.level.append((q, in_text) == open_.at and not in_path and not open_.low)
+                if name == "EMC":
+                    seq.end = i
+                    self._found[open_.mcid] = seq
+                    open_ = None
+                elif name in ("BDC", "BMC", "Do", "BI"):
+                    self._found[open_.mcid] = "its marked content holds other content than text"
+                    open_ = None
+            if open_ is None and name == "BDC":
+                props = _properties(instr, resources)
+                mcid = _mcid(props)
+                if mcid is not None and props is not None:
+                    self.sequences += 1
+                    self.next_free = max(self.next_free, mcid + 1)
+                    self._starts[mcid] = self._starts.get(mcid, 0) + 1
+                    seq = _Sequence(instr.operands[0], props, i, i, [], in_text, [])
+                    open_ = _Open(mcid, seq, (q, in_text))
+            if name == "q":
+                saved.append(width)
+                q += 1
+            elif name == "Q":
+                q -= 1
+                width = saved.pop() if saved else None
+            elif name == "BT":
+                in_text = True
+            elif name == "ET":
+                in_text = False
+            elif name == "Tf" and instr.operands:
+                width = _width(get(get(resources, "/Font"), str(instr.operands[0])))
+            elif name == "gs" and instr.operands:
+                state = get(get(resources, "/ExtGState"), str(instr.operands[0]))
+                if get(state, "/Font") is not None:
+                    width = None
+            elif name in _PATH:
+                in_path = True
+            elif name in _PAINT:
+                in_path = False
+            if open_ is not None and i > open_.sequence.start:
+                open_.low = open_.low or q < open_.at[0] or (open_.at[1] and not in_text)
+                if name in _SHOW:
+                    data = _strings(instr)
+                    if width is None or any(len(s) % width for s in data):
+                        reason = "its font does not show where one character ends"
+                        self._found[open_.mcid] = reason
+                        open_ = None
+                    else:
+                        count = sum(len(s) for s in data) // width
+                        open_.sequence.shows.append((i, count, width))
+        if open_ is not None:
+            self._found[open_.mcid] = "its marked content is never closed"
+
+    def split(
+        self, mcid: int, cuts: list[int], characters: int, first_new: int
+    ) -> list[tuple[int, int]]:
+        """Cut the sequence ``mcid`` before its characters ``cuts`` (ascending, each in
+        ``1 .. characters - 1``) and return its parts in order as ``(MCID, characters)``:
+        the first keeps ``mcid``, the others are numbered from ``first_new``.
+        ``characters`` is how many characters the text reader found in it."""
+        if self._starts.get(mcid) != 1:
+            raise Unsplittable("its marked content is not on the page exactly once")
+        seq = self._found[mcid]
+        if isinstance(seq, str):
+            raise Unsplittable(seq)
+        if any(key in seq.props for key in _REPLACEMENT):
+            raise Unsplittable("its marked content has replacement text")
+        if sum(n for _, n, _ in seq.shows) != characters:
+            raise Unsplittable("the characters of its marked content cannot be told apart")
+        builder = _Builder(self.instructions, seq, cuts, mcid, first_new)
+        try:
+            builder.in_place()
+        except Unsplittable:
+            if seq.in_text:
+                raise
+            builder = _Builder(self.instructions, seq, cuts, mcid, first_new)
+            builder.by_text_objects()
+        # sequences do not overlap, so neither do their edits
+        self._before.update(builder.before)
+        self._instead.update(builder.instead)
+        self._dropped |= builder.dropped
+        return builder.parts()
+
+    def written(self) -> list[Any]:
+        """The instructions with every cut made."""
+        out: list[Any] = []
+        for i, instr in enumerate(self.instructions):
+            out += self._before.get(i, [])
+            if i not in self._dropped:
+                out += self._instead.get(i, [instr])
+        return out
 
 
 def _closing() -> Any:
@@ -183,34 +248,6 @@ def _opening(seq: _Sequence, mcid: int) -> Any:
     return pikepdf.ContentStreamInstruction([seq.tag, props], pikepdf.Operator("BDC"))
 
 
-def split(
-    instructions: list[Any],
-    resources: Any,
-    mcid: int,
-    cuts: list[int],
-    characters: int,
-    first_new: int,
-) -> tuple[list[Any], list[tuple[int, int]]]:
-    """``instructions`` with the sequence ``mcid`` cut before its characters ``cuts``
-    (ascending, each in ``1 .. characters - 1``), and its parts in order as
-    ``(MCID, characters)``: the first keeps ``mcid``, the others are numbered from
-    ``first_new``. ``characters`` is how many characters the text reader found in it."""
-    seq = _read(instructions, resources, mcid)
-    if any(key in seq.props for key in _REPLACEMENT):
-        raise Unsplittable("its marked content has replacement text")
-    if sum(n for _, n, _ in seq.shows) != characters:
-        raise Unsplittable("the characters of its marked content cannot be told apart")
-    builder = _Builder(instructions, seq, cuts, mcid, first_new)
-    try:
-        builder.in_place()
-    except Unsplittable:
-        if seq.in_text:
-            raise
-        builder = _Builder(instructions, seq, cuts, mcid, first_new)
-        builder.by_text_objects()
-    return builder.result()
-
-
 class _Builder:
     """Collects what goes before each instruction, and what takes its place."""
 
@@ -233,13 +270,8 @@ class _Builder:
         self.dropped: set[int] = set()
         self.done = 0
 
-    def result(self) -> tuple[list[Any], list[tuple[int, int]]]:
-        out: list[Any] = []
-        for i, instr in enumerate(self.instructions):
-            out += self.before.get(i, [])
-            if i not in self.dropped:
-                out += self.instead.get(i, [instr])
-        return out, list(zip(self.ids, self.counts, strict=True))
+    def parts(self) -> list[tuple[int, int]]:
+        return list(zip(self.ids, self.counts, strict=True))
 
     def _new_part(self) -> list[Any]:
         """Close the open sequence and open the next one."""
@@ -357,14 +389,10 @@ class _Builder:
         self.before.setdefault(gap[high] + 1, []).insert(0, _closing())
 
 
-def renumber(glyphs: list[Glyph], mcid: int, parts: list[tuple[int, int]]) -> list[Glyph]:
-    """``glyphs`` as they are read after :func:`split`."""
-    ids = [new for new, count in parts for _ in range(count)]
-    out: list[Glyph] = []
-    seen = 0
-    for glyph in glyphs:
-        if glyph.mcid == mcid:
-            glyph = replace(glyph, mcid=ids[seen])
-            seen += 1
-        out.append(glyph)
-    return out
+def renumber(glyphs: list[Glyph], cut: dict[int, list[tuple[int, int]]]) -> list[Glyph]:
+    """``glyphs`` as they are read after the sequences in ``cut`` were cut into their parts."""
+    ids = {
+        mcid: iter([new for new, count in parts for _ in range(count)])
+        for mcid, parts in cut.items()
+    }
+    return [replace(g, mcid=next(ids[g.mcid])) if g.mcid in ids else g for g in glyphs]

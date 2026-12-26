@@ -30,6 +30,8 @@ from pdfremedy.fixes._util import MAX_DEPTH, get, inherited, is_dict, struct_roo
 
 MAX_ANNOTS = 200_000  # per document
 MAX_CELL_NODES = 10_000
+MAX_MCID = 100_000  # a page cut further than this is not believable
+MCID_MARGIN = 64  # unused numbers a page may have below the new ones
 MAX_FIELDS = 10_000  # per document
 MAX_COMPARISONS = 20_000_000  # fields to place times characters on their pages
 _FORM = "/Form"
@@ -278,6 +280,25 @@ def _mcid_order(root: Any, page_og: tuple[int, int]) -> dict[int, int]:
     return order
 
 
+def _marked_on(
+    item: Any, page_og: tuple[int, int], owner_page: tuple[int, int] | None
+) -> int | None:
+    """The MCID of the page's content that the kid ``item`` of an element is, if it is one."""
+    mcid = plain_int(item)
+    if mcid is None and is_dict(item):
+        mcid = plain_int(get(item, "/MCID"))
+    if mcid is None or not refers_to(item, {mcid}, page_og, owner_page):
+        return None
+    return mcid
+
+
+def _listed_marks(elem: Any, page_og: tuple[int, int]) -> Counter[int]:
+    """How often the element itself lists each MCID of the page."""
+    theirs = own_page(elem)
+    found = (_marked_on(item, page_og, theirs) for item in kids_of(elem))
+    return Counter(m for m in found if m is not None)
+
+
 def _only_blank_replacement(elem: Any) -> bool:
     texts = [value for key in _DESCRIBED if (value := get(elem, key)) is not None]
     return bool(texts) and all(isinstance(v, pikepdf.String) and not str(v).strip() for v in texts)
@@ -311,6 +332,7 @@ class _State(ParentTreeEditor):
         self.boxes: dict[tuple[int, int], Rect] = {}
         self.captions: dict[tuple[int, int], _fieldplace.Caption] = {}
         self.places: dict[tuple[int, int], _fieldplace.Place] = {}
+        self.stream_pages: Counter[tuple[int, int]] | None = None
         self.reasons: dict[tuple[int, int], str] = {}  # why a field's text was not cut
         self.referenced: dict[tuple[int, int], int] = {}  # page: one past its highest MCID
         self.frames: dict[int, _mcidtext.PageGlyphs] = {}
@@ -502,6 +524,10 @@ class _State(ParentTreeEditor):
         visible = [g for g in glyphs if not g.artifact]
         cuts: dict[int, set[int]] = {}
         alone: dict[tuple[int, int], Rect] = {}
+        runs: dict[int, list[_mcidtext.Glyph]] = {}
+        for g in glyphs:
+            if g.mcid is not None:
+                runs.setdefault(g.mcid, []).append(g)
         for og, box in boxes.items():
             try:
                 _fieldplace.locate(box, visible, placed)
@@ -509,7 +535,7 @@ class _State(ParentTreeEditor):
                 alone[og] = box
             except _fieldplace.Inside as why:
                 for mcid in why.mcids:
-                    run = [g for g in glyphs if g.mcid == mcid]
+                    run = runs.get(mcid, [])
                     try:
                         cut = _fieldplace.cut_point(run, box)
                     except _fieldplace.Hold as no:
@@ -539,89 +565,108 @@ class _State(ParentTreeEditor):
         except _splitmc.Unsplittable as no:
             self._cannot_cut(boxes, str(no))
             return glyphs
-        resources = inherited(page.obj, "/Resources")
+        content = _splitmc.PageContent(instructions, inherited(page.obj, "/Resources"))
         page_og = page.obj.objgen
-        next_id = max(
-            len(listed),
-            _splitmc.used_mcids(instructions, resources),
-            self.referenced.get(page_og, 0),
-        )
-        written = instructions
-        done: list[tuple[int, list[tuple[int, int]], Any]] = []
+        next_id = max(len(listed), content.next_free, self.referenced.get(page_og, 0))
+        # the /ParentTree array is padded up to the new MCIDs, so a number in the file must
+        # not decide its size
+        if next_id > min(max(len(listed), content.sequences) + MCID_MARGIN, MAX_MCID):
+            self._cannot_cut(boxes, "the page numbers its marked content too far apart")
+            return glyphs
         uses = Counter(_marks(self.root))
+        places: dict[tuple[int, int], Counter[int]] = {}
+        done: dict[int, list[tuple[int, int]]] = {}
+        owners: dict[int, Any] = {}
+        failed: dict[int, str] = {}
         for mcid, wanted in sorted(cuts.items()):
-            order = sorted(wanted)
             try:
                 owner = self._owner(listed, frozenset((mcid,)))
                 self._can_take_a_form(owner)
                 if any(get(owner, key) is not None for key in _DESCRIBED):
                     raise _fieldplace.Hold("the text beside it has replacement text")
-                theirs = own_page(owner)
-                items = kids_of(owner)
-                here = [i for i, k in enumerate(items) if refers_to(k, {mcid}, page_og, theirs)]
-                if len(here) != 1:
+                if owner.objgen not in places:
+                    places[owner.objgen] = _listed_marks(owner, page_og)
+                if places[owner.objgen][mcid] != 1:
                     raise _fieldplace.Hold("the text there is not listed once in its element")
                 if uses[page_og, mcid] != 1:
                     # a second listing would keep pointing at the first part only
                     raise _fieldplace.Hold("its marked content is listed more than once")
-                characters = sum(g.mcid == mcid for g in glyphs)
-                written, parts = _splitmc.split(
-                    written, resources, mcid, order, characters, next_id
-                )
+                characters = len(runs.get(mcid, ()))
+                parts = content.split(mcid, sorted(wanted), characters, next_id)
             except (_fieldplace.Hold, _splitmc.Unsplittable) as no:
-                for og, box in boxes.items():
-                    if any(g.mcid == mcid and _mcidtext.inside(g, [box]) for g in visible):
-                        self.reasons[og] = str(no)
-                self.reasons.update(dict.fromkeys(self._beside(mcid, boxes, visible), str(no)))
-                for og, found in self.captions.items():
-                    if found.mcid == mcid and found.across:
-                        self.reasons[og] = str(no)
+                failed[mcid] = str(no)
                 continue
-            done.append((mcid, parts, owner))
+            done[mcid] = parts
+            owners[mcid] = owner
             next_id += len(parts) - 1
-        if not done or not self._write(page, instructions, written):
+        self._not_cut(failed, boxes, runs)
+        if not done or not self._write(page, instructions, content.written()):
             return glyphs
-        for mcid, parts, owner in done:
-            items = kids_of(owner)
-            theirs = own_page(owner)
-            at = next(i for i, k in enumerate(items) if refers_to(k, {mcid}, page_og, theirs))
-            new: list[Any] = []
-            for n, _ in parts[1:]:
-                if plain_int(items[at]) is not None:
-                    new.append(n)
-                else:
-                    mcr = pikepdf.Dictionary(dict(items[at].items()))
-                    mcr.MCID = n
-                    new.append(mcr)
-                while len(listed) < n:
-                    listed.append(None)
-                listed.append(owner)
-            items[at + 1 : at + 1] = new
-            owner.K = pikepdf.Array(items)
-            glyphs = _splitmc.renumber(glyphs, mcid, parts)
+        self._list_parts(listed, done, owners, page_og, next_id)
+        for _ in done:
             self.report.did(number, CUT)
-        return glyphs
+        return _splitmc.renumber(glyphs, done)
 
-    def _beside(
-        self, mcid: int, boxes: dict[tuple[int, int], Rect], glyphs: list[_mcidtext.Glyph]
-    ) -> list[tuple[int, int]]:
-        """The fields with characters of ``mcid`` on their line."""
-        return [
-            og
-            for og, box in boxes.items()
-            if any(g.mcid == mcid and g.box and _fieldplace.same_line(g.box, box) for g in glyphs)
-        ]
+    def _list_parts(
+        self,
+        listed: Any,
+        done: dict[int, list[tuple[int, int]]],
+        owners: dict[int, Any],
+        page_og: tuple[int, int],
+        next_id: int,
+    ) -> None:
+        """Put the new parts after the first one in their element and in the /ParentTree."""
+        while len(listed) < next_id:
+            listed.append(None)
+        for mcid, parts in done.items():
+            for n, _ in parts[1:]:
+                listed[n] = owners[mcid]
+        for owner in {o.objgen: o for o in owners.values()}.values():
+            theirs = own_page(owner)
+            items: list[Any] = []
+            for item in kids_of(owner):
+                items.append(item)
+                mcid = _marked_on(item, page_og, theirs)
+                if mcid is None or mcid not in done:
+                    continue
+                for n, _ in done[mcid][1:]:
+                    if plain_int(item) is not None:
+                        items.append(n)
+                    else:
+                        mcr = pikepdf.Dictionary(dict(item.items()))
+                        mcr.MCID = n
+                        items.append(mcr)
+            owner.K = pikepdf.Array(items)
+
+    def _not_cut(
+        self,
+        failed: dict[int, str],
+        boxes: dict[tuple[int, int], Rect],
+        by_mcid: dict[int, list[_mcidtext.Glyph]],
+    ) -> None:
+        """Why the fields under or beside a sequence that was not cut are held."""
+        for mcid, reason in failed.items():
+            run = [g for g in by_mcid.get(mcid, ()) if not g.artifact]
+            for og, box in boxes.items():
+                if any(
+                    _mcidtext.inside(g, [box])
+                    or (g.box is not None and _fieldplace.same_line(g.box, box))
+                    for g in run
+                ):
+                    self.reasons[og] = reason
+        for og, found in self.captions.items():
+            if found.across and found.mcid in failed:
+                self.reasons[og] = failed[found.mcid]
 
     def _cannot_cut(self, boxes: dict[tuple[int, int], Rect], reason: str) -> None:
         self.reasons.update(dict.fromkeys(boxes, reason))
 
     def _content_of(self, page: pikepdf.Page) -> list[Any]:
-        streams = _content_streams(page.obj)
-        others: set[tuple[int, int]] = set()
-        for other in self.pdf.pages:
-            if other.obj.objgen != page.obj.objgen:
-                others.update(_content_streams(other.obj))
-        if others.intersection(streams):
+        if self.stream_pages is None:
+            self.stream_pages = Counter(
+                og for other in self.pdf.pages for og in set(_content_streams(other.obj))
+            )
+        if any(self.stream_pages[og] > 1 for og in _content_streams(page.obj)):
             raise _splitmc.Unsplittable("its page shares its content with another page")
         try:
             return list(pikepdf.parse_content_stream(page))
