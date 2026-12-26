@@ -650,6 +650,19 @@ class _Finder:
         self.groups.setdefault((digest, look), []).append((spot, digest, look))
 
 
+def _cannot_paint_pictures(page: pikepdf.Page) -> bool:
+    """True if the page has no XObject or shading to name, and nothing like an inline image.
+    Parsing a long text page for nothing takes most of the time in a large catalog."""
+    resources = inherited(page.obj, "/Resources")
+    for category in ("/XObject", "/Shading"):
+        found = get(resources, category)
+        if found is not None and not (is_dict(found) and len(found) == 0):
+            return False
+    contents = get(page.obj, "/Contents")
+    streams = list(contents) if isinstance(contents, pikepdf.Array) else [contents]
+    return all(isinstance(s, pikepdf.Stream) and b"BI" not in s.read_bytes() for s in streams)
+
+
 def find_loose(pdf: pikepdf.Pdf, bounds: Bounds) -> Found:
     """Every untagged picture of a tagged document, grouped into questions, in page order.
     Raises :class:`ScanLimit` when there is too much to look at."""
@@ -661,7 +674,8 @@ def find_loose(pdf: pikepdf.Pdf, bounds: Bounds) -> Found:
             finder.found.unread += 1
             continue
         try:
-            finder.page(index, page)
+            if not _cannot_paint_pictures(page):
+                finder.page(index, page)
         except ScanLimit:
             raise
         except Exception:
