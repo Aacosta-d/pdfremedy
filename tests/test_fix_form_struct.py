@@ -489,13 +489,13 @@ def test_too_many_fields_are_reported(tmp_path: Path, monkeypatch: pytest.Monkey
 # ---- two columns
 
 
-def test_the_other_column_does_not_take_a_field(tmp_path: Path) -> None:
+def test_the_caption_wins_over_the_other_column(tmp_path: Path) -> None:
     # left column: a paragraph. Right column: a field with its caption under it.
     content = line(0, 40, "Terms of use") + tagged_at(1, 400, 682, "Signature")
     doc = StructDoc(content, [0, 1])
     field_at(doc, 390, 520)
-    res, _ = run(doc, tmp_path)
-    assert not res.changes and "too far away" in res.pending[0].message
+    _, pdf = run(doc, tmp_path)
+    assert paragraphs(pdf) == [["P", 0], ["P", ["Form", "@field0"], 1]]
 
 
 def test_a_far_text_with_nothing_else_near_is_the_label(tmp_path: Path) -> None:
@@ -623,3 +623,82 @@ def test_a_field_over_a_drawn_box_is_read_with_its_label(tmp_path: Path, apart: 
         assert not res.changes and "between its box and its label" in res.pending[0].message
     else:
         assert paragraphs(pdf)[0] == ["P", 0, ["Form", "@field0"]]
+
+
+# ---- a caption above or below the field
+
+
+def caption_doc(content: str, owners: Sequence[int], *spans: tuple[float, float, float]) -> Any:
+    """``spans`` are ``(x0, x1, y)``: fields 12 high with their lower edge at ``y``."""
+    doc = StructDoc(content, owners)
+    for x0, x1, y in spans:
+        widget(doc, [x0, y, x1, y + 12])
+    return doc
+
+
+def test_a_caption_above_takes_the_field_after_it(tmp_path: Path) -> None:
+    content = line(0, 40, "Describe the trust") + tagged_at(1, 40, 500, "Elsewhere")
+    doc = caption_doc(content, [0, 1], (40, 300, 682))
+    _, pdf = run(doc, tmp_path)
+    assert paragraphs(pdf)[0] == ["P", 0, ["Form", "@field0"]]
+    again(pdf, tmp_path)
+
+
+def test_a_caption_below_takes_the_field_before_it(tmp_path: Path) -> None:
+    content = tagged_at(0, 40, 690, "Signature") + tagged_at(1, 40, 500, "Elsewhere")
+    doc = caption_doc(content, [0, 1], (40, 300, 700))
+    _, pdf = run(doc, tmp_path)
+    assert paragraphs(pdf)[0] == ["P", ["Form", "@field0"], 0]
+    again(pdf, tmp_path)
+
+
+def test_a_caption_line_for_two_fields_is_cut(tmp_path: Path) -> None:
+    content = "/P <</MCID 0>> BDC BT /F1 10 Tf 40 690 Td (Signature) Tj 260 0 Td (Date) Tj ET EMC"
+    doc = caption_doc(content, [0], (300, 400, 700), (40, 250, 700))
+    _, pdf = run(doc, tmp_path)
+    kids = shape(pdf.Root.StructTreeRoot.K[0].K[0])
+    assert kids == ["P", ["Form", "@field1"], 0, ["Form", "@field0"], 1]
+    pages_alike(tmp_path, pdf)
+    again(pdf, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("content", "spans", "reason"),
+    [
+        (
+            line(0, 40, "Name") + tagged_at(1, 40, 666, "Date"),
+            [(40, 300, 678)],
+            "more than one piece of text",
+        ),
+        (
+            line(0, 40, "A very long sentence that runs on past the field"),
+            [(40, 80, 682)],
+            "not clearly its caption",
+        ),
+        (
+            tagged_at(0, 40, 690, "Signature") + tagged_at(1, 320, 714, "Date"),
+            [(40, 250, 700), (300, 400, 700)],
+            "same side",
+        ),
+        (
+            tagged_at(0, 40, 690, "Signature"),
+            [(30, 150, 700), (60, 200, 701)],
+            "the same caption",
+        ),
+    ],
+    ids=["two", "too-wide", "row-sides", "shared"],
+)
+def test_a_doubtful_caption_is_no_proof(
+    tmp_path: Path, content: str, spans: list[tuple[float, float, float]], reason: str
+) -> None:
+    doc = caption_doc(content, [0, 1], *spans)
+    res, _ = run(doc, tmp_path)
+    assert not res.changes
+    assert any(reason in note.message for note in res.pending)
+
+
+def test_a_column_heading_in_a_table_is_not_a_caption(tmp_path: Path) -> None:
+    doc = StructDoc(line(0, 40, "Quantity"), [0], tags=["TD"])
+    widget(doc, [40, 682, 90, 694])
+    res, _ = run(doc, tmp_path)
+    assert not res.changes and "table cell" in res.pending[0].message

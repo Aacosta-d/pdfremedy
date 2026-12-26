@@ -301,6 +301,8 @@ class _State(ParentTreeEditor):
         self.made: set[tuple[int, int]] = set()  # Form elements made or filled for a field
         self.new_fields: set[tuple[int, int]] = set()  # annotations added to the tree
         self.boxes: dict[tuple[int, int], Rect] = {}
+        self.captions: dict[tuple[int, int], _fieldplace.Caption] = {}
+        self.places: dict[tuple[int, int], _fieldplace.Place] = {}
         self.reasons: dict[tuple[int, int], str] = {}  # why a field's text was not cut
         self.referenced: dict[tuple[int, int], int] = {}  # page: one past its highest MCID
         self.frames: dict[int, _mcidtext.PageGlyphs] = {}
@@ -458,6 +460,16 @@ class _State(ParentTreeEditor):
         self.boxes.update(boxes)
         self.report.hold(number, "it has no usable area", len(group) - len(boxes))
         glyphs = self._split_text(number, boxes, list(page.glyphs), placed, listed)
+        for og in boxes:
+            found = self.captions.get(og)
+            if found is None:
+                continue
+            if found.across and glyphs[found.across[0]].mcid == glyphs[found.across[1]].mcid:
+                del self.captions[og]
+                self.reasons.setdefault(og, "the text of its caption could not be cut")
+                continue
+            mcid = glyphs[found.anchor].mcid or 0  # a character of a sequence
+            self.places[og] = _fieldplace.Place(frozenset((mcid,)), found.after, under=False)
         glyphs = [g for g in glyphs if not g.artifact]
         for og in _fieldplace.in_reading_order(boxes):
             widget = self.widgets[og]
@@ -481,9 +493,12 @@ class _State(ParentTreeEditor):
         served stay inside, and are reported when they are placed."""
         visible = [g for g in glyphs if not g.artifact]
         cuts: dict[int, set[int]] = {}
+        alone: dict[tuple[int, int], Rect] = {}
         for og, box in boxes.items():
             try:
                 _fieldplace.locate(box, visible, placed)
+            except _fieldplace.Alone:
+                alone[og] = box
             except _fieldplace.Inside as why:
                 for mcid in why.mcids:
                     run = [g for g in glyphs if g.mcid == mcid]
@@ -496,6 +511,18 @@ class _State(ParentTreeEditor):
                         cuts.setdefault(mcid, set()).add(cut)
             except _fieldplace.Hold:
                 continue
+        for og, found in _fieldplace.captions(alone, glyphs).items():
+            if isinstance(found, _fieldplace.Hold):
+                self.reasons[og] = str(found)
+                continue
+            owner = listed[found.mcid] if found.mcid < len(listed) else None
+            if found.after and self._cell_of(owner) is not None:
+                # a heading over a column names cells further down, not one next to it
+                self.reasons[og] = "the text above it is in a table cell"
+                continue
+            self.captions[og] = found
+            if found.across:
+                cuts.setdefault(found.mcid, set()).add(found.cut)
         if not cuts:
             return glyphs
         page = self.pdf.pages[number - 1]
@@ -534,6 +561,9 @@ class _State(ParentTreeEditor):
                     if any(g.mcid == mcid and _mcidtext.inside(g, [box]) for g in visible):
                         self.reasons[og] = str(no)
                 self.reasons.update(dict.fromkeys(self._beside(mcid, boxes, visible), str(no)))
+                for og, found in self.captions.items():
+                    if found.mcid == mcid and found.across:
+                        self.reasons[og] = str(no)
                 continue
             done.append((mcid, parts, owner))
             next_id += len(parts) - 1
@@ -632,7 +662,8 @@ class _State(ParentTreeEditor):
         placed: list[Rect],
         listed: Any,
     ) -> _Added:
-        place = _fieldplace.locate(box, glyphs, placed)
+        og = widget.annot.objgen
+        place = self.places.get(og) or _fieldplace.locate(box, glyphs, placed)
         owner = self._owner(listed, place.mcids)
         page_og, mine = widget.page_obj.objgen, set(place.mcids)
         theirs = own_page(owner)
@@ -655,7 +686,7 @@ class _State(ParentTreeEditor):
             if len(here) != len(items) or len(at_parent) != 1 or parent.objgen == (0, 0):
                 raise _fieldplace.Hold("the text beside it has replacement text that would hide it")
             owner, items, here = parent, siblings, at_parent
-        cell = None if place.under else self._empty_cell(owner, place, listed)
+        cell = None if place.under or og in self.places else self._empty_cell(owner, place, listed)
         if cell is not None:
             self._can_take_a_form(cell)
             owner, items = cell, kids_of(cell)

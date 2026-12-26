@@ -18,10 +18,17 @@ from pdfremedy.fixes._mcidtext import Glyph, inside
 ADJACENT = 1.0  # a label this close beside the field is its own
 MAX_GAP = 8.0  # further than this, the text is another column's
 CAPTION = 1.5  # text this close above or below the field may be its caption
+BELOW = 1.0  # a caption under the field is this close; further down it is the next text
+COLUMN_GAP = 1.0  # a wider gap in a caption line starts the next column's caption
+OVERHANG = 0.5  # of the field's width: a caption reaching further out is not its own
 
 
 class Hold(Exception):
     """The page does not show where the field is read. The message says why."""
+
+
+class Alone(Hold):
+    """Nothing on the field's line shows where it is read: a caption may."""
 
 
 class Inside(Hold):
@@ -123,7 +130,7 @@ def locate(field: Rect, glyphs: Sequence[Glyph], placed: Sequence[Rect]) -> Plac
 
     line = [g for g in glyphs if not g.blank and g.box and same_line(g.box, field)]
     if not line:
-        raise Hold("there is no text on its line to show where it is read")
+        raise Alone("there is no text on its line to show where it is read")
     tallest = max(g.box[3] - g.box[1] for g in line if g.box)
     if field[3] - field[1] > 2 * tallest and _lines(line) > 1:
         raise Hold("it is beside several lines of text")
@@ -136,10 +143,10 @@ def locate(field: Rect, glyphs: Sequence[Glyph], placed: Sequence[Rect]) -> Plac
     if left and right and _gap(left, field) > ADJACENT and _gap(right, field) <= ADJACENT:
         anchor = right
     if anchor is None:  # line is not empty, so one of the two is there
-        raise Hold("there is no text on its line to show where it is read")
+        raise Alone("there is no text on its line to show where it is read")
     gap = _gap(anchor, field)
     if gap > MAX_GAP or (gap > ADJACENT and _has_caption(glyphs, field, anchor.mcid)):
-        raise Hold("the text on its line is too far away to be its label")
+        raise Alone("the text on its line is too far away to be its label")
     low, high = sorted((anchor.cx, x))
     if any(fields_share_line(o, field) and low < _centre(o)[0] < high for o in placed):
         raise Hold("another field lies between it and the text beside it")
@@ -206,3 +213,195 @@ def in_reading_order(fields: dict[Any, Rect]) -> list[Any]:
         else:
             lines.append([key])
     return [key for line in lines for key in sorted(line, key=lambda k: fields[k][0])]
+
+
+# ---- a caption above or below the field
+
+
+@dataclass(frozen=True)
+class Caption:
+    """A field read at its caption: right after it (above the field) or right before it
+    (below). Indexes are into the glyphs given to :func:`captions`."""
+
+    mcid: int
+    after: bool
+    cut: int
+    """Characters of the caption's sequence that are read before the field."""
+    anchor: int
+    """A character of the field's own part of the caption."""
+    across: tuple[int, int] | None
+    """The characters on either side of the cut, if the sequence has to be cut."""
+
+
+@dataclass(frozen=True)
+class _Chunk:
+    """The part of a caption line that is over or under the field."""
+
+    first: int
+    last: int
+    x0: float
+    x1: float
+    cy: float
+    height: float
+
+
+def _near(glyph: Glyph, field: Rect, above: bool) -> float | None:
+    """How far above (or below) the field a character is, in its height, if close enough."""
+    if glyph.box is None or not glyph.text.strip():
+        return None
+    x0, y0, x1, y1 = glyph.box
+    if min(x1, field[2]) <= max(x0, field[0]):
+        return None
+    distance = (y0 - field[3] if above else field[1] - y1) / (y1 - y0)
+    return distance if -0.5 <= distance <= CAPTION else None
+
+
+def _chunk(
+    glyphs: Sequence[Glyph], run: Sequence[int], nearest: Glyph, field: Rect
+) -> _Chunk | None:
+    """``run`` are the indexes of the caption's sequence. None if the line has no single part
+    at the field, that part has no words, or it reaches well past the field."""
+    height = nearest.box[3] - nearest.box[1] if nearest.box else 0.0
+    line = sorted(
+        (
+            (g.box[0], g.box[2], i)
+            for i in run
+            if (g := glyphs[i]).box and not g.blank and abs(g.cy - nearest.cy) < height / 2
+        ),
+    )
+    parts: list[list[tuple[float, float, int]]] = []
+    for item in line:
+        if parts and item[0] - parts[-1][-1][1] <= COLUMN_GAP * height:
+            parts[-1].append(item)
+        else:
+            parts.append([item])
+    here = [p for p in parts if min(p[-1][1], field[2]) > max(p[0][0], field[0])]
+    if len(here) > 1:  # a neighbour's caption may start under this field
+        here = [
+            p
+            for p in here
+            if min(p[-1][1], field[2]) - max(p[0][0], field[0]) >= (p[-1][1] - p[0][0]) / 2
+        ]
+    if len(here) != 1:
+        return None
+    x0, x1 = here[0][0][0], here[0][-1][1]
+    if max(field[0] - x0, x1 - field[2]) > OVERHANG * (field[2] - field[0]):
+        return None
+    indexes = [i for _, _, i in here[0]]
+    if not any(c.isalnum() for i in indexes for c in glyphs[i].text):
+        return None
+    return _Chunk(min(indexes), max(indexes), x0, x1, nearest.cy, height)
+
+
+def _caption_cut(
+    glyphs: Sequence[Glyph], run: Sequence[int], chunk: _Chunk, field: Rect, after: bool
+) -> Caption:
+    cut = run.index(chunk.last) + 1 if after else run.index(chunk.first)
+    while after and cut < len(run) and glyphs[run[cut]].blank:
+        cut += 1
+    _, middle = _centre(field)
+    for at, index in enumerate(run):
+        g = glyphs[index]
+        if g.blank:
+            continue
+        if abs(g.cy - chunk.cy) < chunk.height / 2:
+            before = g.cx <= chunk.x1 if after else g.cx < chunk.x0
+        else:
+            before = g.cy > middle
+        if before != (at < cut):
+            raise Hold("the text around it is not drawn in reading order")
+    across = (run[cut - 1], run[cut]) if 0 < cut < len(run) else None
+    mcid = glyphs[chunk.first].mcid or 0  # a run of one sequence
+    return Caption(mcid, after, cut, chunk.first if not after else chunk.last, across)
+
+
+def captions(fields: dict[Any, Rect], glyphs: Sequence[Glyph]) -> dict[Any, Caption | Hold]:
+    """For fields with nothing on their line: the caption each is read at, or why none. A
+    field with no text close above or below is not in the result. The fields of one line of
+    the page must all take their captions from the same side (ADR 0017)."""
+    runs: dict[int, list[int]] = {}
+    for i, g in enumerate(glyphs):
+        if g.mcid is not None and not g.artifact:
+            runs.setdefault(g.mcid, []).append(i)
+    out: dict[Any, Caption | Hold] = {}
+    sides: dict[Any, dict[bool, _Chunk]] = {}
+    for key, field in fields.items():
+        near: dict[bool, Glyph] = {}
+        mcids: set[int | None] = set()
+        for above in (True, False):
+            found = [
+                (d, i)
+                for i, g in enumerate(glyphs)
+                if not g.artifact and (d := _near(g, field, above)) is not None
+            ]
+            if found:
+                distance, nearest = min(found)
+                if above or distance <= BELOW:
+                    near[above] = glyphs[nearest]
+                mcids.update(glyphs[i].mcid for _, i in found)
+        if not mcids:
+            continue
+        if len(mcids) > 1:
+            out[key] = Hold("more than one piece of text above or below it could be its caption")
+            continue
+        (mcid,) = mcids
+        if mcid is None:
+            out[key] = Hold("the text above or below it is not tagged")
+            continue
+        chunks = {
+            above: chunk
+            for above, g in near.items()
+            if (chunk := _chunk(glyphs, runs[mcid], g, field)) is not None
+        }
+        if chunks:
+            sides[key] = chunks
+        else:
+            out[key] = Hold("the text above or below it is not clearly its caption")
+
+    order = in_reading_order(fields)
+    rows: list[list[Any]] = []
+    for key in order:
+        if rows and fields_share_line(fields[rows[-1][0]], fields[key]):
+            rows[-1].append(key)
+        else:
+            rows.append([key])
+    chosen: dict[Any, bool] = {}
+    for row in rows:
+        common = {True, False}
+        for key in row:
+            common &= sides.get(key, {}).keys()
+        if len(row) == 1 and len(common) == 2:
+            # both sides are one sequence: before the lower text is also after the upper one
+            chunks = sides[row[0]]
+            between = runs[glyphs[chunks[False].first].mcid or 0]
+            gap = between[between.index(chunks[True].last) + 1 : between.index(chunks[False].first)]
+            if chunks[True].last < chunks[False].first and all(glyphs[i].blank for i in gap):
+                common = {False}
+        if len(common) == 1:
+            chosen.update(dict.fromkeys(row, common.pop()))
+            continue
+        reason = (
+            "it has text above and below, and either could be its caption"
+            if common
+            else "the fields of its row do not all have a caption on the same side"
+        )
+        for key in row:
+            if key in sides:
+                out[key] = Hold(reason)
+
+    taken: dict[tuple[int, int], list[Any]] = {}
+    for key, above in chosen.items():
+        chunk = sides[key][above]
+        taken.setdefault((chunk.first, chunk.last), []).append(key)
+    for chunk_keys in taken.values():
+        for key in chunk_keys:
+            if len(chunk_keys) > 1:
+                out[key] = Hold("another field could have the same caption")
+                continue
+            chunk = sides[key][chosen[key]]
+            run = runs[glyphs[chunk.first].mcid or 0]
+            try:
+                out[key] = _caption_cut(glyphs, run, chunk, fields[key], chosen[key])
+            except Hold as why:
+                out[key] = why
+    return out
