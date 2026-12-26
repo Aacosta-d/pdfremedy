@@ -151,7 +151,7 @@ pdfremedy fix reports/ -o fixed/ --recursive --answers answers.json
 
 ### Pictures with no tag
 
-In a tagged document `review` also asks about images, shadings and drawings (forms with no text) that have no tag and are not marked as artifacts. These are marked "(no tag)". The same object at the same size is one question. When it sits at the same place on several pages, a description is written once and the other copies are marked as decoration.
+In a tagged document `review` also asks about images, shadings and drawings (forms with no text) that have no tag and are not marked as artifacts. These are marked "(no tag)". The same object that looks the same is one question; when the tool cannot tell how it looks, each copy is asked. When it sits at the same place on several pages, a description is written once and the other copies are marked as decoration.
 
 The answer uses the same `figures` entry as other pictures. A description adds a `Figure` element where the picture falls in the reading order, and it is refused when the tool cannot show where that is, for example when the tree does not read the page from top to bottom or the document has no language. A refused picture is left as it was and reported. See [ADR 0020](decisions/0020-untagged-pictures.md).
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import zlib
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
@@ -23,7 +24,7 @@ from pdfremedy.fixes._artifact_scan import Counts
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._fields import Elements, find_fields, fingerprints, is_named, readable
-from pdfremedy.fixes._figures import Figure, PageContent, Tree, find_figures, read_page
+from pdfremedy.fixes._figures import Figure, PageContent, Tree, find_figures
 from pdfremedy.fixes._tagwrite import roundtrip_problem
 from pdfremedy.fixes._util import get, is_dict, struct_root
 from pdfremedy.fixes.artifacts_graphics import ArtifactsGraphicsPass, Summary
@@ -302,41 +303,41 @@ def _number_tree(pdf: pikepdf.Pdf) -> tuple[pikepdf.NumberTree, int]:
     return pikepdf.NumberTree(root.ParentTree), max(declared, max(used, default=-1) + 1)
 
 
-def _key_shared(pdf: pikepdf.Pdf, page: int) -> bool:
+def _first_free(pdf: pikepdf.Pdf, places: _loose.Places, page: int, referenced: int) -> int:
+    """The first MCID of the page that nothing uses: not the content, not its /ParentTree array
+    and not the tree (``referenced`` is the highest it names, or -1)."""
     key = _structtree.plain_int(get(pdf.pages[page].obj, "/StructParents"))
-    return key is not None and any(
-        i != page and _structtree.plain_int(get(p.obj, "/StructParents")) == key
-        for i, p in enumerate(pdf.pages)
-    )
-
-
-def _numbering_problem(pdf: pikepdf.Pdf, places: _loose.Places, page: int) -> str | None:
-    """Why no new marked content can be added to the page's /ParentTree array."""
-    key = _structtree.plain_int(get(pdf.pages[page].obj, "/StructParents"))
+    if key is not None and places.keys[key] > 1:
+        raise _loose.Unclear("the structure tree is damaged")
     array = None if key is None else places.entries.get(key)
     if array is not None and not isinstance(array, pikepdf.Array):
-        return "the structure tree is damaged"
+        raise _loose.Unclear("the structure tree is damaged")
     listed = 0 if array is None else len(array)
-    content = read_page(pdf.pages[page]).marks
+    content = places.read(page).marks
     # the array is padded up to the new MCID, so a number in the file must not decide its size
-    first = max(listed, max(content, default=-1) + 1)
+    first = max(listed, max(content, default=-1) + 1, referenced + 1)
     if first > min(max(listed, len(content)) + MCID_MARGIN, MAX_MCID):
-        return "the page numbers its marked content too far apart"
-    return None
+        raise _loose.Unclear("the page numbers its marked content too far apart")
+    return first
 
 
 def _plan_loose(
     pdf: pikepdf.Pdf,
     ctx: Context,
     asked: list[tuple[_loose.Item, str | None]],
+    refs: Iterable[tuple[int, int]],
     renderer: list[Renderer],
     run: _Run,
-) -> list[_Loose]:
+) -> tuple[list[_Loose], dict[int, int]]:
     """What can be written. A picture is written everywhere it appears, or not at all."""
     shared = _loose.shared_content(pdf)
     rewritable: dict[int, bool] = {}
     places: _loose.Places | None = None
     out: list[_Loose] = []
+    referenced: dict[int, int] = {}
+    for at, mcid in refs:
+        referenced[at] = max(mcid, referenced.get(at, -1))
+    free: dict[int, int] = {}
     for item, alt in asked:
         page = item.spots[0].page
         planned = _Loose(item, alt)
@@ -361,11 +362,8 @@ def _plan_loose(
                     page = spot.page
                     if spot.artifacts:
                         raise _loose.Unclear("it holds parts that are marked as decoration")
-                    if _key_shared(pdf, page):
-                        raise _loose.Unclear("the structure tree is damaged")
-                    numbering = _numbering_problem(pdf, places, page)
-                    if numbering is not None:
-                        raise _loose.Unclear(numbering)
+                    if page not in free:
+                        free[page] = _first_free(pdf, places, page, referenced.get(page, -1))
                     anchor = places.anchor(page, spot.box)
                     if anchor.ref.parent.objgen == (0, 0):
                         raise _loose.Unclear("the structure tree is damaged")
@@ -381,16 +379,17 @@ def _plan_loose(
         else:
             done = "Not marked as decorative" if alt is None else "Description not added"
             run.pending.append(Note(f"{done}: {why}.", page + 1))
-    return out
+    return out, free
 
 
-def _write_loose(pdf: pikepdf.Pdf, planned: list[_Loose], run: _Run) -> Counts:
+def _write_loose(
+    pdf: pikepdf.Pdf, planned: list[_Loose], used: dict[int, int], run: _Run
+) -> Counts:
     gone = Counts()
     marks: dict[int, dict[int, Any]] = {}
     # by parent and place in it: several pictures can go to the same one
     inserts: dict[tuple[int, int], dict[int, list[tuple[int, float, Any]]]] = {}
     parents: dict[tuple[int, int], Any] = {}
-    used: dict[int, int] = {}
     tree: pikepdf.NumberTree | None = None
     next_key = 0
     for entry in planned:
@@ -414,9 +413,6 @@ def _write_loose(pdf: pikepdf.Pdf, planned: list[_Loose], run: _Run) -> Counts:
                 tree[key] = pdf.make_indirect(pikepdf.Array())
                 struct_root(pdf)["/ParentTreeNextKey"] = next_key
             array: Any = tree[key]
-            if spot.page not in used:
-                content = read_page(pdf.pages[spot.page]).marks
-                used[spot.page] = max(len(array), max(content, default=-1) + 1)
             mcid = used[spot.page]
             used[spot.page] += 1
             while len(array) < mcid:
@@ -453,14 +449,13 @@ def _write_loose(pdf: pikepdf.Pdf, planned: list[_Loose], run: _Run) -> Counts:
             )
     for og, places in inserts.items():
         parent = parents[og]
-        kids = get(parent, "/K")
-        if not isinstance(kids, pikepdf.Array):
-            parent["/K"] = pikepdf.Array([] if kids is None else [kids])
-            kids = parent.K
-        for place in sorted(places, reverse=True):  # later places first: nothing moves
-            found = sorted(places[place], key=lambda f: (f[0], f[1]))
-            for i, (_, _, elem) in enumerate(found):
-                kids.insert(place + i, elem)
+        kids = _structtree.kids_of(parent)
+        out: list[Any] = []
+        for place in range(len(kids) + 1):
+            found = sorted(places.get(place, []), key=lambda f: (f[0], f[1]))
+            out += [elem for _, _, elem in found]
+            out += kids[place : place + 1]
+        parent["/K"] = pikepdf.Array(out)
     for page, wanted in marks.items():
         _loose.wrap(pdf, page, wanted)
     return gone
@@ -470,15 +465,16 @@ def _apply_loose(
     pdf: pikepdf.Pdf,
     ctx: Context,
     asked: list[tuple[_loose.Item, str | None]],
+    refs: Iterable[tuple[int, int]],
     run: _Run,
 ) -> Counts:
     renderer: list[Renderer] = []
     try:
-        planned = _plan_loose(pdf, ctx, asked, renderer, run)
+        planned, free = _plan_loose(pdf, ctx, asked, refs, renderer, run)
     finally:
         for r in renderer:
             r.close()
-    return _write_loose(pdf, planned, run)
+    return _write_loose(pdf, planned, free, run)
 
 
 class AnswersPass:
@@ -535,7 +531,7 @@ class AnswersPass:
             self._one(found[0], answer, decorative, run)
         if decorative:
             _make_decorative(pdf, decorative, tree, run)
-        gone = _apply_loose(pdf, ctx, untagged, run) if untagged else Counts()
+        gone = _apply_loose(pdf, ctx, untagged, tree.refs, run) if untagged else Counts()
         if unmatched:
             run.pending.append(
                 Note(

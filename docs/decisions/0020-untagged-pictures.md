@@ -12,13 +12,15 @@ In a tagged document, `artifacts-graphics` leaves images, shadings and forms wit
 
 An item is one operator of a page's own content that is outside any marked content that covers it: `Do` of an image or of a form, an inline image, or `sh`. A form with text is not asked, because one answer would turn its text into a picture or hide it. The report counts those. A form that holds tags, or that cannot be read, is left alone.
 
-One question covers the same object at the same size, wherever it is painted. A shading is asked each time, since its clipping path decides what it looks like. `review` and `--answers` run the same code, so the fingerprint a person answered is the one looked up again.
+One question covers the same object that looks the same wherever it is painted: same size and direction, same page rotation, same cut by the clipping path, same opacity and blend mode. A stencil and a drawing also have to be painted with the same colours, and a drawing with the same lines. A drawing with no resources of its own is compared with what it takes from the page.
 
-When the object is painted on several pages at the same place (within 1 point), it is page furniture. A description is written on the first of those pages and the other copies become artifacts. At different places, each copy gets its own `Figure`.
+When the look cannot be known, each copy is asked on its own: a shading, a clipping path that is not a plain rectangle or comes from text, a soft mask set by the page, a pattern as the colour, or content in an optional content layer. A clip that leaves the whole picture does not count, so a page-sized clip changes nothing. An object too large to compare is skipped and the report counts it. `review` and `--answers` run the same code, so the fingerprint a person answered is the one looked up again.
+
+When the object is painted on several pages at the same place (within 1 point), it is page furniture. A description is written on the first of those pages and the other copies become artifacts. At different places, each copy gets its own `Figure`. Questions whose cut-outs render the same are joined into one, except page furniture, whose hint is only true of itself.
 
 ## Writing
 
-Decorative wraps the operator in `/Artifact BMC ... EMC`. A description wraps it in `/Figure` marked content with a new MCID, adds a `Figure` element with `/Alt` and `/BBox`, and adds it to the `/ParentTree`.
+Decorative wraps the operator in `/Artifact BMC ... EMC`. A description wraps it in `/Figure` marked content with a new MCID, adds a `Figure` element with `/Alt` and `/BBox`, and adds it to the `/ParentTree`. The new MCID is above every number used by the content, the `/ParentTree` array or the tree.
 
 A picture is written everywhere it appears or not at all. The reasons for leaving it are reported.
 
