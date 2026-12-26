@@ -253,11 +253,45 @@ class ArtifactsGraphicsPass:
             if p.near_capped:
                 skipped.append(Note(_NEAR_CAPPED, p.index + 1))
         pending = list(skipped)
-        summary = _describe(total, rects_no_text, rects_untagged, patterns, through_text, near)
+        data = Summary(total, rects_no_text, rects_untagged, patterns, through_text, near)
+        summary = data.message(Counts())
         if summary is not None:
             pending.append(Note(summary))
         pending.sort(key=lambda n: (n.page is None, n.page or 0))
-        return PassResult(tuple(changes), tuple(pending))
+        return PassResult(tuple(changes), tuple(pending), data=None if summary is None else data)
+
+
+@dataclass(frozen=True)
+class Summary:
+    """The data of :class:`ArtifactsGraphicsPass`: what its note about the rest counts."""
+
+    counts: Counts
+    rects_no_text: int
+    rects_untagged_text: int
+    patterns: int
+    through_text: int
+    near_graphic: int
+
+    def message(self, gone: Counts) -> str | None:
+        """The note once ``gone``, answered by a person, is no longer left."""
+        c = self.counts
+        left = Counts(
+            c.curves,
+            c.other_paths,
+            max(c.images - gone.images, 0),
+            max(c.shadings - gone.shadings, 0),
+            c.untagged_text,
+            max(c.in_forms - gone.in_forms, 0),
+            c.claimed,
+        )
+        return _describe(
+            left,
+            self.rects_no_text,
+            self.rects_untagged_text,
+            self.patterns,
+            self.through_text,
+            self.near_graphic,
+        )
 
 
 def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[Note]]:

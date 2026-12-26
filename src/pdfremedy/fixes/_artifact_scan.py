@@ -463,7 +463,7 @@ def _placed(ctm: Matrix, box: Sequence[float]) -> Rect:
     return _bbox([_apply(ctm, x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))])
 
 
-def _xobject_box(xobj: Any, ctm: Matrix) -> Rect | None:
+def xobject_box(xobj: Any, ctm: Matrix) -> Rect | None:
     """Where an image or a form can paint, or None when that is not known."""
     sub = get(xobj, "/Subtype")
     if sub == pikepdf.Name.Image:
@@ -481,7 +481,7 @@ def _xobject_box(xobj: Any, ctm: Matrix) -> Rect | None:
         return None
 
 
-def _count_form(
+def count_form(
     form: Any,
     resources: Any,
     active: frozenset[tuple[int, int]],
@@ -532,7 +532,7 @@ def _count_form(
                     continue
                 inner = get(xobj, "/Resources")
                 inner = inner if is_dict(inner) else resources
-                out.add(_count_form(xobj, inner, active | {sog}, depth + 1, budget, memo))
+                out.add(count_form(xobj, inner, active | {sog}, depth + 1, budget, memo))
     if og != (0, 0):
         memo[og] = out
     return out
@@ -730,7 +730,7 @@ def scan_page(
                 continue
             xobj = get(get(resources, "/XObject"), str(ops[0]))
             if under is not None:
-                under.add(_xobject_box(xobj, ctm))
+                under.add(xobject_box(xobj, ctm))
             if covered:
                 continue
             sub = get(xobj, "/Subtype")
@@ -740,7 +740,7 @@ def scan_page(
                 inner = get(xobj, "/Resources")
                 inner = inner if is_dict(inner) else resources
                 og = xobj.objgen
-                scan.counts.in_forms += _count_form(
+                scan.counts.in_forms += count_form(
                     xobj, inner, frozenset({og}), 1, budget, form_memo
                 ).total
     if marks:
