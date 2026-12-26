@@ -63,6 +63,11 @@ def shared_form(doc: StructDoc, count: int, **extra: Any) -> pikepdf.Object:
     return elem
 
 
+def page_list(doc: StructDoc) -> Any:
+    """The page's /ParentTree array, one owner per MCID, as the document will be written."""
+    return doc.nums[1]
+
+
 def run(doc: StructDoc, tmp_path: Path) -> tuple[PassResult, pikepdf.Pdf]:
     path = doc.save(tmp_path / "in.pdf")
     pdf = pikepdf.open(path)
@@ -134,7 +139,7 @@ def test_shared_form_with_a_description_is_held(tmp_path: Path) -> None:
     shared_form(doc, 2, Alt=String("Both fields"))
     res, pdf = run(doc, tmp_path)
     assert not res.changes
-    assert "one description covers several fields" in res.pending[0].message
+    assert "one description covers more than the field" in res.pending[0].message
     assert tops(pdf) == [["Form", "@field0", "@field1"]]
 
 
@@ -151,3 +156,71 @@ def test_untagged_and_broken_trees(tmp_path: Path) -> None:
     doc.root.ParentTree = Dictionary(Nums=Array([1]))
     res, _ = run(doc, tmp_path)
     assert not res.changes and "/ParentTree" in res.pending[0].message
+
+
+# ---- case 2: a Form that holds content too
+
+
+def test_content_moves_beside_the_field(tmp_path: Path) -> None:
+    doc = StructDoc(TEXT, [0, 1])
+    annot = widget(doc, [100, 690, 200, 712], key=1)
+    mixed = form(
+        doc,
+        doc.doc,
+        [0, doc.objr(annot), Dictionary(Type=Name.MCR, MCID=1, Pg=doc.page.obj)],
+        A=Dictionary(O=Name.Layout, BBox=Array([40, 695, 90, 712])),
+        ID=String("f1"),
+    )
+    entry(doc, 1, mixed)
+    page_list(doc)[0] = mixed
+    page_list(doc)[1] = mixed
+    doc.doc.K = Array([mixed])
+    doc.flush()
+    res, pdf = run(doc, tmp_path)
+    kids = pdf.Root.StructTreeRoot.K[0].K
+    assert [shape(k) for k in kids] == [["P", 0], ["Form", "@field0"], ["P", "mcr1"]]
+    # the attributes and the /ID stay with the text
+    assert kids[0].ID == "f1" and "/A" in kids[0] and "/A" not in kids[1]
+    listed = entries(pdf)[0]
+    assert listed[0].objgen == kids[0].objgen and listed[1].objgen == kids[2].objgen
+    assert_entries_agree(pdf)
+    assert [c.message for c in res.changes] == [
+        "Moved text and other content out of 1 Form element(s), in the same order."
+    ]
+    again(pdf, tmp_path)
+
+
+def test_inside_a_paragraph_the_text_becomes_a_span(tmp_path: Path) -> None:
+    doc = StructDoc(TEXT, [0, 1])
+    annot = widget(doc, [100, 690, 200, 712], key=1)
+    entry(doc, 1, form(doc, doc.elems[0], [0, doc.objr(annot)]))
+    page_list(doc)[0] = doc.elems[0].K[1]
+    doc.flush()
+    _, pdf = run(doc, tmp_path)
+    first = pdf.Root.StructTreeRoot.K[0].K[0]
+    assert shape(first) == ["P", 0, ["Span", 0], ["Form", "@field0"]]
+    assert entries(pdf)[0][0].objgen == first.K[1].objgen
+    again(pdf, tmp_path)
+
+
+def test_a_form_with_text_only_stops_being_a_form(tmp_path: Path) -> None:
+    doc = StructDoc(TEXT, [0, 1])
+    widget(doc, [100, 90, 200, 112])  # the pass needs a field in the document
+    form(doc, doc.doc, [1])
+    _, pdf = run(doc, tmp_path)
+    assert tops(pdf)[0] == ["P", 1]
+
+
+def test_elements_move_out_of_a_form(tmp_path: Path) -> None:
+    doc = StructDoc(TEXT, [0, 1])
+    annots = [widget(doc, [100 + 60 * i, 690, 150 + 60 * i, 712], key=i + 1) for i in range(2)]
+    sect = doc.pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.Sect, K=Array()))
+    elem = form(doc, doc.doc, [sect, *[doc.objr(a) for a in annots]])
+    sect.P = elem
+    entry(doc, 1, elem)
+    entry(doc, 2, elem)
+    _, pdf = run(doc, tmp_path)
+    assert tops(pdf) == [["Sect"], ["Form", "@field0"], ["Form", "@field1"]]
+    assert pdf.Root.StructTreeRoot.K[0].K[2].P.objgen == pdf.Root.StructTreeRoot.K[0].objgen
+    assert_entries_agree(pdf)
+    again(pdf, tmp_path)
