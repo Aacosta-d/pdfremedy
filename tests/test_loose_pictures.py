@@ -22,7 +22,9 @@ from test_review import (  # noqa: F401
     write_answers,
 )
 
-from pdfremedy.core.model import FigureAnswer
+from pdfremedy.core.model import Context, FigureAnswer, Options
+from pdfremedy.fixes import _loose
+from pdfremedy.fixes._bounds import bounds_of
 
 TOP = text_ops(paragraph(EN, 1500)[:4], top=700)
 LOW = text_ops(paragraph(EN, 1500)[4:8], top=200)
@@ -242,6 +244,170 @@ def test_different_places_are_all_described(tmp_path: Path) -> None:
     assert kids(pdf) == ["P", "Figure", "P", "Figure"]
 
 
+# what looks different is not one picture ----------------------------------------------
+
+
+def clipped(clip: str, before: str = "") -> str:
+    return f"q {before} {clip} W n 100 0 0 80 100 400 cm /Im0 Do Q"
+
+
+def items(path: Path) -> list[tuple[int, bool]]:
+    """(how often, at the same place) of what is compared as one. Questions can join items
+    that render the same."""
+    with pikepdf.open(path) as pdf:
+        found = _loose.find_loose(pdf, bounds_of(pdf, Context(path, Options())))
+    return [(len(i.spots), i.same_place) for i in found.items]
+
+
+def asked(tmp_path: Path, *pages: str) -> list[tuple[int, bool]]:
+    return items(built(tmp_path, *pages))
+
+
+ONCE = [(2, True)]
+APART = [(1, False), (1, False)]
+
+
+def test_a_sprite_is_not_a_repeat(tmp_path: Path) -> None:
+    src = built(tmp_path, clipped("100 400 50 80 re"), clipped("150 400 50 80 re"))
+    first, second = collect(src).figures
+    assert first.once_on is None and second.once_on is None
+    result, pdf = answer(src, "Half a photo")
+    assert result.data.all_applied, pending(result)
+    assert all("/Figure" in content(pdf, i) for i in (0, 1))
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("0 0 612 792 re", "0 0 612 792 re"),
+        ("0 0 612 792 re", "50 50 500 700 re"),  # neither cuts it
+        ("0 0 m 612 0 l 612 792 l 0 792 l h", "0 0 612 792 re"),
+        ("100 400 50 80 re", "100 400 50 80 re"),  # cut the same way
+    ],
+)
+def test_a_clip_that_cuts_no_differently_still_groups(
+    tmp_path: Path, first: str, second: str
+) -> None:
+    assert asked(tmp_path, clipped(first), clipped(second)) == ONCE
+
+
+@pytest.mark.parametrize(
+    "look",
+    [
+        clipped("100 400 m 200 400 l 150 480 l h"),  # not a rectangle
+        clipped("90 390 m 210 390 210 500 90 490 c h"),  # a curve
+        clipped("0 0 612 792 re", "BT 7 Tr /F1 90 Tf 100 400 Td (A) Tj ET"),
+        f"/OC /x BDC {MIDDLE} EMC",
+    ],
+)
+def test_what_cannot_be_compared_is_asked_apart(tmp_path: Path, look: str) -> None:
+    assert asked(tmp_path, look, look) == APART
+
+
+def test_alpha_and_direction_change_the_look(tmp_path: Path) -> None:
+    flipped = "q -100 0 0 80 200 400 cm /Im0 Do Q"
+    assert asked(tmp_path, MIDDLE, flipped) == APART
+    for ca, expected in ((0.3, APART), (1, ONCE)):
+        pdf, doc = make(MIDDLE, f"q /G0 gs {MIDDLE} Q")
+        doc.page.obj.Resources.ExtGState = Dictionary(G0=Dictionary(ca=ca))
+        assert items(save(pdf, tmp_path / "gs.pdf")) == expected
+
+
+def test_a_stencil_takes_the_fill_colour(tmp_path: Path) -> None:
+    for second, expected in (("1 0 0 rg", ONCE), ("0 0 1 rg", APART), ("/P0 scn", APART)):
+        pdf, doc = make(f"1 0 0 rg {MIDDLE}", f"{second} {MIDDLE}")
+        stencil = pdf.make_stream(
+            b"\x00", Type=Name.XObject, Subtype=Name.Image, Width=8, Height=1, ImageMask=True
+        )
+        doc.page.obj.Resources.XObject.Im0 = stencil
+        assert items(save(pdf, tmp_path / "in.pdf")) == expected
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_form_that_takes_the_page_resources(tmp_path: Path, nested: bool) -> None:
+    for shades, expected in (((10, 200), APART), ((10, 10), ONCE)):
+        pdf, doc = make("q /Fm0 Do Q", "q /Fm0 Do Q")
+        form = {"Type": Name.XObject, "Subtype": Name.Form, "BBox": [0, 0, 612, 792]}
+        for page, shade in zip(pdf.pages, shades, strict=True):
+            picture = pdf.make_stream(
+                bytes([shade]) * 12,
+                Type=Name.XObject,
+                Subtype=Name.Image,
+                Width=2,
+                Height=2,
+                ColorSpace=Name.DeviceRGB,
+                BitsPerComponent=8,
+            )
+            objects = Dictionary(Im0=picture)
+            objects.Fm0 = pdf.make_stream(MIDDLE.encode(), **form)
+            if nested:
+                objects.Fm1 = objects.Fm0
+                objects.Fm0 = pdf.make_stream(b"/Fm1 Do", **form)
+            page.obj.Resources = Dictionary(Font=doc.page.obj.Resources.Font, XObject=objects)
+        assert items(save(pdf, tmp_path / "in.pdf")) == expected
+
+
+def test_a_repeated_item_is_not_merged_with_another(tmp_path: Path) -> None:
+    pdf, doc = make(MIDDLE, MIDDLE, DRAW.format(x=300, y=300).replace("Im0", "Im1"))
+    copy = image(pdf)
+    copy.Name = Name.Other  # another object that looks the same
+    doc.page.obj.Resources.XObject.Im1 = pdf.make_indirect(copy)
+    got = collect(save(pdf, tmp_path / "in.pdf")).figures
+    assert [(len(q.ids), q.untagged, q.once_on) for q in got] == [(1, 2, 1), (1, 1, None)]
+
+
+# large files ------------------------------------------------------------------------
+
+
+def test_an_object_too_large_to_compare_is_skipped_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_loose, "MAX_DIGEST_NODES", 20)
+    pdf, doc = make(f"{MIDDLE}\nq /Fm0 Do Q")
+    deep = Dictionary({f"/F{i}": Dictionary(A=Name.B) for i in range(30)})
+    doc.page.obj.Resources.XObject.Fm0 = pdf.make_stream(
+        b"0 0 10 10 re f",
+        Type=Name.XObject,
+        Subtype=Name.Form,
+        BBox=[0, 0, 20, 20],
+        Resources=Dictionary(Font=deep),
+    )
+    got = collect(save(pdf, tmp_path / "in.pdf"))
+    assert [q.untagged for q in got.figures] == [1]
+    assert any("too large to compare" in n for n in got.notes)
+
+
+def test_plain_numbers_do_not_count_against_an_object(tmp_path: Path) -> None:
+    pdf, doc = make("q /Fm0 Do Q")
+    doc.page.obj.Resources.XObject.Fm0 = pdf.make_stream(
+        b"0 0 10 10 re f",
+        Type=Name.XObject,
+        Subtype=Name.Form,
+        BBox=[0, 0, 20, 20],
+        Resources=Dictionary(Widths=Array([500] * 20_000)),
+    )
+    got = collect(save(pdf, tmp_path / "in.pdf"))
+    assert [q.untagged for q in got.figures] == [1] and got.notes == ()
+
+
+def test_a_page_is_read_once_for_all_its_pictures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    icons = "\n".join(f"q 5 0 0 5 {20 + i * 6} 400 cm /Im0 Do Q" for i in range(80))
+    src = built(tmp_path, icons)
+    reads: list[int] = []
+    real = _loose.read_page
+
+    def counted(page: pikepdf.Page) -> Any:
+        reads.append(1)
+        return real(page)
+
+    monkeypatch.setattr(_loose, "read_page", counted)
+    result, pdf = answer(src, "Bullet")
+    assert result.data.all_applied and kids(pdf).count("Figure") == 80
+    assert len(reads) == 1
+
+
 # refusals -----------------------------------------------------------------------------
 
 
@@ -260,6 +426,19 @@ def test_shared_content_is_refused(tmp_path: Path) -> None:
 def test_a_huge_marked_content_number_is_refused(tmp_path: Path) -> None:
     src = built(tmp_path, f"/P <</MCID {10**9}>> BDC {LOW} EMC\n{MIDDLE}")
     refused(src, "A chart", "too far apart")
+
+
+def test_a_number_the_tree_names_is_not_used_again(tmp_path: Path) -> None:
+    pdf, doc = make()
+    ghost = pdf.make_indirect(
+        Dictionary(Type=Name.StructElem, S=Name.P, P=doc.doc, Pg=doc.page.obj, K=1)
+    )
+    doc.doc.K.append(ghost)  # MCID 1 is neither in the content nor in the /ParentTree
+    result, done = answer(save(pdf, tmp_path / "in.pdf"), "A chart")
+    assert result.data.all_applied, pending(result)
+    assert int(done.Root.StructTreeRoot.K[0].K[1].K) == 2
+    ghost.K = 10**9
+    refused(save(pdf, tmp_path / "far.pdf"), "A chart", "too far apart")
 
 
 def test_an_unmatched_answer_is_reported(tmp_path: Path) -> None:

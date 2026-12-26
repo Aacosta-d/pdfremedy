@@ -227,6 +227,11 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
             notes.append("This document has too much content to look for pictures with no tag.")
         else:
             loose = {i.id: i for i in found.items}
+            if found.too_large:
+                notes.append(
+                    f"{found.too_large} item(s) with no tag are too large to compare, "
+                    "so they are not asked here."
+                )
             if found.with_text:
                 notes.append(
                     f"{found.with_text} item(s) with no tag hold text as well as drawing, "
@@ -286,6 +291,8 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
                 item = loose[ident]
                 once = item.spots[0].page + 1 if item.same_place else None
                 made = replace(made, untagged=len(item.spots), once_on=once)
+                # what its hint says is true of this item only
+                mergeable = mergeable and once is None
             if mergeable and made.png is not None and made.png in same:
                 at = same[made.png]
                 old = questions[at]
@@ -297,7 +304,6 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
                     line=old.line and made.line,
                     text=old.text if old.text == made.text else None,
                     untagged=old.untagged + made.untagged,
-                    once_on=old.once_on or made.once_on,
                 )
                 continue
             if made.png is not None:

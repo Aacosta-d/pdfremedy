@@ -11,7 +11,8 @@ import hashlib
 import itertools
 import json
 import zlib
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pikepdf
@@ -31,7 +32,7 @@ from pdfremedy.fixes._artifact_scan import (
 )
 from pdfremedy.fixes._bounds import Bounds
 from pdfremedy.fixes._content import MAX_FORM_DEPTH, MAX_TREE_NODES, ScanLimit
-from pdfremedy.fixes._figures import read_page
+from pdfremedy.fixes._figures import PageContent, read_page
 from pdfremedy.fixes._linktext import annotation_rect, number, to_layout_space
 from pdfremedy.fixes._tagwrite import name_of, roundtrip_problem
 from pdfremedy.fixes._util import MAX_DEPTH, get, inherited, is_dict, struct_root
@@ -40,12 +41,31 @@ from pdfremedy.render import Renderer
 MAX_SPOTS = 20_000  # per document
 MAX_OPERATORS = MAX_DOCUMENT_OPERATORS  # per document
 MAX_DIGEST_BYTES = 512 * 1024 * 1024  # of stream data per document
-MAX_DIGEST_NODES = 10_000  # per object
+MAX_DIGEST_NODES = 10_000  # per object, not counting plain numbers and booleans
+MAX_DIGEST_VALUES = 5_000_000  # plain numbers and booleans per document
 SAME = 1.0  # points: boxes this close are the same place
 _SHOW = frozenset({"Tj", "TJ", "'", '"'})
 _PAINT = frozenset({"S", "s", "f", "F", "f*", "B", "B*", "b", "b*"})
 _END_PATH = _PAINT | {"n"}
 _POINTS = {"m": 2, "l": 2, "c": 6, "v": 4, "y": 4, "re": 4}
+_CURVES = frozenset({"c", "v", "y"})
+_STROKES = frozenset({"S", "s", "B", "B*", "b", "b*"})
+_FILLS = frozenset({"f", "F", "f*", "B", "B*", "b", "b*"})
+_DEVICE = {"g": "/DeviceGray", "rg": "/DeviceRGB", "k": "/DeviceCMYK"}
+_SPACES = frozenset({*_DEVICE.values(), "/Pattern"})
+# line state and ExtGState entries that change how paint looks, with their defaults
+_LINE = {"w": "[1.0]", "J": "[0.0]", "j": "[0.0]", "M": "[10.0]", "d": "[[], 0.0]"}
+_EXT = {
+    "/ca": (1,),
+    "/CA": (1,),
+    "/BM": ("/Normal", "/Compatible"),
+    "/SMask": ("/None",),
+    "/AIS": (False,),
+    "/OP": (False,),
+    "/op": (False,),
+    "/TR": ("/Identity",),
+    "/TR2": ("/Default",),
+}
 _SKIP = frozenset({"/Parent", "/Length", "/StructParent", "/StructParents"})
 # elements that only group others: a picture can go between their kids
 _GROUPING = frozenset({"/Document", "/Part", "/Art", "/Sect", "/Div", "/NonStruct"})
@@ -98,33 +118,46 @@ class Found:
     items: list[Item] = field(default_factory=lambda: [])
     with_text: int = 0
     """Untagged forms that hold text, which are not asked."""
+    too_large: int = 0
+    """Untagged items too large to compare, which are not asked."""
     unread: int = 0
     """Pages that could not be read."""
+
+
+class _TooLarge(Exception):
+    """This object cannot be compared; the others still can."""
 
 
 class _Digest:
     """A hash of what an object holds, following what it refers to."""
 
     def __init__(self) -> None:
-        self.memo: dict[tuple[int, int], str] = {}
+        self.memo: dict[tuple[int, int], str | None] = {}
         self.bytes = 0
+        self.values = 0
 
     def of(self, obj: Any) -> str:
         og = getattr(obj, "objgen", (0, 0))
         if og != (0, 0) and og in self.memo:
-            return self.memo[og]
+            known = self.memo[og]
+            if known is None:
+                raise _TooLarge
+            return known
         h = hashlib.sha256()
         seen: set[tuple[int, int]] = set()
         nodes = 0
 
         def walk(x: Any, depth: int) -> None:
             nonlocal nodes
+            if not isinstance(x, pikepdf.Object):
+                self.values += 1
+                if self.values > MAX_DIGEST_VALUES:
+                    raise _TooLarge
+                h.update(repr(x).encode() + b" ")
+                return
             nodes += 1
             if nodes > MAX_DIGEST_NODES or depth > MAX_DEPTH:
-                raise ScanLimit("object too large to compare")
-            if not isinstance(x, pikepdf.Object):
-                h.update(repr(x).encode())
-                return
+                raise _TooLarge
             if x.is_indirect:
                 if x.objgen in seen:
                     h.update(b"<seen>")
@@ -151,7 +184,12 @@ class _Digest:
             else:
                 h.update(str(x).encode())
 
-        walk(obj, 0)
+        try:
+            walk(obj, 0)
+        except _TooLarge:
+            if og != (0, 0):
+                self.memo[og] = None
+            raise
         out = h.hexdigest()
         if og != (0, 0):
             self.memo[og] = out
@@ -166,6 +204,20 @@ class _Form:
     paints: bool = False
     """It paints something that no mark covers."""
     artifacts: bool = False
+    fills: bool = False
+    """It paints with a fill colour, which it may take from the page."""
+    strokes: bool = False
+    needs: set[tuple[str, str]] = field(default_factory=lambda: set())
+    """(category, name) of what it, or a form in it, looks up in the page's resources."""
+
+
+def _stencil(obj: Any) -> bool:
+    return bool(get(obj, "/ImageMask"))
+
+
+def _inline(instr: Any) -> Any:
+    """The dictionary of an inline image."""
+    return instr.iimage.obj
 
 
 def _inspect_form(form: Any, resources: Any) -> _Form:
@@ -173,7 +225,7 @@ def _inspect_form(form: Any, resources: Any) -> _Form:
     budget = MAX_OPERATORS // 300
     seen: set[tuple[tuple[int, int], bool]] = set()
 
-    def walk(form: Any, resources: Any, covered: bool, depth: int) -> None:
+    def walk(form: Any, resources: Any, covered: bool, depth: int, from_page: bool) -> None:
         nonlocal budget
         key = (form.objgen, covered)
         if key in seen:
@@ -183,7 +235,15 @@ def _inspect_form(form: Any, resources: Any) -> _Form:
             out.tagged = True
             return
         own = get(form, "/Resources")
-        own = own if is_dict(own) else resources
+        if is_dict(own):
+            from_page = False
+        else:
+            own = resources
+
+        def need(category: str, name: Any) -> None:
+            if from_page and isinstance(name, pikepdf.Name):
+                out.needs.add((category, str(name)))
+
         form.read_bytes()  # a stream that cannot be decoded may parse as empty
         marks: list[bool] = []
         for instr in pikepdf.parse_content_stream(form):
@@ -193,8 +253,27 @@ def _inspect_form(form: Any, resources: Any) -> _Form:
                 return
             inside = covered or any(marks)
             op = name_of(instr)
+            out.fills |= op in _FILLS
+            out.strokes |= op in _STROKES
+            operands = [] if op == "EI" else list(instr.operands)
+            if op == "gs":
+                need("/ExtGState", operands[0])
+            elif op in ("cs", "CS"):
+                need("/ColorSpace", operands[0])
+            elif op in ("scn", "SCN") and operands:
+                need("/Pattern", operands[-1])
+            elif op == "sh":
+                need("/Shading", operands[0])
+            elif op == "Tf":
+                need("/Font", operands[0])
+            elif op == "BDC" and len(operands) == 2:
+                need("/Properties", operands[1])
+            elif op == "Do":
+                need("/XObject", operands[0])
+            elif op == "EI":
+                out.fills |= _stencil(_inline(instr))
+                need("/ColorSpace", get(_inline(instr), "/ColorSpace"))
             if op in ("BMC", "BDC"):
-                operands = list(instr.operands)
                 tag = str(operands[0]) if operands else ""
                 out.artifacts |= tag == "/Artifact"
                 mark = mark_kind(instr, own) == "covered"
@@ -212,27 +291,62 @@ def _inspect_form(form: Any, resources: Any) -> _Form:
                 if not isinstance(inner, pikepdf.Stream) or get(inner, "/StructParent") is not None:
                     out.tagged = True
                 elif get(inner, "/Subtype") == pikepdf.Name.Form:
-                    walk(inner, own, inside, depth + 1)
+                    walk(inner, own, inside, depth + 1, from_page)
                 else:
                     out.paints |= not inside
+                    out.fills |= _stencil(inner)
 
     try:
-        walk(form, resources, False, 1)
+        walk(form, resources, False, 1, True)
     except Exception:
         out.tagged = True
     return out
 
 
-class _Clip:
-    """The box of the clipping path, which is all a shading says about its area. Control
-    points count, so the box can be larger than the path, never smaller."""
+Colour = tuple[str, tuple[float, ...]] | None
+
+
+@dataclass(frozen=True)
+class _State:
+    """The part of the graphics state that changes how an object looks."""
+
+    ctm: Matrix = IDENTITY
+    clip: Rect | None = None
+    """The box of the clipping path."""
+    odd_clip: bool = False
+    """The clipping path is not a plain rectangle, so its box does not say what it cuts."""
+    fill: Colour = ("/DeviceGray", (0.0,))
+    stroke: Colour = ("/DeviceGray", (0.0,))
+    line: tuple[tuple[str, str], ...] = ()
+    ext: tuple[tuple[str, str], ...] | None = ()
+    """ExtGState entries that are not the default; None when they cannot be compared."""
+    text_clip: bool = False
+    """The text rendering mode adds what is shown to the clipping path."""
+
+
+def _is_rectangle(paths: list[list[tuple[float, float]]]) -> bool:
+    paths = [p for p in paths if len(p) > 1]
+    if len(paths) != 1:
+        return False
+    points = paths[0]
+    if len(points) == 5 and points[0] == points[-1]:
+        points = points[:-1]
+    return len(points) == 4 and all(
+        abs(a[0] - b[0]) < 0.01 or abs(a[1] - b[1]) < 0.01
+        for a, b in zip(points, points[1:] + points[:1], strict=True)
+    )
+
+
+class _Path:
+    """The path being built, for the clipping path it may become. Control points count, so
+    its box can be larger than the path, never smaller."""
 
     def __init__(self) -> None:
-        self.box: Rect | None = None
-        self._points: list[tuple[float, float]] = []
-        self._pending = False
+        self.paths: list[list[tuple[float, float]]] = []
+        self.curved = False
+        self.pending = False
 
-    def see(self, op: str, instr: Any, ctm: Matrix) -> None:
+    def see(self, op: str, instr: Any, state: _State) -> _State:
         if op in _POINTS:
             values = [number(v) for v in instr.operands]
             nums = [v for v in values if v is not None]
@@ -241,23 +355,51 @@ class _Clip:
             if op == "re":
                 x, y, w, h = nums
                 nums = [x, y, x + w, y, x + w, y + h, x, y + h]
-            a, b, c, d, e, f = ctm
-            for x, y in zip(nums[::2], nums[1::2], strict=True):
-                self._points.append((a * x + c * y + e, b * x + d * y + f))
-        elif op in ("W", "W*"):
-            self._pending = True
-        elif op in _END_PATH:
-            if self._pending and self._points:
-                xs, ys = [p[0] for p in self._points], [p[1] for p in self._points]
-                new = (min(xs), min(ys), max(xs), max(ys))
-                old = self.box or new
-                self.box = (
+            a, b, c, d, e, f = state.ctm
+            points = [
+                (a * x + c * y + e, b * x + d * y + f)
+                for x, y in zip(nums[::2], nums[1::2], strict=True)
+            ]
+            self.curved |= op in _CURVES
+            if op in ("m", "re") or not self.paths:
+                self.paths.append(points)
+            else:
+                self.paths[-1].extend(points)
+            return state
+        if op in ("W", "W*"):
+            self.pending = True
+            return state
+        if self.pending and self.paths:
+            xs = [p[0] for path in self.paths for p in path]
+            ys = [p[1] for path in self.paths for p in path]
+            new = (min(xs), min(ys), max(xs), max(ys))
+            old = state.clip or new
+            state = replace(
+                state,
+                clip=(
                     max(old[0], new[0]),
                     max(old[1], new[1]),
                     min(old[2], new[2]),
                     min(old[3], new[3]),
-                )
-            self._points, self._pending = [], False
+                ),
+                odd_clip=state.odd_clip or self.curved or not _is_rectangle(self.paths),
+            )
+        self.paths, self.curved, self.pending = [], False, False
+        return state
+
+
+def _cut_of(clip: Rect | None, box: Rect) -> tuple[int, ...] | None:
+    """What the clip leaves of ``box``, from its corner in half points; None if all of it."""
+    if clip is None or (
+        clip[0] <= box[0] + 0.5
+        and clip[1] <= box[1] + 0.5
+        and clip[2] >= box[2] - 0.5
+        and clip[3] >= box[3] - 0.5
+    ):
+        return None
+    left = (max(clip[0], box[0]), max(clip[1], box[1]))
+    right = (min(clip[2], box[2]), min(clip[3], box[3]))
+    return tuple(round((v - box[i % 2]) * 2) for i, v in enumerate((*left, *right)))
 
 
 def _matrix(operands: list[Any]) -> Matrix | None:
@@ -271,19 +413,75 @@ def _matrix(operands: list[Any]) -> Matrix | None:
 class _Finder:
     def __init__(self) -> None:
         self.digest = _Digest()
-        self.forms: dict[tuple[int, int], _Form] = {}
+        self.forms: dict[tuple[Any, ...], _Form] = {}
         self.form_counts: dict[tuple[int, int], Counts] = {}
         self.budget = MAX_OPERATORS
         self.total = 0
-        self.groups: dict[tuple[Any, ...], list[tuple[Spot, str]]] = {}
+        self.groups: dict[tuple[Any, ...], list[tuple[Spot, str, Any]]] = {}
         self.found = Found()
+
+    def colour(self, op: str, instr: Any, old: Colour, resources: Any) -> Colour:
+        operands = list(instr.operands)
+        if op.lower() == "cs":
+            name = str(operands[0])
+            if name in _SPACES:
+                return (name, ())
+            space = get(get(resources, "/ColorSpace"), name)
+            try:
+                return None if space is None else (self.digest.of(space), ())
+            except _TooLarge:
+                return None
+        values = [number(v) for v in operands]
+        nums = tuple(v for v in values if v is not None)
+        if len(nums) != len(values):
+            return None  # a pattern
+        if op.lower() in _DEVICE:
+            return (_DEVICE[op.lower()], nums)
+        return None if old is None else (old[0], nums)
+
+    def ext(self, state: _State, name: str, resources: Any) -> _State:
+        found = get(get(resources, "/ExtGState"), name)
+        if state.ext is None or not is_dict(found):
+            return replace(state, ext=None)
+        kept = dict(state.ext)
+        for key, defaults in _EXT.items():
+            value = get(found, key)
+            if value is None:
+                continue
+            if isinstance(value, pikepdf.Name):
+                value = str(value)
+            if not isinstance(value, pikepdf.Object) and value in defaults:
+                kept.pop(key, None)
+            elif key == "/SMask":
+                return replace(state, ext=None)  # its look depends on where it was set
+            elif isinstance(value, pikepdf.Object):
+                try:
+                    kept[key] = self.digest.of(value)
+                except _TooLarge:
+                    return replace(state, ext=None)
+            else:
+                kept[key] = str(value)
+        width = number(get(found, "/LW"))
+        if width is not None:
+            state = self.line(state, "w", repr([width]))
+        return replace(state, ext=tuple(sorted(kept.items())))
+
+    def line(self, state: _State, op: str, value: str) -> _State:
+        kept = dict(state.line)
+        if value == _LINE[op]:
+            kept.pop(op, None)
+        else:
+            kept[op] = value
+        return replace(state, line=tuple(sorted(kept.items())))
 
     def page(self, index: int, page: pikepdf.Page) -> None:
         resources = inherited(page.obj, "/Resources")
-        ctm = IDENTITY
-        clip = _Clip()
-        stack: list[tuple[Matrix, Rect | None]] = []
-        marks: list[bool] = []
+        turn = inherited(page.obj, "/Rotate")
+        turn = turn % 360 if isinstance(turn, int) else 0
+        state = _State()
+        path = _Path()
+        stack: list[_State] = []
+        marks: list[tuple[bool, bool]] = []  # covers, is a layer
         in_text = False
         ordinal = 0
         for at, instr in enumerate(pikepdf.parse_content_stream(page)):
@@ -292,19 +490,38 @@ class _Finder:
                 raise ScanLimit("too many operators")
             op = name_of(instr)
             if op in _POINTS or op in ("W", "W*") or op in _END_PATH:
-                clip.see(op, instr, ctm)
+                state = path.see(op, instr, state)
             elif op == "q":
-                stack.append((ctm, clip.box))
+                stack.append(state)
             elif op == "Q":
                 if stack:
-                    ctm, clip.box = stack.pop()
+                    state = stack.pop()
             elif op == "cm":
                 m = _matrix(list(instr.operands))
                 if m is None:
                     raise ValueError("unreadable matrix")
-                ctm = multiply(m, ctm)
+                state = replace(state, ctm=multiply(m, state.ctm))
+            elif op in ("g", "rg", "k", "cs", "sc", "scn"):
+                state = replace(state, fill=self.colour(op, instr, state.fill, resources))
+            elif op in ("G", "RG", "K", "CS", "SC", "SCN"):
+                state = replace(state, stroke=self.colour(op, instr, state.stroke, resources))
+            elif op in _LINE:
+                values = [
+                    [float(x) for x in v] if isinstance(v, pikepdf.Array) else float(v)
+                    for v in instr.operands
+                ]
+                state = self.line(state, op, repr(values))
+            elif op == "gs":
+                state = self.ext(state, str(instr.operands[0]), resources)
+            elif op == "Tr":
+                state = replace(state, text_clip=(number(instr.operands[0]) or 0) >= 4)
+            elif op in _SHOW:
+                if state.text_clip:
+                    state = replace(state, odd_clip=True)
             elif op in ("BMC", "BDC"):
-                marks.append(mark_kind(instr, resources) == "covered")
+                operands = list(instr.operands)
+                layer = bool(operands) and str(operands[0]) == "/OC"
+                marks.append((mark_kind(instr, resources) == "covered", layer))
             elif op == "EMC":
                 if marks:
                     marks.pop()
@@ -312,8 +529,12 @@ class _Finder:
                 in_text = op == "BT"
             elif op in ("Do", "EI", "sh"):
                 ordinal += 1
-                if not any(marks) and not in_text:
-                    self.item(index, ordinal, at, instr, op, resources, ctm, clip.box)
+                if not any(covers for covers, _ in marks) and not in_text:
+                    layered = any(layer for _, layer in marks)
+                    try:
+                        self.item(index, ordinal, at, instr, op, resources, state, turn, layered)
+                    except _TooLarge:
+                        self.found.too_large += 1
 
     def item(
         self,
@@ -323,23 +544,36 @@ class _Finder:
         instr: Any,
         op: str,
         resources: Any,
-        ctm: Matrix,
-        clip: Rect | None,
+        state: _State,
+        turn: int,
+        layered: bool,
     ) -> None:
+        ctm = state.ctm
         counts = Counts()
         artifacts = False
         box: Rect | None = None
+        fills = strokes = lines = False  # what it takes from the current colours and lines
+        extra: list[tuple[str, str, str]] = []  # what it takes from the page's resources
         if op == "EI":
             data = pikepdf.unparse_content_stream([instr])
             digest = hashlib.sha256(data).hexdigest()
             counts.images = 1
             box = xobject_box(pikepdf.Dictionary(Subtype=pikepdf.Name.Image), ctm)
+            image = _inline(instr)
+            fills = _stencil(image)
+            space = get(image, "/ColorSpace")
+            for name in space if isinstance(space, pikepdf.Array) else [space]:
+                if isinstance(name, pikepdf.Name):
+                    found = get(get(resources, "/ColorSpace"), str(name))
+                    if found is not None:
+                        extra.append(("/ColorSpace", str(name), self.digest.of(found)))
         elif op == "sh":
             shading = get(get(resources, "/Shading"), str(instr.operands[0]))
             if shading is None:
                 return
             digest = self.digest.of(shading)
             counts.shadings = 1
+            clip = state.clip
             box = clip if clip and clip[2] > clip[0] and clip[3] > clip[1] else None
         else:
             obj = get(get(resources, "/XObject"), str(instr.operands[0]))
@@ -348,24 +582,36 @@ class _Finder:
             kind = get(obj, "/Subtype")
             if kind == pikepdf.Name.Image:
                 counts.images = 1
+                fills = _stencil(obj)
             elif kind == pikepdf.Name.Form:
-                form = self.forms.get(obj.objgen)
+                own = get(obj, "/Resources")
+                where: Any = None
+                if not is_dict(own):
+                    where = resources.objgen if is_dict(resources) else (0, 0)
+                    where = where if where != (0, 0) else ("page", page)
+                key = (obj.objgen, where)
+                form = self.forms.get(key)
                 if form is None:
-                    form = self.forms[obj.objgen] = _inspect_form(obj, resources)
+                    form = self.forms[key] = _inspect_form(obj, resources)
                 if form.tagged or not (form.paints or form.text):
                     return
                 if form.text:
                     self.found.with_text += 1
                     return
                 artifacts = form.artifacts
-                inner = get(obj, "/Resources")
+                fills, strokes = form.fills, form.strokes
+                lines = strokes
+                for category, name in sorted(form.needs):
+                    found = get(get(resources, category), name)
+                    value = "" if found is None else self.digest.of(found)
+                    extra.append((category, name, value))
                 counts.in_forms = count_form(
                     obj,
-                    inner if is_dict(inner) else resources,
+                    own if is_dict(own) else resources,
                     frozenset({obj.objgen}),
                     1,
                     Budget(),
-                    self.form_counts,
+                    self.form_counts if is_dict(own) else {},
                 ).total
             else:
                 return
@@ -375,11 +621,33 @@ class _Finder:
         if self.total > MAX_SPOTS:
             raise ScanLimit("too many pictures")
         spot = Spot(page, ordinal, at, box, counts, artifacts)
-        if box is None or op == "sh":  # a shading looks as its clipping path cuts it
-            key: tuple[Any, ...] = (digest, page, ordinal)
-        else:
-            key = (digest, round((box[2] - box[0]) * 2), round((box[3] - box[1]) * 2))
-        self.groups.setdefault(key, []).append((spot, digest))
+        # merge only what is known to look the same
+        unsure = (
+            box is None
+            or op == "sh"  # a shading looks as its clipping path cuts it
+            or layered
+            or state.odd_clip
+            or state.ext is None
+            or (fills and state.fill is None)
+            or (strokes and state.stroke is None)
+        )
+        if box is None or unsure:
+            self.groups[(digest, page, ordinal)] = [(spot, digest, None)]
+            return
+        scale = max(abs(v) for v in ctm[:4]) or 1.0
+        look = (
+            round((box[2] - box[0]) * 2),
+            round((box[3] - box[1]) * 2),
+            tuple(round(v / scale, 2) + 0.0 for v in ctm[:4]),  # flipped or turned
+            turn,
+            _cut_of(state.clip, box),
+            state.ext,
+            state.fill if fills else None,
+            state.stroke if strokes else None,
+            state.line if lines else None,
+            tuple(extra),
+        )
+        self.groups.setdefault((digest, look), []).append((spot, digest, look))
 
 
 def find_loose(pdf: pikepdf.Pdf, bounds: Bounds) -> Found:
@@ -399,12 +667,12 @@ def find_loose(pdf: pikepdf.Pdf, bounds: Bounds) -> Found:
         except Exception:
             finder.found.unread += 1
     for group in finder.groups.values():
-        spots = [s for s, _ in group]
+        spots = [s for s, _, _ in group]
         where = [
             [s.page, s.ordinal, None if s.box is None else [round(v, 1) for v in s.box]]
             for s in spots
         ]
-        data = json.dumps(["loose", group[0][1], where]).encode()
+        data = json.dumps(["loose", group[0][1], where, group[0][2]]).encode()
         finder.found.items.append(Item(hashlib.sha256(data).hexdigest(), spots))
     finder.found.items.sort(key=lambda i: (i.spots[0].page, i.spots[0].ordinal))
     return finder.found
@@ -454,8 +722,36 @@ class Places:
         except _structtree.TreeUnreadable:
             raise Unclear("the structure tree is damaged") from None
         self.index = {p.obj.objgen: i for i, p in enumerate(pdf.pages)}
-        self.cache: dict[int, list[Block]] = {}
+        # everything below is kept, so a page with many pictures is read once
+        self.reads: dict[int, PageContent] = {}
+        self.cache: dict[int, list[Block] | Unclear] = {}
         self.spans: dict[tuple[int, int], tuple[int, int]] = {}
+        self.kid_maps: dict[tuple[int, int], dict[tuple[int, int], int]] = {}
+        self.content_maps: dict[tuple[int, int], dict[tuple[int, int], int]] = {}
+        self.betweens: dict[int, Anchor | Unclear] = {}
+        self.keys = Counter(_structtree.plain_int(get(p.obj, "/StructParents")) for p in pdf.pages)
+
+    def read(self, page: int) -> PageContent:
+        if page not in self.reads:
+            try:
+                self.reads[page] = read_page(self.pdf.pages[page])
+            except Exception:
+                raise Unclear("the page could not be read") from None
+        return self.reads[page]
+
+    def kid_at(self, parent: Any, elem: Any) -> int:
+        """Where ``elem`` is in the /K of ``parent``."""
+        og = parent.objgen
+        found: dict[tuple[int, int], int] | None = self.kid_maps.get(og) if og != (0, 0) else None
+        if found is None:
+            found = {}
+            for i, kid in enumerate(_structtree.kids_of(parent)):
+                if is_dict(kid):
+                    found.setdefault(kid.objgen, i)
+            self.kid_maps[og] = found
+        if elem.objgen not in found:
+            raise Unclear("the structure tree is damaged")
+        return found[elem.objgen]
 
     def layout(self, page: int, rect: Rect) -> Rect:
         obj = self.pdf.pages[page].obj
@@ -490,35 +786,48 @@ class Places:
         chain.reverse()
         path: list[int] = []
         for parent, elem in itertools.pairwise(chain):
-            path.append(kid_at(parent, elem))
+            path.append(self.kid_at(parent, elem))
             if _structtree.element_role(elem, self.roles) not in _GROUPING:
                 return Block(parent, tuple(path), elem)
         path.append(self._content_at(owner, page, mcid))
         return Block(owner, tuple(path), None)
 
     def _content_at(self, owner: Any, page: int, mcid: int) -> int:
-        for i, kid in enumerate(_structtree.kids_of(owner)):
-            where = get(owner, "/Pg")
-            number: Any = kid
-            if is_dict(kid):
-                if get(kid, "/Type") != pikepdf.Name.MCR:
-                    continue
-                where = get(kid, "/Pg") if is_dict(get(kid, "/Pg")) else where
-                number = get(kid, "/MCID")
-            here = is_dict(where) and self.index.get(where.objgen) == page
-            if here and _structtree.plain_int(number) == mcid:
-                return i
-        raise Unclear("the structure tree is damaged")
+        og = owner.objgen
+        found: dict[tuple[int, int], int] | None = self.content_maps.get(og)
+        if found is None:
+            found = {}
+            for i, kid in enumerate(_structtree.kids_of(owner)):
+                where = get(owner, "/Pg")
+                number: Any = kid
+                if is_dict(kid):
+                    if get(kid, "/Type") != pikepdf.Name.MCR:
+                        continue
+                    where = get(kid, "/Pg") if is_dict(get(kid, "/Pg")) else where
+                    number = get(kid, "/MCID")
+                value = _structtree.plain_int(number)
+                if is_dict(where) and where.objgen in self.index and value is not None:
+                    found.setdefault((self.index[where.objgen], value), i)
+            self.content_maps[og] = found
+        if (page, mcid) not in found:
+            raise Unclear("the structure tree is damaged")
+        return found[(page, mcid)]
 
     def blocks(self, page: int) -> list[Block]:
         """The blocks with marked content on the page, in reading order."""
-        if page in self.cache:
-            return self.cache[page]
+        if page not in self.cache:
+            try:
+                self.cache[page] = self._blocks(page)
+            except Unclear as unclear:
+                self.cache[page] = unclear
+        out = self.cache[page]
+        if isinstance(out, Unclear):
+            raise out
+        return out
+
+    def _blocks(self, page: int) -> list[Block]:
         obj = self.pdf.pages[page].obj
-        try:
-            read = read_page(self.pdf.pages[page])
-        except Exception:
-            raise Unclear("the page could not be read") from None
+        read = self.read(page)
         found: dict[tuple[int, ...], Block] = {}
         if read.marks:
             if not self.renderer.safe(page):
@@ -528,8 +837,9 @@ class Places:
             if not isinstance(array, pikepdf.Array):
                 raise Unclear("the page has no marked-content list in the /ParentTree")
             drawn = self.renderer.boxes(page)
+            owners: list[Any] = list(array)
             for mcid in read.marks:
-                owner: Any = array[mcid] if mcid < len(array) else None
+                owner: Any = owners[mcid] if mcid < len(owners) else None
                 if not is_dict(owner):
                     raise Unclear("some content of the page is not connected to the tree")
                 made = self._block(owner, page, mcid)
@@ -540,9 +850,7 @@ class Places:
                     a = self.layout(page, rect)
                     b = block.box or a
                     block.box = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
-        out = sorted(found.values(), key=lambda b: b.path)
-        self.cache[page] = out
-        return out
+        return sorted(found.values(), key=lambda b: b.path)
 
     def span(self, block: Block, page: int) -> tuple[int, int]:
         """The first and last page the block of ``page`` has content on."""
@@ -587,20 +895,38 @@ class Places:
             raise Unclear("its place on the page is not known")
         shown = self.layout(page, box)
         middle = (shown[1] + shown[3]) / 2
-        blocks = [b for b in self.blocks(page) if b.box is not None]
-        if not blocks:
-            return self._between(page)
-        higher = [b for b in blocks if b.box is not None and b.box[3] > middle]
-        lower = [b for b in blocks if b not in higher]
-        if higher and lower and higher[-1].path > lower[0].path:
+        last: Block | None = None  # the last block that starts above the middle
+        first: Block | None = None  # the first that does not
+        for block in self.blocks(page):
+            if block.box is None:
+                continue
+            if block.box[3] > middle:
+                last = block
+            elif first is None:
+                first = block
+        if last is None and first is None:
+            return self._between_cached(page)
+        if last is not None and first is not None and last.path > first.path:
             raise Unclear("the text around it is not read from top to bottom")
-        if higher:
-            if self.span(higher[-1], page)[1] > page:
+        if last is not None:
+            if self.span(last, page)[1] > page:
                 raise Unclear("the text above it goes on to a later page")
-            return Anchor(higher[-1], after=True)
-        if self.span(lower[0], page)[0] < page:
+            return Anchor(last, after=True)
+        assert first is not None  # noqa: S101
+        if self.span(first, page)[0] < page:
             raise Unclear("the text below it starts on an earlier page")
-        return Anchor(lower[0], after=False)
+        return Anchor(first, after=False)
+
+    def _between_cached(self, page: int) -> Anchor:
+        if page not in self.betweens:
+            try:
+                self.betweens[page] = self._between(page)
+            except Unclear as unclear:
+                self.betweens[page] = unclear
+        out = self.betweens[page]
+        if isinstance(out, Unclear):
+            raise out
+        return out
 
     def _between(self, page: int) -> Anchor:
         """For a page with no tagged content: between the pages before and after it."""
@@ -619,14 +945,6 @@ class Places:
                 raise Unclear("the text after it starts on an earlier page")
             return Anchor(after[1][0], after=False)
         raise Unclear("the document has no tagged content to place it next to")
-
-
-def kid_at(parent: Any, elem: Any) -> int:
-    og = elem.objgen
-    for i, kid in enumerate(_structtree.kids_of(parent)):
-        if is_dict(kid) and kid.objgen == og:
-            return i
-    raise Unclear("the structure tree is damaged")
 
 
 # -- writing
