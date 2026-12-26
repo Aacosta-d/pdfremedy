@@ -60,9 +60,9 @@ When every field of the document is in the tree, a `Form` with no `/K`, no `/Alt
 - Characters left of the field's centre on its line, and all lines above, stay before it, as do blanks and underscores under it. The rest goes after. If the page does not draw them in that order, or the cut would fall inside a word, the field is held.
 - A cut between two text-showing operators only adds marked content. A cut inside a `Tj` or `TJ` writes it as two operators that show the same bytes one after the other; this needs a simple font or `Identity-H`/`V`, so that a character is a known number of bytes. `'` and `"` are not cut.
 - Exports from Word and Acrobat often open the sequence before `BT` and close it after painting the lines, `BDC BT .. ET re f EMC`, and a sequence may not cross a text object. Then each text object gets its own sequence inside it, and each stretch of painting between them one of its own, all listed in the same element in order.
-- Held: replacement text (`/ActualText`, `/Alt`, `/E`) on the sequence or the element, other marked content or XObjects inside it, a content stream shared with another page, a place where `q`/`Q` do not balance, and a page on which pdfminer and the content do not count the same characters.
+- Held: replacement text (`/ActualText`, `/Alt`, `/E`) on the sequence or the element, a sequence the tree lists more than once (a second listing would keep pointing at the first part only), other marked content or XObjects inside it, a content stream shared with another page, a place where `q`/`Q` do not balance, and a page on which pdfminer and the content do not count the same characters.
 
-In the 10 corpus files with a cut, 14 pages were rewritten. All render pixel for pixel as before (pdftoppm, 100 dpi), and `pdftotext` (with and without `-layout`) and pdfminer extract the same text.
+In the 8 corpus files with a cut, 12 pages were rewritten. All render pixel for pixel as before (pdftoppm, 100 dpi), and `pdftotext` (with and without `-layout`) and pdfminer extract the same text.
 
 ## How far the text may be
 

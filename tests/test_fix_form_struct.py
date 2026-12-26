@@ -709,3 +709,14 @@ def test_text_with_no_height_is_no_caption(tmp_path: Path) -> None:
     doc = caption_doc(content, [0], (30, 90, 682))
     res, _ = run(doc, tmp_path)
     assert not res.changes
+
+
+def test_a_sequence_listed_twice_is_not_cut(tmp_path: Path) -> None:
+    x0 = helvetica_end("Name ")
+    content = wrapped("(Name ____ Date) Tj") + " " + tagged_at(1, 40, 600, "Elsewhere")
+    doc = StructDoc(content, [0, 1])
+    field_at(doc, x0, x0 + 20)
+    doc.elems[1].K.append(0)
+    res, pdf = run(doc, tmp_path)
+    assert not res.changes and "listed more than once" in res.pending[0].message
+    pages_alike(tmp_path, pdf)

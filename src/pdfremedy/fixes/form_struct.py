@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import zlib
+from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -243,9 +245,8 @@ def _field_order(root: Any) -> dict[tuple[int, int], int]:
     return order
 
 
-def _mcid_order(root: Any, page_og: tuple[int, int]) -> dict[int, int]:
-    """For each MCID of the page, its position in reading order (the first time)."""
-    order: dict[int, int] = {}
+def _marks(root: Any) -> Iterator[tuple[tuple[int, int] | None, int]]:
+    """(page, MCID) for every time the tree points at page content, in reading order."""
     seen: set[tuple[int, int]] = set()
     stack: list[tuple[Any, tuple[int, int] | None]] = [(root, None)]
     nodes = 0
@@ -258,8 +259,7 @@ def _mcid_order(root: Any, page_og: tuple[int, int]) -> dict[int, int]:
             page = pg.objgen if is_dict(pg) and pg.objgen != (0, 0) else page
             mcid = None if get(item, "/Stm") is not None else plain_int(get(item, "/MCID"))
         if mcid is not None:
-            if page == page_og:
-                order.setdefault(mcid, len(order))
+            yield page, mcid
             continue
         if not is_dict(item) or (item.objgen != (0, 0) and item.objgen in seen):
             continue
@@ -267,6 +267,14 @@ def _mcid_order(root: Any, page_og: tuple[int, int]) -> dict[int, int]:
         pg = get(item, "/Pg")
         page = pg.objgen if is_dict(pg) and pg.objgen != (0, 0) else page
         stack.extend((kid, page) for kid in reversed(kids_of(item)))
+
+
+def _mcid_order(root: Any, page_og: tuple[int, int]) -> dict[int, int]:
+    """For each MCID of the page, its position in reading order (the first time)."""
+    order: dict[int, int] = {}
+    for page, mcid in _marks(root):
+        if page == page_og:
+            order.setdefault(mcid, len(order))
     return order
 
 
@@ -540,6 +548,7 @@ class _State(ParentTreeEditor):
         )
         written = instructions
         done: list[tuple[int, list[tuple[int, int]], Any]] = []
+        uses = Counter(_marks(self.root))
         for mcid, wanted in sorted(cuts.items()):
             order = sorted(wanted)
             try:
@@ -552,6 +561,9 @@ class _State(ParentTreeEditor):
                 here = [i for i, k in enumerate(items) if refers_to(k, {mcid}, page_og, theirs)]
                 if len(here) != 1:
                     raise _fieldplace.Hold("the text there is not listed once in its element")
+                if uses[page_og, mcid] != 1:
+                    # a second listing would keep pointing at the first part only
+                    raise _fieldplace.Hold("its marked content is listed more than once")
                 characters = sum(g.mcid == mcid for g in glyphs)
                 written, parts = _splitmc.split(
                     written, resources, mcid, order, characters, next_id
