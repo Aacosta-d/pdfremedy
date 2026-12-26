@@ -39,6 +39,7 @@ HIDDEN = 2  # annotation flag bit 2
 
 ADDED, WRAPPED, REPAIRED = "added", "wrapped", "repaired"
 SPLIT, UNWRAPPED, RETAGGED = "split", "unwrapped", "retagged"
+REMOVED = "removed"
 _DONE = {
     ADDED: "Added {n} form field(s) to the structure tree, beside their text on the page.",
     WRAPPED: "Put {n} form field(s) inside a Form element.",
@@ -46,6 +47,7 @@ _DONE = {
     SPLIT: "Gave {n} form field(s) that shared a Form element their own one.",
     UNWRAPPED: "Moved text and other content out of {n} Form element(s), in the same order.",
     RETAGGED: "Changed the type of {n} Form element(s) that held no form field.",
+    REMOVED: "Removed {n} empty Form element(s), which held nothing.",
 }
 
 
@@ -208,6 +210,7 @@ class FormStructPass:
         if loose:
             state.add_loose(pdf, ctx, loose)
         state.split_forms(tree)
+        state.remove_empty_forms()
         state.finish()
         return report.result()
 
@@ -642,6 +645,47 @@ class _State(ParentTreeEditor):
         else:
             new.widget.annot.StructParent = new.old_key
         self.new_fields.discard(og)
+
+    # ---- empty Form elements
+
+    def remove_empty_forms(self) -> None:
+        """Once every field is in the tree, a Form with nothing in it and nothing said about it
+        stands for no field, and goes."""
+        keys = (plain_int(get(w.annot, "/StructParent")) for w in self.widgets.values())
+        if not all(k is not None and is_dict(self.entries.get(k)) for k in keys):
+            return
+        named: set[tuple[int, int]] = set()  # elements the /ParentTree names
+        for entry in self.entries.values():
+            values = entry if isinstance(entry, pikepdf.Array) else [entry]
+            named.update(v.objgen for v in values if is_dict(v))
+        for elem, parent in _Tree(self.root).elements:
+            if not self._is_empty_form(elem) or elem.objgen in named:
+                continue
+            title = get(elem, "/T")
+            if title is not None and str(title):
+                continue
+            if not self._forget_id(elem):
+                continue
+            left = [k for k in kids_of(parent) if not (is_dict(k) and k.objgen == elem.objgen)]
+            parent.K = pikepdf.Array(left)
+            self.report.did(0, REMOVED)
+
+    def _forget_id(self, elem: Any) -> bool:
+        """Take the element's /ID out of the /IDTree. False if that cannot be done."""
+        ident = get(elem, "/ID")
+        ids = get(self.root, "/IDTree")
+        if ident is None or not is_dict(ids):
+            return True
+        try:
+            tree = pikepdf.NameTree(ids)
+            key = str(ident)
+            if key in tree:
+                if tree[key].objgen != elem.objgen:
+                    return True  # the ID belongs to another element
+                del tree[key]
+        except Exception:
+            return False
+        return True
 
     def split_forms(self, tree: _Tree) -> None:
         # children first, so that a parent moves what its Form children became

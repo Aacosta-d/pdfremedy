@@ -423,3 +423,24 @@ def test_a_form_around_other_elements_becomes_a_group(tmp_path: Path) -> None:
     doc.doc.K = Array([elem])
     _, pdf = run(doc, tmp_path)
     assert paragraphs(pdf) == [["Div", ["P", 0], ["P", 1]]]
+
+
+# ---- case 5: empty Form elements
+
+
+@pytest.mark.parametrize("loose", [False, True])
+def test_empty_forms_go_once_every_field_is_tagged(tmp_path: Path, loose: bool) -> None:
+    doc = StructDoc(TEXT, [0, 1])
+    shared_form(doc, 2)
+    empty = form(doc, doc.doc, [], ID=String("gone"))
+    del empty["/K"]
+    doc.root.IDTree = doc.pdf.make_indirect(Dictionary(Names=Array([String("gone"), empty])))
+    form(doc, doc.doc, [], Alt=String("kept: it says something"))
+    if loose:
+        widget(doc, [100, 90, 200, 112])
+    res, pdf = run(doc, tmp_path)
+    removed = "Removed 1 empty Form element(s), which held nothing."
+    assert (removed in [c.message for c in res.changes]) != loose
+    assert len(tops(pdf)) == (4 if loose else 3)
+    assert ("gone" in pikepdf.NameTree(pdf.Root.StructTreeRoot.IDTree)) == loose
+    again(pdf, tmp_path)
