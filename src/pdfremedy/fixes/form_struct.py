@@ -8,8 +8,10 @@ from typing import Any, ClassVar
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
+from pdfremedy.fixes import _fieldplace, _mcidtext
+from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import MAX_TREE_NODES, ScanLimit
-from pdfremedy.fixes._linktext import annotation_rect
+from pdfremedy.fixes._linktext import Rect, annotation_rect
 from pdfremedy.fixes._structtree import (
     ParentTreeEditor,
     TreeUnreadable,
@@ -18,22 +20,27 @@ from pdfremedy.fixes._structtree import (
     own_page,
     plain_int,
     read_parent_tree,
+    refers_to,
     resolve_role,
 )
-from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
+from pdfremedy.fixes._util import MAX_DEPTH, get, inherited, is_dict, struct_root
 
 MAX_ANNOTS = 200_000  # per document
+MAX_CELL_NODES = 10_000
 _FORM = "/Form"
 _DESCRIBED = ("/Alt", "/ActualText", "/E")
 # where a run of text taken out of a Form becomes a paragraph, not a span
 _GROUPING = ("/Document", "/Part", "/Art", "/Sect", "/Div")
+# elements taken out of a Form can also go straight into these
+_HOLDS_ELEMENTS = (*_GROUPING, "/TD", "/TH", "/LBody")
 # a Form directly inside one of these would break the structure of a table or a list
 _NO_FORM = ("/Table", "/TR", "/THead", "/TBody", "/TFoot", "/L", "/LI")
 HIDDEN = 2  # annotation flag bit 2
 
-WRAPPED, REPAIRED = "wrapped", "repaired"
+ADDED, WRAPPED, REPAIRED = "added", "wrapped", "repaired"
 SPLIT, UNWRAPPED = "split", "unwrapped"
 _DONE = {
+    ADDED: "Added {n} form field(s) to the structure tree, beside their text on the page.",
     WRAPPED: "Put {n} form field(s) inside a Form element.",
     REPAIRED: "Repaired the structure tree entry of {n} form field(s).",
     SPLIT: "Gave {n} form field(s) that shared a Form element their own one.",
@@ -72,6 +79,18 @@ def _box(raw: Any) -> tuple[float, float, float, float] | None:
 _FIELD, _CONTENT, _ELEMENT, _OTHER = "field", "content", "element", "other"
 
 
+@dataclass
+class _Added:
+    """A field put into the tree by its place on the page, and how to take it out again."""
+
+    widget: _Widget
+    elem: Any  # what its /ParentTree entry names
+    container: Any  # what its /K was added to
+    key: int
+    old_key: Any
+    had_page: bool | None  # for an empty Form that was filled: whether it had a /Pg
+
+
 class _Report:
     def __init__(self) -> None:
         self.done: dict[tuple[int, str], int] = {}
@@ -81,7 +100,8 @@ class _Report:
         self.done[(page, kind)] = self.done.get((page, kind), 0) + count
 
     def hold(self, page: int, reason: str, count: int = 1) -> None:
-        self.held[(page, reason)] = self.held.get((page, reason), 0) + count
+        if count:
+            self.held[(page, reason)] = self.held.get((page, reason), 0) + count
 
     def result(self) -> PassResult:
         order = list(_DONE)
@@ -182,10 +202,37 @@ class FormStructPass:
             report.hold(0, str(exc), len(widgets))
             return report.result()
         state = _State(pdf, root, tree_dict, entries, roles, widgets, report)
-        state.tag_listed(tree)
+        loose = state.tag_listed(tree)
+        if loose:
+            state.add_loose(pdf, ctx, loose)
         state.split_forms(tree)
         state.finish()
         return report.result()
+
+
+def _field_order(root: Any) -> dict[tuple[int, int], int]:
+    """For each annotation the tree names, its position in reading order (the first time)."""
+    order: dict[tuple[int, int], int] = {}
+    seen: set[tuple[int, int]] = set()
+    stack: list[Any] = [root]
+    nodes = 0
+    while stack and nodes < MAX_TREE_NODES:
+        item = stack.pop()
+        nodes += 1
+        target = _objr_target(item)
+        if target is not None:
+            order.setdefault(target, len(order))
+            continue
+        if not is_dict(item) or (item.objgen != (0, 0) and item.objgen in seen):
+            continue
+        seen.add(item.objgen)
+        stack.extend(reversed(kids_of(item)))
+    return order
+
+
+def _only_blank_replacement(elem: Any) -> bool:
+    texts = [value for key in _DESCRIBED if (value := get(elem, key)) is not None]
+    return bool(texts) and all(isinstance(v, pikepdf.String) and not str(v).strip() for v in texts)
 
 
 class _State(ParentTreeEditor):
@@ -205,6 +252,10 @@ class _State(ParentTreeEditor):
         self.roles = roles
         self.widgets = widgets
         self.report = report
+        self.made: set[tuple[int, int]] = set()  # Form elements made or filled for a field
+        self.new_fields: set[tuple[int, int]] = set()  # annotations added to the tree
+        self.boxes: dict[tuple[int, int], Rect] = {}
+        self.frames: dict[int, _mcidtext.PageGlyphs] = {}
         self.page_keys = {
             page.obj.objgen: key
             for page in pdf.pages
@@ -286,6 +337,309 @@ class _State(ParentTreeEditor):
         parent.K = pikepdf.Array(items)
         self._set_widget_entry(widget, elem)
         self.report.did(widget.page, WRAPPED)
+
+    # ---- a field that is not in the tree
+
+    def add_loose(self, pdf: pikepdf.Pdf, ctx: Context, loose: list[_Widget]) -> None:
+        by_page: dict[int, list[_Widget]] = {}
+        for widget in loose:
+            by_page.setdefault(widget.page - 1, []).append(widget)
+        bounds = bounds_of(pdf, ctx)
+        readable: dict[int, list[_Widget]] = {}
+        for index, group in sorted(by_page.items()):
+            problem = bounds.problem([index])
+            if problem is None:
+                readable[index] = group
+            else:
+                self.report.hold(index + 1, f"too much content to read ({problem})", len(group))
+        pages = {i: group[0].page_obj.objgen[0] for i, group in readable.items()}
+        try:
+            found = _mcidtext.extract(ctx.source, pages)
+        except Exception:
+            found = {}
+        added: dict[tuple[int, int], _Added] = {}
+        for index, group in readable.items():
+            page = found.get(index)
+            if page is None:
+                self.report.hold(index + 1, "the page text could not be read", len(group))
+            else:
+                self._add_on_page(group, page, added)
+        self._undo_reversals(added)
+        for new in added.values():
+            self.report.did(new.widget.page, ADDED)
+
+    def _add_on_page(
+        self,
+        group: list[_Widget],
+        page: _mcidtext.PageGlyphs,
+        added: dict[tuple[int, int], _Added],
+    ) -> None:
+        number, page_obj = group[0].page, group[0].page_obj
+        key = self.page_keys.get(page_obj.objgen)
+        listed = self.entries.get(key) if key is not None else None
+        if not isinstance(listed, pikepdf.Array):
+            self.report.hold(
+                number, "the page has no marked-content list in the /ParentTree", len(group)
+            )
+            return
+        self.frames[number] = page
+        boxes: dict[tuple[int, int], Rect] = {}
+        placed: list[Rect] = []
+        loose = {w.annot.objgen for w in group}
+        for og, widget in self.widgets.items():
+            if widget.page != number or not widget.visible():
+                continue
+            rect = annotation_rect(widget.annot)
+            if rect is None:
+                continue
+            box = page.regions([rect])[0]
+            if og in loose:
+                boxes[og] = box
+            else:
+                placed.append(box)
+        self.boxes.update(boxes)
+        self.report.hold(number, "it has no usable area", len(group) - len(boxes))
+        glyphs = [g for g in page.glyphs if not g.artifact]
+        for og in _fieldplace.in_reading_order(boxes):
+            widget = self.widgets[og]
+            try:
+                added[og] = self._add(widget, boxes[og], glyphs, placed, listed)
+            except _fieldplace.Hold as why:
+                self.report.hold(number, str(why))
+
+    def _owner(self, listed: Any, mcids: frozenset[int]) -> Any:
+        owners: dict[tuple[int, int], Any] = {}
+        for mcid in sorted(mcids):
+            owner: Any = listed[mcid] if mcid < len(listed) else None
+            if not is_dict(owner) or owner.objgen == (0, 0):
+                raise _fieldplace.Hold("the text there is not in the /ParentTree")
+            owners[owner.objgen] = owner
+        if len(owners) != 1:
+            raise _fieldplace.Hold("the text there belongs to more than one element")
+        return next(iter(owners.values()))
+
+    def _can_take_a_form(self, elem: Any) -> None:
+        role = element_role(elem, self.roles)
+        if role is None or role == "/Figure" or role in _NO_FORM:
+            raise _fieldplace.Hold("the element with the text beside it cannot hold a Form")
+        node = elem
+        for _ in range(MAX_DEPTH):
+            if not is_dict(node):
+                return
+            if any(get(node, key) is not None for key in _DESCRIBED):
+                raise _fieldplace.Hold("the text beside it has replacement text that would hide it")
+            node = get(node, "/P")
+
+    def _add(
+        self,
+        widget: _Widget,
+        box: Rect,
+        glyphs: list[_mcidtext.Glyph],
+        placed: list[Rect],
+        listed: Any,
+    ) -> _Added:
+        place = _fieldplace.locate(box, glyphs, placed)
+        owner = self._owner(listed, place.mcids)
+        page_og, mine = widget.page_obj.objgen, set(place.mcids)
+        theirs = own_page(owner)
+        items = kids_of(owner)
+        here = [i for i, k in enumerate(items) if refers_to(k, mine, page_og, theirs)]
+        if not here:
+            raise _fieldplace.Hold("the text there is not listed in its element")
+        if len(here) != here[-1] - here[0] + 1:
+            raise _fieldplace.Hold("the text under it is split by other content")
+        if _only_blank_replacement(owner):
+            # Word wraps a blank to write on in an element whose replacement text is a space;
+            # a field inside it would be hidden, so it goes right beside it
+            parent = get(owner, "/P")
+            siblings = kids_of(parent) if is_dict(parent) else []
+            at_parent = [
+                i for i, k in enumerate(siblings) if is_dict(k) and k.objgen == owner.objgen
+            ]
+            if len(here) != len(items) or len(at_parent) != 1 or parent.objgen == (0, 0):
+                raise _fieldplace.Hold("the text beside it has replacement text that would hide it")
+            owner, items, here = parent, siblings, at_parent
+        cell = None if place.under else self._empty_cell(owner, place, listed)
+        if cell is not None:
+            self._can_take_a_form(cell)
+            owner, items = cell, kids_of(cell)
+            at = len(items)
+        else:
+            self._can_take_a_form(owner)
+            at = here[-1] + 1 if place.after else here[0]
+            while place.after and at < len(items) and self._is_new(items[at]):
+                at += 1
+        new = self._fill_empty(owner, items, at, place.after or cell is not None, widget)
+        if new is None:
+            new = self._insert(owner, items, at, widget)
+        return new
+
+    def _is_new(self, item: Any) -> bool:
+        target = _objr_target(item)
+        if target is not None:
+            return target in self.new_fields
+        return is_dict(item) and item.objgen in self.made
+
+    def _is_empty_form(self, item: Any) -> bool:
+        return (
+            _is_element(item)
+            and item.objgen != (0, 0)
+            and element_role(item, self.roles) == _FORM
+            and not kids_of(item)
+            and not any(get(item, key) is not None for key in _DESCRIBED)
+        )
+
+    def _objr(self, widget: _Widget) -> pikepdf.Dictionary:
+        return pikepdf.Dictionary(Type=pikepdf.Name.OBJR, Obj=widget.annot, Pg=widget.page_obj)
+
+    def _fill_empty(
+        self, owner: Any, items: list[Any], at: int, after: bool, widget: _Widget
+    ) -> _Added | None:
+        """An empty Form element exactly at the place takes the field."""
+        if element_role(owner, self.roles) == _FORM:
+            return None
+        near = at if after else at - 1
+        found = items[near] if 0 <= near < len(items) else None
+        if found is None and items:  # the place is at the edge of the element
+            parent = get(owner, "/P")
+            siblings = kids_of(parent) if is_dict(parent) else []
+            mine = [i for i, k in enumerate(siblings) if is_dict(k) and k.objgen == owner.objgen]
+            if len(mine) == 1:
+                i = mine[0] + (1 if after else -1)
+                found = siblings[i] if 0 <= i < len(siblings) else None
+        if found is None or not self._is_empty_form(found):
+            return None
+        had_page = get(found, "/Pg") is not None
+        found.K = pikepdf.Array([self._objr(widget)])
+        found.Pg = widget.page_obj
+        self.made.add(found.objgen)
+        return self._record(widget, found, found, had_page=had_page)
+
+    def _insert(self, owner: Any, items: list[Any], at: int, widget: _Widget) -> _Added:
+        objr = self._objr(widget)
+        if element_role(owner, self.roles) == _FORM:  # split_forms gives it its own later
+            elem, item = owner, objr
+        else:
+            elem = item = self._new_element(_FORM, owner, [objr], widget.page_obj)
+            self.made.add(elem.objgen)
+        items.insert(at, item)
+        owner.K = pikepdf.Array(items)
+        return self._record(widget, elem, owner)
+
+    def _record(
+        self, widget: _Widget, elem: Any, container: Any, *, had_page: bool | None = None
+    ) -> _Added:
+        old = get(widget.annot, "/StructParent")
+        key = self.new_key()
+        widget.annot.StructParent = key
+        self.set_entry(key, elem)
+        self.new_fields.add(widget.annot.objgen)
+        return _Added(widget, elem, container, key, old, had_page)
+
+    def _empty_cell(self, owner: Any, place: _fieldplace.Place, listed: Any) -> Any:
+        """The one cell with no content between the text and the field, if the text is in a
+        table cell. A field alone in the only empty cell there belongs to it."""
+        cell = self._cell_of(owner)
+        if cell is None:
+            return None
+        row = get(cell, "/P")
+        if not is_dict(row) or element_role(row, self.roles) != "/TR":
+            return None
+        cells = [k for k in kids_of(row) if _is_element(k)]
+        order = [c.objgen for c in cells]
+        if cell.objgen not in order:
+            return None
+        at = order.index(cell.objgen)
+        start, end = (at + 1, len(cells)) if place.after else (0, at)
+        if place.other is not None and place.other < len(listed):
+            beyond = self._cell_of(listed[place.other])
+            if beyond is not None and beyond.objgen in order[start:end]:
+                end = order.index(beyond.objgen)
+        empty = [c for c in cells[start:end] if not self._has_content(c)]
+        if len(empty) > 1:
+            raise _fieldplace.Hold("several empty table cells could be its own")
+        return empty[0] if empty else None
+
+    def _cell_of(self, elem: Any) -> Any:
+        node = elem
+        for _ in range(MAX_DEPTH):
+            if not is_dict(node):
+                return None
+            if element_role(node, self.roles) in ("/TD", "/TH"):
+                return node
+            node = get(node, "/P")
+        return None
+
+    def _has_content(self, cell: Any) -> bool:
+        stack, nodes = [cell], 0
+        while stack:
+            nodes += 1
+            if nodes > MAX_CELL_NODES:
+                return True
+            item = stack.pop()
+            if _is_element(item):
+                stack.extend(kids_of(item))
+            elif _objr_target(item) not in self.widgets:
+                return True
+        return False
+
+    def _undo_reversals(self, added: dict[tuple[int, int], _Added]) -> None:
+        """Take out again the fields that would be read in the wrong order with another field
+        of their line."""
+        while added:
+            order = _field_order(self.root)
+            wrong: set[tuple[int, int]] = set()
+            for og, new in added.items():
+                box = self.boxes[og]
+                for other, widget in self.widgets.items():
+                    if other == og or widget.page != new.widget.page or other not in order:
+                        continue
+                    theirs = self.boxes.get(other) or self._box_of(widget)
+                    if theirs is None or not _fieldplace.fields_share_line(box, theirs):
+                        continue
+                    if (box[0] < theirs[0]) != (order[og] < order[other]):
+                        wrong.add(og)
+                        if other in added:
+                            wrong.add(other)
+            if not wrong:
+                return
+            for og in wrong:
+                self._remove(added.pop(og))
+                self.report.hold(
+                    self.widgets[og].page,
+                    "it would be read in the wrong order with another field of its line",
+                )
+
+    def _box_of(self, widget: _Widget) -> Rect | None:
+        """The box of a field the tree already named, in the layout space of its page."""
+        rect = annotation_rect(widget.annot)
+        frame = self.frames.get(widget.page)
+        return None if rect is None or frame is None else frame.regions([rect])[0]
+
+    def _remove(self, new: _Added) -> None:
+        og = new.widget.annot.objgen
+        if new.had_page is None:
+            new.container.K = pikepdf.Array(
+                [
+                    k
+                    for k in kids_of(new.container)
+                    if _objr_target(k) != og
+                    and not (
+                        new.elem is not new.container and is_dict(k) and k.objgen == new.elem.objgen
+                    )
+                ]
+            )
+        else:
+            del new.elem["/K"]
+            if not new.had_page:
+                del new.elem["/Pg"]
+        del self.tree[new.key]
+        del self.entries[new.key]
+        if new.old_key is None:
+            del new.widget.annot["/StructParent"]
+        else:
+            new.widget.annot.StructParent = new.old_key
+        self.new_fields.discard(og)
 
     def split_forms(self, tree: _Tree) -> None:
         # children first, so that a parent moves what its Form children became
@@ -373,7 +727,7 @@ class _State(ParentTreeEditor):
         if any(get(item, "/Stm") is not None for item in content):
             return "its Form element holds content of a form XObject"
         role = None if parent is self.root else element_role(parent, self.roles)
-        inline = parent is not self.root and role not in _GROUPING
+        inline = parent is not self.root and role not in _HOLDS_ELEMENTS
         if inline and any(p[0] == _ELEMENT for p in parts):
             return "its Form element holds other elements where they cannot be moved"
         if content and any(resolve_role(k, self.roles) != k for k in ("/P", "/Span")):

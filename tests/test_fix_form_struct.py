@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import pikepdf
-from builders import StructDoc, tagged_at
+import pytest
+from builders import StructDoc, tagged_at, text_at
 from pikepdf import Array, Dictionary, Name, String
 
 from pdfremedy.core.model import Context, PassResult
@@ -272,3 +273,142 @@ def test_hidden_and_off_page_fields_need_no_tag(tmp_path: Path) -> None:
     widget(doc, [900, 90, 950, 112])
     res, _ = run(doc, tmp_path)
     assert not res.changes and not res.pending
+
+
+# ---- case 4: a field that is not in the tree
+
+
+def line(mcid: int, x: float, s: str) -> str:
+    return tagged_at(mcid, x, 700, s)
+
+
+def field_at(doc: StructDoc, x0: float, x1: float, y0: float = 695, y1: float = 712) -> None:
+    widget(doc, [x0, y0, x1, y1])
+
+
+def paragraphs(pdf: pikepdf.Pdf) -> list[Any]:
+    return [shape(k) for k in pdf.Root.StructTreeRoot.K[0].K]
+
+
+ADDED = "Added {} form field(s) to the structure tree, beside their text on the page."
+
+
+def test_after_the_text_on_its_left(tmp_path: Path) -> None:
+    doc = StructDoc(line(0, 40, "Phone") + line(1, 260, "Fax"), [0, 1])
+    field_at(doc, 300, 360)
+    field_at(doc, 80, 200)
+    res, pdf = run(doc, tmp_path)
+    assert paragraphs(pdf) == [["P", 0, ["Form", "@field1"]], ["P", 1, ["Form", "@field0"]]]
+    assert_entries_agree(pdf)
+    assert [c.message for c in res.changes] == [ADDED.format(2)]
+    again(pdf, tmp_path)
+
+
+def test_before_the_text_on_its_right(tmp_path: Path) -> None:
+    doc = StructDoc(line(0, 100, "I agree"), [0])
+    field_at(doc, 80, 92)
+    _, pdf = run(doc, tmp_path)
+    assert paragraphs(pdf) == [["P", ["Form", "@field0"], 0]]
+    again(pdf, tmp_path)
+
+
+def test_two_fields_after_one_text_keep_their_order(tmp_path: Path) -> None:
+    doc = StructDoc(line(0, 40, "Date"), [0])
+    field_at(doc, 130, 160)
+    field_at(doc, 80, 110)
+    _, pdf = run(doc, tmp_path)
+    assert paragraphs(pdf) == [["P", 0, ["Form", "@field1"], ["Form", "@field0"]]]
+
+
+def test_over_a_blank_to_write_on(tmp_path: Path) -> None:
+    doc = StructDoc(line(0, 40, "Name") + line(1, 80, "________"), [0, 0])
+    field_at(doc, 78, 130)
+    _, pdf = run(doc, tmp_path)
+    assert paragraphs(pdf) == [["P", 0, 1, ["Form", "@field0"]]]
+    again(pdf, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("content", "x0", "x1", "y1", "reason"),
+    [
+        (line(0, 40, "Name ____ and date"), 66, 90, 712, "inside a marked content sequence"),
+        (line(0, 40, "Name"), 300, 360, 612, "no text on its line"),
+        (text_at(40, 700, "Name"), 80, 200, 712, "not tagged"),
+        (line(0, 40, "Name") + tagged_at(1, 40, 660, "Other"), 80, 200, 712, "several lines"),
+    ],
+)
+def test_no_proof_no_change(
+    tmp_path: Path, content: str, x0: float, x1: float, y1: float, reason: str
+) -> None:
+    doc = StructDoc(content, [0, 1])
+    bottom = {612: 600, 712: 650 if "Other" in content else 695}[int(y1)]
+    field_at(doc, x0, x1, bottom, y1)
+    res, _ = run(doc, tmp_path)
+    assert not res.changes
+    assert reason in res.pending[0].message
+
+
+def test_an_empty_form_at_the_place_takes_the_field(tmp_path: Path) -> None:
+    doc = StructDoc(line(0, 100, "I agree"), [0])
+    empty = doc.pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.Form, P=doc.elems[0]))
+    doc.elems[0].K = Array([empty, 0])
+    field_at(doc, 80, 92)
+    _, pdf = run(doc, tmp_path)
+    assert paragraphs(pdf) == [["P", ["Form", "@field0"], 0]]
+    again(pdf, tmp_path)
+
+
+def test_replacement_text_that_is_a_space_does_not_hide_the_field(tmp_path: Path) -> None:
+    doc = StructDoc(line(0, 40, "Name") + line(1, 80, "________"), [0, 1], tags=["P", "Span"])
+    blank = doc.elems[1]
+    blank.ActualText = String(" ")
+    blank.P = doc.elems[0]
+    doc.elems[0].K = Array([0, blank])
+    doc.doc.K = Array([doc.elems[0]])
+    field_at(doc, 78, 130)
+    _, pdf = run(doc, tmp_path)
+    assert paragraphs(pdf) == [["P", 0, ["Span", 1], ["Form", "@field0"]]]
+    again(pdf, tmp_path)
+
+
+def row(doc: StructDoc, extra: int) -> None:
+    """Make the two paragraphs the first and last cells of a table row, with ``extra`` empty
+    cells between them."""
+    table = doc.pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.Table, P=doc.doc))
+    tr = doc.pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.TR, P=table))
+    table.K = Array([tr])
+    cells = [
+        doc.pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.TD, P=tr, K=Array()))
+        for _ in range(2 + extra)
+    ]
+    for cell, elem in zip((cells[0], cells[-1]), doc.elems, strict=True):
+        cell.K = Array([elem])
+        elem.P = cell
+    tr.K = Array(cells)
+    doc.doc.K = Array([table])
+
+
+@pytest.mark.parametrize("empty", [1, 2])
+def test_the_one_empty_cell_of_the_row_takes_the_field(tmp_path: Path, empty: int) -> None:
+    doc = StructDoc(line(0, 40, "Phone") + line(1, 260, "Fax"), [0, 1])
+    row(doc, empty)
+    field_at(doc, 80, 200)
+    res, pdf = run(doc, tmp_path)
+    if empty == 2:
+        assert "several empty table cells" in res.pending[0].message
+    else:
+        cells = pdf.Root.StructTreeRoot.K[0].K[0].K[0].K
+        assert shape(cells[1]) == ["TD", ["Form", "@field0"]]
+        assert_entries_agree(pdf)
+        again(pdf, tmp_path)
+
+
+def test_fields_that_would_be_read_backwards_are_held(tmp_path: Path) -> None:
+    # the tree reads the right-hand text first
+    doc = StructDoc(line(0, 260, "Second") + line(1, 40, "First"), [0, 1])
+    field_at(doc, 80, 200)
+    field_at(doc, 300, 360)
+    res, pdf = run(doc, tmp_path)
+    assert not res.changes and "wrong order" in res.pending[0].message
+    assert paragraphs(pdf) == [["P", 0], ["P", 1]]
+    assert all("/StructParent" not in a for a in pdf.pages[0].obj.Annots)
