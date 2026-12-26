@@ -203,9 +203,12 @@ def in_empty_column(
     there = empty is not None and x0 >= empty[0] - tolerance
     if there and empty is not None and not last:
         there = x1 <= empty[1] + 1 if next_left is None else x0 < empty[1] and x1 <= next_left + 1
-    if label_first:  # a column ends before the next one's text starts, and holds its own
-        here = (empty is not None and x1 <= empty[0] + 1) or (
-            label is not None and x1 <= label[1] + 1
+    if label_first:
+        # Ending before the empty column's text is not enough: that text can be right-aligned
+        # in a column that starts further left. So it must also start where the text does.
+        here = label is not None and (
+            x1 <= label[1] + 1
+            or (empty is not None and x1 <= empty[0] + 1 and x0 <= label[1] + tolerance)
         )
     else:
         here = label is not None and x0 >= label[0] - 1

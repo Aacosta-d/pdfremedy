@@ -58,7 +58,7 @@ When every field of the document is in the tree, a `Form` with no `/K`, no `/Alt
 Being the only empty cell of the row is not enough. In a row "Name | (empty)" whose second column starts far to the right, a field next to "Name" is in the first column. So the left and right edges of the text in the same two columns of the other rows decide. Only rows with as many columns count (`/ColSpan` included), and only cells that cover one column.
 
 - The field is in the empty cell's column if it starts no more than a line height left of that column's text. If it is not the last column, it must also start before that text ends and stop before the next column's text.
-- It is in the column of the text if it ends before the empty column's text starts, or within the reach of other rows' text in that column. For an empty cell left of the text, it starts at or after the left edge of other rows' text in the text's column.
+- It is in the column of the text if it ends within the reach of other rows' text in that column, or if it starts there and ends before the empty column's text starts. Ending before that text alone shows nothing, because amounts are often right-aligned in a column that starts further left. For an empty cell left of the text, it starts at or after the left edge of other rows' text in the text's column.
 - In the first case the field goes into the empty cell, in the second it stays with the text. If both or neither hold, it is reported.
 
 This assumes that text in a column starts at or near its left edge. In a column of centred or right-aligned text a field can be reported that a person would place. None of the 29 corpus files measured has a field that uses this rule: the 20 fields that end up in a cell are all in a cell that has its own text.

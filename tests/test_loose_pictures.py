@@ -313,6 +313,38 @@ def test_alpha_and_direction_change_the_look(tmp_path: Path) -> None:
         assert items(save(pdf, tmp_path / "gs.pdf")) == expected
 
 
+@pytest.mark.parametrize(
+    ("entries", "expected"),
+    [
+        ({"/D": [[8, 8], 0]}, APART),
+        ({"/D": [[], 0], "/LC": 0, "/RI": Name.RelativeColorimetric, "/SA": True}, ONCE),
+        ({"/Unknown": 1}, APART),
+    ],
+    ids=["dashes", "defaults", "unknown"],
+)
+def test_line_style_set_by_the_graphics_state(
+    tmp_path: Path, entries: dict[str, Any], expected: list[tuple[int, bool]]
+) -> None:
+    pdf, doc = make("q /G0 gs /Fm0 Do Q", "q /Fm0 Do Q")
+    form = pdf.make_stream(b"100 400 m 200 480 l S")
+    form.update({"/Type": Name.XObject, "/Subtype": Name.Form, "/BBox": [0, 0, 612, 792]})
+    form.Resources = Dictionary()
+    for page in pdf.pages:
+        page.obj.Resources.XObject = Dictionary(Fm0=form)
+    doc.page.obj.Resources.ExtGState = Dictionary(G0=Dictionary(entries))
+    assert items(save(pdf, tmp_path / "line.pdf")) == expected
+
+
+@pytest.mark.parametrize("odd", ["/a w", "gs", "cs", "BT Tr ET", "(x) J", "[/a] 0 d"])
+def test_an_odd_operand_does_not_lose_the_picture(tmp_path: Path, odd: str) -> None:
+    assert asked(tmp_path, f"{odd} {MIDDLE}") == [(1, False)]
+
+
+def test_a_page_that_cannot_be_searched_is_reported(tmp_path: Path) -> None:
+    src = built(tmp_path, f"/a 0 0 1 0 0 cm {MIDDLE}")
+    assert any("1 page(s) could not be searched" in n for n in collect(src).notes)
+
+
 def test_a_stencil_takes_the_fill_colour(tmp_path: Path) -> None:
     for second, expected in (("1 0 0 rg", ONCE), ("0 0 1 rg", APART), ("/P0 scn", APART)):
         pdf, doc = make(f"1 0 0 rg {MIDDLE}", f"{second} {MIDDLE}")

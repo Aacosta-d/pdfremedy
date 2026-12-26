@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import io
 import zlib
 from collections import Counter
@@ -37,6 +38,7 @@ MCID_MARGIN = 64  # unused numbers a page may have below the new ones
 MAX_FIELDS = 10_000  # per document
 MAX_COMPARISONS = 20_000_000  # fields to place times characters on their pages
 _FORM = "/Form"
+_Edges = list[tuple[float, tuple[int, int]]]
 _DESCRIBED = ("/Alt", "/ActualText", "/E")
 # where a run of text taken out of a Form becomes a paragraph, not a span
 _GROUPING = ("/Document", "/Part", "/Art", "/Sect", "/Div")
@@ -385,6 +387,9 @@ class _State(ParentTreeEditor):
         self.frames: dict[int, _mcidtext.PageGlyphs] = {}
         self.texts: dict[int, dict[tuple[int, int], tuple[float, float]]] = {}  # by page
         self.rows: dict[tuple[int, int], list[Any]] = {}  # by table
+        # by page, first row of the table and number of columns: for each column the outermost
+        # left and right edges of its text, with their rows
+        self.edges: dict[tuple[int, tuple[int, int], int], dict[int, tuple[_Edges, _Edges]]] = {}
         self.page_keys = {
             page.obj.objgen: key
             for page in pdf.pages
@@ -980,19 +985,34 @@ class _State(ParentTreeEditor):
         """The left and right edge of the text in each column of the table of ``row``, from
         the rows with as many columns. The text of ``row`` itself does not count for the
         column ``label``."""
-        out: dict[int, tuple[float, float]] = {}
-        for other in self._rows(row):
-            cells = [k for k in kids_of(other) if _is_element(k)]
-            grid = _grid(cells)
-            if not grid or grid[-1][1] != width:
-                continue
-            for cell, (start, end) in zip(cells, grid, strict=True):
-                found = texts.get(cell.objgen)
-                mine = other.objgen == row.objgen and start == label
-                if found is None or end != start + 1 or mine:
+        rows = self._rows(row)
+        key = (number, rows[0].objgen if rows else row.objgen, width)
+        if key not in self.edges:
+            found: dict[int, dict[tuple[int, int], tuple[float, float]]] = {}
+            for other in rows:
+                cells = [k for k in kids_of(other) if _is_element(k)]
+                grid = _grid(cells)
+                if not grid or grid[-1][1] != width:
                     continue
-                x0, x1 = out.get(start, found)
-                out[start] = (min(x0, found[0]), max(x1, found[1]))
+                for cell, (start, end) in zip(cells, grid, strict=True):
+                    edges = texts.get(cell.objgen)
+                    if edges is not None and end == start + 1:
+                        found.setdefault(start, {})[other.objgen] = edges
+            # the two outermost on each side: one of them may be the row that does not count
+            self.edges[key] = {
+                start: (
+                    heapq.nsmallest(2, ((x0, og) for og, (x0, _) in by_row.items())),
+                    heapq.nlargest(2, ((x1, og) for og, (_, x1) in by_row.items())),
+                )
+                for start, by_row in found.items()
+            }
+        out: dict[int, tuple[float, float]] = {}
+        for start, (lefts, rights) in self.edges[key].items():
+            skip = row.objgen if start == label else None
+            left = next((x for x, og in lefts if og != skip), None)
+            right = next((x for x, og in rights if og != skip), None)
+            if left is not None and right is not None:
+                out[start] = (left, right)
         return out
 
     def _rows(self, row: Any) -> list[Any]:

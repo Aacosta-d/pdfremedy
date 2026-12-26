@@ -442,7 +442,7 @@ def test_the_one_empty_cell_of_the_row_takes_the_field(tmp_path: Path, empty: in
 
 
 def test_a_field_in_the_column_of_its_label_stays_there(tmp_path: Path) -> None:
-    doc = table_doc([[(40, "Item"), (400, "Office use only")], [(40, "Name"), None]])
+    doc = table_doc([[(40, "Description"), (400, "Office use only")], [(40, "Name"), None]])
     field_at(doc, 85, 180, 665, 682)
     _, pdf = run(doc, tmp_path)
     assert cell_shapes(pdf, 1) == [["TD", ["P", 2, ["Form", "@field0"]]], ["TD"]]
@@ -456,8 +456,10 @@ def test_a_field_in_the_column_of_its_label_stays_there(tmp_path: Path) -> None:
         ([[(40, "Name"), None]], 85, 180),
         # past the text of its column, but short of where the other column's starts
         ([[(40, "Item"), (130, "Use")], [(40, "Name"), None]], 85, 180),
+        # the amount can be right-aligned in a column that starts before the field
+        ([[(40, "Item"), (400, "$5.00")], [(40, "Name of the person"), None]], 200, 300),
     ],
-    ids=["no-other-rows", "across-the-columns"],
+    ids=["no-other-rows", "across-the-columns", "right-aligned-column"],
 )
 def test_a_field_the_table_does_not_place_is_held(
     tmp_path: Path, rows: list[list[tuple[float, str] | None]], x0: float, x1: float

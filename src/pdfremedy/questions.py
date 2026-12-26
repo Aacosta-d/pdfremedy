@@ -227,6 +227,10 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
             notes.append("This document has too much content to look for pictures with no tag.")
         else:
             loose = {i.id: i for i in found.items}
+            if found.unread:
+                notes.append(
+                    f"{found.unread} page(s) could not be searched for pictures with no tag."
+                )
             if found.too_large:
                 notes.append(
                     f"{found.too_large} item(s) with no tag are too large to compare, "

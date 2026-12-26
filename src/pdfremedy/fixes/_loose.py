@@ -65,7 +65,18 @@ _EXT = {
     "/op": (False,),
     "/TR": ("/Identity",),
     "/TR2": ("/Default",),
+    "/OPM": (0,),
+    "/RI": ("/RelativeColorimetric",),
 }
+_EXT_LINE = {"/LW": "w", "/LC": "J", "/LJ": "j", "/ML": "M", "/D": "d"}
+# entries for text or for printing presses; any other one that is not known is not comparable
+_EXT_OTHER = frozenset(
+    {"/Type", "/Font", "/SA", "/FL", "/SM", "/TK", "/HT", "/BG", "/BG2", "/UCR", "/UCR2"}
+    | {"/AAPL:AA"}
+)
+_STYLE = frozenset(
+    {*["g", "rg", "k", "cs", "sc", "scn", "G", "RG", "K", "CS", "SC", "SCN", "gs", "Tr"], *_LINE}
+)
 _SKIP = frozenset({"/Parent", "/Length", "/StructParent", "/StructParents"})
 # elements that only group others: a picture can go between their kids
 _GROUPING = frozenset({"/Document", "/Part", "/Art", "/Sect", "/Div", "/NonStruct"})
@@ -461,18 +472,37 @@ class _Finder:
                     return replace(state, ext=None)
             else:
                 kept[key] = str(value)
-        width = number(get(found, "/LW"))
-        if width is not None:
-            state = self.line(state, "w", repr([width]))
+        known = {*_EXT, *_EXT_LINE, *_EXT_OTHER}
+        if any(str(key) not in known for key in found.keys()):  # noqa: SIM118
+            return replace(state, ext=None)
+        for key, op in _EXT_LINE.items():
+            value = get(found, key)
+            if value is not None:
+                state = self.line(state, op, list(value) if key == "/D" else [value])
         return replace(state, ext=tuple(sorted(kept.items())))
 
-    def line(self, state: _State, op: str, value: str) -> _State:
+    def line(self, state: _State, op: str, operands: list[Any]) -> _State:
+        value = repr(
+            [[float(x) for x in v] if isinstance(v, pikepdf.Array) else float(v) for v in operands]
+        )
         kept = dict(state.line)
         if value == _LINE[op]:
             kept.pop(op, None)
         else:
             kept[op] = value
         return replace(state, line=tuple(sorted(kept.items())))
+
+    def style(self, state: _State, op: str, instr: Any, resources: Any) -> _State:
+        """``state`` after an operator that changes how things look."""
+        if op in ("g", "rg", "k", "cs", "sc", "scn"):
+            return replace(state, fill=self.colour(op, instr, state.fill, resources))
+        if op in ("G", "RG", "K", "CS", "SC", "SCN"):
+            return replace(state, stroke=self.colour(op, instr, state.stroke, resources))
+        if op in _LINE:
+            return self.line(state, op, list(instr.operands))
+        if op == "gs":
+            return self.ext(state, str(instr.operands[0]), resources)
+        return replace(state, text_clip=(number(instr.operands[0]) or 0) >= 4)
 
     def page(self, index: int, page: pikepdf.Page) -> None:
         resources = inherited(page.obj, "/Resources")
@@ -501,20 +531,13 @@ class _Finder:
                 if m is None:
                     raise ValueError("unreadable matrix")
                 state = replace(state, ctm=multiply(m, state.ctm))
-            elif op in ("g", "rg", "k", "cs", "sc", "scn"):
-                state = replace(state, fill=self.colour(op, instr, state.fill, resources))
-            elif op in ("G", "RG", "K", "CS", "SC", "SCN"):
-                state = replace(state, stroke=self.colour(op, instr, state.stroke, resources))
-            elif op in _LINE:
-                values = [
-                    [float(x) for x in v] if isinstance(v, pikepdf.Array) else float(v)
-                    for v in instr.operands
-                ]
-                state = self.line(state, op, repr(values))
-            elif op == "gs":
-                state = self.ext(state, str(instr.operands[0]), resources)
-            elif op == "Tr":
-                state = replace(state, text_clip=(number(instr.operands[0]) or 0) >= 4)
+            elif op in _STYLE:
+                try:
+                    state = self.style(state, op, instr, resources)
+                except ScanLimit:
+                    raise
+                except Exception:  # odd operands: what follows is not compared
+                    state = replace(state, ext=None)
             elif op in _SHOW:
                 if state.text_clip:
                     state = replace(state, odd_clip=True)
