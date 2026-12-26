@@ -9,6 +9,7 @@ from pdfremedy.fixes.artifacts_graphics import ArtifactsGraphicsPass
 from pdfremedy.fixes.cidset import CidSetPass
 from pdfremedy.fixes.fonts import FontsPass
 from pdfremedy.fixes.heading_levels import HeadingLevelsPass
+from pdfremedy.fixes.heading_sections import HeadingSectionsPass
 from pdfremedy.fixes.lang import LangPass
 from pdfremedy.fixes.layer_names import LayerNamesPass
 from pdfremedy.fixes.link_contents import LinkContentsPass
@@ -24,6 +25,7 @@ REGISTRY: dict[str, Callable[[], Pass]] = {
     LangPass.name: LangPass,
     # before title, which can take the only H1 as a title
     HeadingLevelsPass.name: HeadingLevelsPass,
+    HeadingSectionsPass.name: HeadingSectionsPass,
     TitlePass.name: TitlePass,
     TagBasicPass.name: TagBasicPass,
     MarkedPass.name: MarkedPass,

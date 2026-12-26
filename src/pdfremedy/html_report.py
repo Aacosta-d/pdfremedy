@@ -31,6 +31,7 @@ MAX_SHOWN_TITLE = 200
 FIXED = {
     "lang": "Set the document language",
     "heading-levels": "Renumbered headings so that no level is skipped",
+    "heading-sections": "Put headings without a level in sections of their own",
     "title": "Fixed the document title",
     "marked": "Marked the document as tagged",
     "tabs-order": "Set the tab order on pages with links or form fields",
@@ -49,6 +50,7 @@ FIXED = {
 PERSON = {
     "lang": "Document language",
     "heading-levels": "Heading levels",
+    "heading-sections": "Headings without a level",
     "title": "Document title",
     "marked": "Tagging",
     "tabs-order": "Tab order",
