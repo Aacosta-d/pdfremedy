@@ -706,6 +706,6 @@ def test_a_column_heading_in_a_table_is_not_a_caption(tmp_path: Path) -> None:
 
 def test_text_with_no_height_is_no_caption(tmp_path: Path) -> None:
     content = "/P <</MCID 0>> BDC BT /F1 0 Tf 40 700 Td (Name) Tj ET EMC"
-    doc = caption_doc(content, [0], (30, 90, 700))
+    doc = caption_doc(content, [0], (30, 90, 682))
     res, _ = run(doc, tmp_path)
     assert not res.changes
