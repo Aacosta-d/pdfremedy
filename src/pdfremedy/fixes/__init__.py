@@ -9,6 +9,7 @@ from pdfremedy.fixes.artifacts_graphics import ArtifactsGraphicsPass
 from pdfremedy.fixes.cidset import CidSetPass
 from pdfremedy.fixes.field_names import FieldNamesPass
 from pdfremedy.fixes.fonts import FontsPass
+from pdfremedy.fixes.form_struct import FormStructPass
 from pdfremedy.fixes.heading_levels import HeadingLevelsPass
 from pdfremedy.fixes.heading_sections import HeadingSectionsPass
 from pdfremedy.fixes.lang import LangPass
@@ -37,6 +38,7 @@ REGISTRY: dict[str, Callable[[], Pass]] = {
     LayerNamesPass.name: LayerNamesPass,
     LinkContentsPass.name: LinkContentsPass,
     LinkStructPass.name: LinkStructPass,
+    FormStructPass.name: FormStructPass,
     FieldNamesPass.name: FieldNamesPass,
     ListItemsPass.name: ListItemsPass,
     # before table-span, which leaves a table with something else in a row alone
