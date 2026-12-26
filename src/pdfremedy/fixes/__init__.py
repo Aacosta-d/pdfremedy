@@ -14,6 +14,7 @@ from pdfremedy.fixes.lang import LangPass
 from pdfremedy.fixes.layer_names import LayerNamesPass
 from pdfremedy.fixes.link_contents import LinkContentsPass
 from pdfremedy.fixes.link_struct import LinkStructPass
+from pdfremedy.fixes.list_items import ListItemsPass
 from pdfremedy.fixes.marked import MarkedPass
 from pdfremedy.fixes.table_scope import TableScopePass
 from pdfremedy.fixes.table_span import TableSpanPass
@@ -34,6 +35,7 @@ REGISTRY: dict[str, Callable[[], Pass]] = {
     LayerNamesPass.name: LayerNamesPass,
     LinkContentsPass.name: LinkContentsPass,
     LinkStructPass.name: LinkStructPass,
+    ListItemsPass.name: ListItemsPass,
     TableSpanPass.name: TableSpanPass,
     TableScopePass.name: TableScopePass,
     ArtifactsGraphicsPass.name: ArtifactsGraphicsPass,
