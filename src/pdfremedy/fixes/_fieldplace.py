@@ -14,6 +14,11 @@ from typing import Any
 from pdfremedy.fixes._linktext import Rect
 from pdfremedy.fixes._mcidtext import Glyph, inside
 
+# In line heights of the text beside the field (ADR 0017, "How far the text may be")
+ADJACENT = 1.0  # a label this close beside the field is its own
+MAX_GAP = 8.0  # further than this, the text is another column's
+CAPTION = 1.5  # text this close above or below the field may be its caption
+
 
 class Hold(Exception):
     """The page does not show where the field is read. The message says why."""
@@ -74,6 +79,27 @@ def _is_inside_sequence(glyphs: Sequence[Glyph], mcids: frozenset[int], field: R
     }
 
 
+def _gap(glyph: Glyph, field: Rect) -> float:
+    """The distance from the field to a character beside it, in that character's height."""
+    if glyph.box is None:
+        return 0.0
+    height = glyph.box[3] - glyph.box[1]
+    return max(field[0] - glyph.box[2], glyph.box[0] - field[2], 0.0) / height
+
+
+def _has_caption(glyphs: Sequence[Glyph], field: Rect, beside: int | None) -> bool:
+    """Text of another sequence directly above or below the field."""
+    for g in glyphs:
+        if g.blank or g.box is None or g.mcid == beside or same_line(g.box, field):
+            continue
+        x0, y0, x1, y1 = g.box
+        height = y1 - y0
+        distance = max(y0 - field[3], field[1] - y1)
+        if min(x1, field[2]) > max(x0, field[0]) and distance <= CAPTION * height:
+            return True
+    return False
+
+
 def locate(field: Rect, glyphs: Sequence[Glyph], placed: Sequence[Rect]) -> Place:
     """``glyphs`` are those of the field's page that are not artifacts; ``placed`` the boxes of
     the fields there that the tree already names. Raises :class:`Hold`."""
@@ -99,8 +125,13 @@ def locate(field: Rect, glyphs: Sequence[Glyph], placed: Sequence[Rect]) -> Plac
         (g for g in line if g.cx >= x), key=lambda g: g.box[0] if g.box else 0, default=None
     )
     anchor = left or right
+    if left and right and _gap(left, field) > ADJACENT and _gap(right, field) <= ADJACENT:
+        anchor = right
     if anchor is None:  # line is not empty, so one of the two is there
         raise Hold("there is no text on its line to show where it is read")
+    gap = _gap(anchor, field)
+    if gap > MAX_GAP or (gap > ADJACENT and _has_caption(glyphs, field, anchor.mcid)):
+        raise Hold("the text on its line is too far away to be its label")
     low, high = sorted((anchor.cx, x))
     if any(fields_share_line(o, field) and low < _centre(o)[0] < high for o in placed):
         raise Hold("another field lies between it and the text beside it")

@@ -483,3 +483,29 @@ def test_too_many_fields_are_reported(tmp_path: Path, monkeypatch: pytest.Monkey
     shared_form(doc, 2)
     res, _ = run(doc, tmp_path)
     assert not res.changes and "too many form fields" in res.pending[0].message
+
+
+# ---- two columns
+
+
+def test_the_other_column_does_not_take_a_field(tmp_path: Path) -> None:
+    # left column: a paragraph. Right column: a field with its caption under it.
+    content = line(0, 40, "Terms of use") + tagged_at(1, 400, 682, "Signature")
+    doc = StructDoc(content, [0, 1])
+    field_at(doc, 390, 520)
+    res, _ = run(doc, tmp_path)
+    assert not res.changes and "too far away" in res.pending[0].message
+
+
+def test_a_far_text_with_nothing_else_near_is_the_label(tmp_path: Path) -> None:
+    doc = StructDoc(line(0, 40, "Total"), [0])
+    field_at(doc, 100, 160)
+    res, pdf = run(doc, tmp_path)
+    assert res.changes and paragraphs(pdf) == [["P", 0, ["Form", "@field0"]]]
+
+
+def test_the_adjacent_side_wins(tmp_path: Path) -> None:
+    doc = StructDoc(line(0, 40, "Column one") + line(1, 362, "Yes"), [0, 1])
+    field_at(doc, 348, 358)
+    _, pdf = run(doc, tmp_path)
+    assert paragraphs(pdf) == [["P", 0], ["P", ["Form", "@field0"], 1]]

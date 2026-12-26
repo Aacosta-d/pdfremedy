@@ -53,8 +53,17 @@ The files with this shape (Word exports) have on the `Form` an empty `/T` and a 
 
 When every field of the document is in the tree, a `Form` with no `/K`, no `/Alt`, `/ActualText`, `/E` or title, and not named by the `/ParentTree`, stands for nothing. It is removed, and its `/ID` leaves the `/IDTree`. While a field is missing, empty elements stay, because one of them may be its place.
 
+## How far the text may be
+
+Text on the same line can belong to another column. Over the 25 fields placed beside text in the corpus, the distance from field to text, in line heights of that text, was at most 1.0 for 19. The others: a row of labels (Shipping, Tax, Tip, Total) 1.0 to 3.3 from their fields, a column of radio buttons 6.9 from the word "Other", and one field at 11.1 from the blank of another field, with its own caption right under it. That last one was wrong to place, although the order happened to come out right. So:
+
+- text further than 8 line heights is not a label;
+- text further than 1 line height is not one either when other text sits directly above or below the field (within 1.5 line heights);
+- when the text on the left is further than 1 line height and the text on the right is not, the field goes before the right one.
+
+One placement became a hold. The other 24 were compared with the page images and none is wrong. Rulings and boxes between field and text are not looked at.
+
 ## Limits
 
 - A document with more than 10,000 fields, or more than 20 million field-by-character comparisons, has its loose fields reported.
 - The reading order around a placed field is that of the source's own tags. Some sources order their tags unlike the page, and the field follows its text.
-- "Text on the left" can be a different column.
