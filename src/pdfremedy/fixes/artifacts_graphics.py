@@ -47,6 +47,10 @@ Corners and frames are left alone next to a graphic, like the other candidates. 
 comparisons of rules 4 to 6 have a budget for the whole document; once it is spent they mark
 nothing more, and the other rules go on.
 
+Marked content with no MCID that is not an artifact counts as if it was not there, unless it
+says it is content (``/Figure``, ``/Form``, ``/Formula``, ``/ADBE_FillSign``, or an ``/Alt``,
+``/ActualText`` or ``/E``): paths there are reported and never marked.
+
 Everything else is left as it is and counted in the report.
 """
 
@@ -196,6 +200,11 @@ def _describe(
         "line or rectangle next to a graphic that was left alone",
         "lines or rectangles next to a graphic that was left alone",
     )
+    add(
+        counts.claimed,
+        "path in a Figure or Form mark that has no tag",
+        "paths in Figure or Form marks that have no tag",
+    )
     add(counts.curves, "curve", "curves")
     add(counts.other_paths, "other path", "other paths")
     add(counts.images, "image", "images")
@@ -248,11 +257,45 @@ class ArtifactsGraphicsPass:
             if p.near_capped:
                 skipped.append(Note(_NEAR_CAPPED, p.index + 1))
         pending = list(skipped)
-        summary = _describe(total, rects_no_text, rects_untagged, patterns, through_text, near)
+        data = Summary(total, rects_no_text, rects_untagged, patterns, through_text, near)
+        summary = data.message(Counts())
         if summary is not None:
             pending.append(Note(summary))
         pending.sort(key=lambda n: (n.page is None, n.page or 0))
-        return PassResult(tuple(changes), tuple(pending))
+        return PassResult(tuple(changes), tuple(pending), data=None if summary is None else data)
+
+
+@dataclass(frozen=True)
+class Summary:
+    """The data of :class:`ArtifactsGraphicsPass`: what its note about the rest counts."""
+
+    counts: Counts
+    rects_no_text: int
+    rects_untagged_text: int
+    patterns: int
+    through_text: int
+    near_graphic: int
+
+    def message(self, gone: Counts) -> str | None:
+        """The note once ``gone``, answered by a person, is no longer left."""
+        c = self.counts
+        left = Counts(
+            c.curves,
+            c.other_paths,
+            max(c.images - gone.images, 0),
+            max(c.shadings - gone.shadings, 0),
+            c.untagged_text,
+            max(c.in_forms - gone.in_forms, 0),
+            c.claimed,
+        )
+        return _describe(
+            left,
+            self.rects_no_text,
+            self.rects_untagged_text,
+            self.patterns,
+            self.through_text,
+            self.near_graphic,
+        )
 
 
 def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[Note]]:
@@ -276,7 +319,7 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
             budget = Budget(allowed)
             instructions = list(pikepdf.parse_content_stream(page))
             try:
-                scan = scan_page(instructions, resources, budget, form_memo, pairs)
+                scan = scan_page(instructions, resources, budget, form_memo, pairs, strict=True)
             finally:
                 document_left -= allowed - max(budget.left, 0)
         except ScanLimit:

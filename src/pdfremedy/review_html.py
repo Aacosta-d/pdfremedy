@@ -249,15 +249,30 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion, others: i
             f'<button type="button" class="take" data-text="{words}">Use as description</button>'
             "</div>"
         )
-    if len(q.ids) == 1 and len(q.pages) > 1:
+    if q.untagged:
+        again = (
+            '<p class="hint">This picture has no tag, so a screen reader does not know it is '
+            "there. Describe it, or mark it as decoration.</p>"
+        ) + again
+    if q.once_on is not None:
+        again += (
+            f'<p class="hint">It is in the same place on {len(q.pages)} pages. A description '
+            f"is read once, on page {q.once_on}; the other pages are marked as decoration.</p>"
+        )
+    elif q.untagged > 1 and len(q.ids) == 1:
+        again += (
+            f'<p class="hint">This picture appears {q.untagged} times. One answer covers all '
+            "of them.</p>"
+        )
+    if len(q.ids) == 1 and len(q.pages) > 1 and not q.untagged:
         again += (
             f'<p class="hint">This picture runs over several pages; only the part on page '
             f"{q.pages[0]} is shown.</p>"
         )
-    if len(q.ids) > 1:
+    if len(q.ids) > 1 and q.once_on is None:
+        times = "more than once" if q.untagged else f"{len(q.ids)} times"
         again += (
-            f'<p class="hint">The same picture appears {len(q.ids)} times. '
-            "One answer covers all of them.</p>"
+            f'<p class="hint">The same picture appears {times}. One answer covers all of them.</p>'
         )
     ids = _e(" ".join(q.ids), 1_000_000)
     same = everywhere = ""
@@ -275,7 +290,7 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion, others: i
         )
     return (
         f'<fieldset class="question" data-type="figure" data-ids="{ids}"{same}>'
-        f"<legend>Picture {n}, {where}</legend>{picture}{again}"
+        f"<legend>Picture {n}, {where}{' (no tag)' if q.untagged else ''}</legend>{picture}{again}"
         f'<label for="f{i}-p{n}">Describe what the image tells the reader</label>'
         f'<textarea id="f{i}-p{n}" maxlength="{MAX_ALT}" aria-describedby="f{i}-p{n}-error">'
         f"{text}</textarea>"

@@ -14,7 +14,7 @@ import pikepdf
 
 from pdfremedy.answers import MAX_FIELDS, MAX_FIGURES
 from pdfremedy.core.model import Context, PassResult
-from pdfremedy.fixes import _fieldlabels, _fields, _figtext, _heading, _pdfminer, _title
+from pdfremedy.fixes import _fieldlabels, _fields, _figtext, _heading, _loose, _pdfminer, _title
 from pdfremedy.fixes._bounds import Bounds, bounds_of
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._figures import Figure, Tree, find_figures
@@ -70,6 +70,11 @@ class FigureQuestion:
     cutout: str | None = None
     """A short hash of the picture, for one that may be merged with equal ones. The page uses
     it to offer an answer to other files, also when the picture itself is left out."""
+    untagged: int = 0
+    """How often a picture with no tag is painted; 0 for a tagged figure."""
+    once_on: int | None = None
+    """For one painted at the same place on several pages: a description is written on this
+    page only, and the repeats are decoration."""
 
 
 @dataclass(frozen=True)
@@ -180,23 +185,57 @@ def _picture(renderer: Renderer, figure: Figure, ident: str) -> tuple[FigureQues
     except Exception:
         return replace(none, missing="The page could not be drawn."), False
     # only the first page is drawn: two longer figures can look the same there
-    mergeable = len(figure.pages) == 1 and not shot.whole_page and not shot.uniform
+    # an untagged picture on several pages is one object, so its first page stands for it
+    mergeable = (
+        (len(figure.pages) == 1 or figure.elem is None) and not shot.whole_page and not shot.uniform
+    )
     key = hashlib.sha256(shot.png).hexdigest()[:16] if mergeable else None
     return replace(none, png=shot.png, whole_page=shot.whole_page, cutout=key), mergeable
 
 
+def _untagged(item: _loose.Item) -> Figure:
+    """An untagged picture in the shape the figure questions take."""
+    first = item.spots[0]
+    return Figure(
+        None,
+        None,
+        (),
+        False,
+        objects=[] if first.box is None else [(first.page, first.box)],
+        pages=item.pages,
+        plain=False,
+        unplaced=True,
+        fingerprint=item.id,
+    )
+
+
 def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuestion], list[str]]:
+    notes: list[str] = []
     try:
         tree = find_figures(pdf, bounds_of(pdf, ctx))
     except ScanLimit:
-        return [], [
+        tree = None
+        notes.append(
             "The structure of this document is too large to read, so its pictures are not "
             "listed here."
-        ]
-    lacking = [f for f in tree.figures if not f.described]
-    if not lacking:
-        return [], []
-    notes: list[str] = []
+        )
+    loose: dict[str, _loose.Item] = {}
+    if tree is not None:
+        try:
+            found = _loose.find_loose(pdf, bounds_of(pdf, ctx))
+        except ScanLimit:
+            notes.append("This document has too much content to look for pictures with no tag.")
+        else:
+            loose = {i.id: i for i in found.items}
+            if found.with_text:
+                notes.append(
+                    f"{found.with_text} item(s) with no tag hold text as well as drawing, "
+                    "so they are not asked here."
+                )
+    lacking = [] if tree is None else [f for f in tree.figures if not f.described]
+    lacking += [_untagged(i) for i in loose.values()]
+    if tree is None or not lacking:
+        return [], notes
     ids: dict[str, int] = {}
     for f in lacking:
         ids[f.fingerprint] = ids.get(f.fingerprint, 0) + 1
@@ -231,13 +270,22 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
             text = ident in with_text
             if renderer is None:
                 why = "The page could not be drawn."
-                questions.append(FigureQuestion((ident,), pages, missing=why, has_text=text))
+                made = FigureQuestion((ident,), pages, missing=why, has_text=text)
+                if ident in loose:
+                    item = loose[ident]
+                    once = item.spots[0].page + 1 if item.same_place else None
+                    made = replace(made, untagged=len(item.spots), once_on=once)
+                questions.append(made)
                 continue
             full = shown >= MAX_IMAGES or size >= MAX_IMAGE_BYTES
             made, mergeable = _picture(renderer, figure, ident)
             # one that cannot be seen here is not in the group that is marked with one click
             line = not text and made.png is not None and _is_line(renderer, figure)
             made = replace(made, has_text=text, line=line, text=words.get(ident))
+            if ident in loose:
+                item = loose[ident]
+                once = item.spots[0].page + 1 if item.same_place else None
+                made = replace(made, untagged=len(item.spots), once_on=once)
             if mergeable and made.png is not None and made.png in same:
                 at = same[made.png]
                 old = questions[at]
@@ -248,6 +296,8 @@ def _figure_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FigureQuesti
                     has_text=old.has_text or text,
                     line=old.line and made.line,
                     text=old.text if old.text == made.text else None,
+                    untagged=old.untagged + made.untagged,
+                    once_on=old.once_on or made.once_on,
                 )
                 continue
             if made.png is not None:

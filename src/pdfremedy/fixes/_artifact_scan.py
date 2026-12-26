@@ -22,6 +22,7 @@ import pikepdf
 from pdfremedy.fixes._artifact_shapes import Pairs, Underlay, grown
 from pdfremedy.fixes._content import MAX_FORM_DEPTH, ScanLimit
 from pdfremedy.fixes._linktext import number
+from pdfremedy.fixes._structtree import plain_int
 from pdfremedy.fixes._util import get, is_dict
 
 THIN = 2.0  # points
@@ -65,6 +66,8 @@ _DEFAULTS = {
 }
 MITER = 10.0  # the default miter limit
 _NO_OPERANDS: list[Any] = []
+# marked content with no MCID that still says what it holds is content
+_CLAIMS = frozenset({"/Figure", "/Form", "/Formula", "/ADBE_FillSign"})
 
 
 # what decides how a fill looks: colour space, colour, and the names of the ExtGStates set so
@@ -118,6 +121,8 @@ class Counts:
     shadings: int = 0
     untagged_text: int = 0
     in_forms: int = 0
+    claimed: int = 0
+    """Paths in marked content that has no MCID but says it is content (``strict`` only)."""
 
     def add(self, other: Counts) -> None:
         self.curves += other.curves
@@ -126,6 +131,7 @@ class Counts:
         self.shadings += other.shadings
         self.untagged_text += other.untagged_text
         self.in_forms += other.in_forms
+        self.claimed += other.claimed
 
     @property
     def total(self) -> int:
@@ -136,6 +142,7 @@ class Counts:
             + self.shadings
             + self.untagged_text
             + self.in_forms
+            + self.claimed
         )
 
 
@@ -456,7 +463,7 @@ def _placed(ctm: Matrix, box: Sequence[float]) -> Rect:
     return _bbox([_apply(ctm, x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))])
 
 
-def _xobject_box(xobj: Any, ctm: Matrix) -> Rect | None:
+def xobject_box(xobj: Any, ctm: Matrix) -> Rect | None:
     """Where an image or a form can paint, or None when that is not known."""
     sub = get(xobj, "/Subtype")
     if sub == pikepdf.Name.Image:
@@ -474,7 +481,7 @@ def _xobject_box(xobj: Any, ctm: Matrix) -> Rect | None:
         return None
 
 
-def _count_form(
+def count_form(
     form: Any,
     resources: Any,
     active: frozenset[tuple[int, int]],
@@ -525,7 +532,7 @@ def _count_form(
                     continue
                 inner = get(xobj, "/Resources")
                 inner = inner if is_dict(inner) else resources
-                out.add(_count_form(xobj, inner, active | {sog}, depth + 1, budget, memo))
+                out.add(count_form(xobj, inner, active | {sog}, depth + 1, budget, memo))
     if og != (0, 0):
         memo[og] = out
     return out
@@ -539,16 +546,40 @@ def _ext_line_width(resources: Any, ops: Sequence[Any]) -> float | None:
     return number(get(state, "/LW")) if is_dict(state) else None
 
 
+def mark_kind(instr: Any, resources: Any) -> str:
+    """What marked content means for veraPDF: "covered" (an MCID or an artifact), "claimed"
+    (no MCID, but it says it is content) or "none", which counts as if it was not there."""
+    operands = list(instr.operands)
+    tag = str(operands[0]) if operands else ""
+    if tag == "/Artifact":
+        return "covered"
+    props: Any = None
+    if str(instr.operator) == "BDC" and len(operands) == 2:
+        props = operands[1]
+        if isinstance(props, pikepdf.Name):
+            props = get(get(resources, "/Properties"), str(props))
+        mcid = plain_int(get(props, "/MCID"))
+        if mcid is not None and mcid >= 0:
+            return "covered"
+    said = any(get(props, key) is not None for key in ("/Alt", "/ActualText", "/E"))
+    return "claimed" if tag in _CLAIMS or said else "none"
+
+
 def scan_page(
     instructions: Sequence[Any],
     resources: Any,
     budget: Budget,
     form_memo: dict[tuple[int, int], Counts],
     pairs: Pairs | None = None,
+    *,
+    strict: bool = False,
 ) -> PageScan:
     """Find the painted paths of one page that are outside marked content. ``problem`` is set
     when the content cannot be trusted (unbalanced marked content, unreadable operands).
-    ``white`` is filled only when ``pairs``, the comparisons of the document, is given."""
+    ``white`` is filled only when ``pairs``, the comparisons of the document, is given.
+
+    Without ``strict`` anything inside marked content is left out. With it, only what an MCID
+    or an artifact covers is: see :func:`mark_kind`."""
     scan = PageScan()
     ctm = IDENTITY
     stack: list[tuple[Matrix, float, Fill, _Look]] = []
@@ -559,14 +590,15 @@ def scan_page(
     remapped = {space for space, name in _DEFAULTS.items() if get(spaces, name) is not None}
     width = 1.0  # line width, in the units of the matrix at the time of painting
     fill: Fill = ("", "", ())
-    mc = 0
+    marks: list[str] = []  # the kind of each open marked content
+    covered = claimed = 0
     in_text = False
     path: _Path | None = None
     for index, instr in enumerate(instructions):
         if not isinstance(instr, pikepdf.ContentStreamInstruction):
             if path is not None:
                 path.broken = True
-            if mc == 0:
+            if not covered:
                 scan.counts.images += 1
             if under is not None:
                 under.add(_placed(ctm, (0, 0, 1, 1)))
@@ -580,7 +612,7 @@ def scan_page(
         if op in _BUILD:
             if path is None:
                 path = _Path(index, in_text)
-                path.marked = bool(mc)
+                path.marked = bool(covered or claimed)
             path.build(op, ops, ctm)
             continue
         if op in ("W", "W*"):
@@ -592,7 +624,7 @@ def scan_page(
                 finished, path = path, None
                 if op == "n" or (finished.subs == 0 and not finished.blind):
                     continue
-                unmarked = not (mc or finished.in_text or in_text)
+                unmarked = not (covered or claimed or finished.in_text or in_text)
                 ours = unmarked and not finished.marked
                 if under is not None and (
                     ours
@@ -611,6 +643,10 @@ def scan_page(
                     under.add(_painted_box(finished, op, ctm, width, look.miter))
                 if unmarked:
                     _classify(finished, op, index, scan, ctm, width, fill)
+                elif claimed and not covered and op in _PAINT:
+                    scan.counts.claimed += 1
+                    if finished.box is not None:
+                        scan.left.append(finished.box)
                 elif artifact:
                     rule = _rule_box(finished, op, ctm, width)
                     if rule is not None:
@@ -657,16 +693,22 @@ def scan_page(
                 return scan
             ctm = multiply((v[0], v[1], v[2], v[3], v[4], v[5]), ctm)
         elif op in ("BMC", "BDC"):
-            mc += 1
-            if not artifact and len(instr.operands) and str(instr.operands[0]) == "/Artifact":
-                artifact = mc
+            tag = str(instr.operands[0]) if len(instr.operands) else ""
+            kind = mark_kind(instr, resources) if strict else "covered"
+            marks.append(kind)
+            covered += kind == "covered"
+            claimed += kind == "claimed"
+            if not artifact and tag == "/Artifact":
+                artifact = len(marks)
         elif op == "EMC":
-            if mc == 0:
+            if not marks:
                 scan.problem = "unbalanced marked content"
                 return scan
-            if mc == artifact:
+            if len(marks) == artifact:
                 artifact = 0
-            mc -= 1
+            kind = marks.pop()
+            covered -= kind == "covered"
+            claimed -= kind == "claimed"
         elif op == "BT":
             in_text = True
         elif op == "ET":
@@ -674,12 +716,12 @@ def scan_page(
         elif op in _SHOW:
             if under is not None:
                 under.anything = True  # where the text is, the pass asks pdfminer
-            if not mc:
+            if not covered:
                 scan.counts.untagged_text += 1
         elif op == "sh":
             if under is not None:
                 under.add(None)  # a shading fills the clipping path, which is not tracked
-            if not mc:
+            if not covered:
                 scan.counts.shadings += 1
         elif op == "Do":
             if len(ops) != 1 or not isinstance(ops[0], pikepdf.Name):
@@ -688,8 +730,8 @@ def scan_page(
                 continue
             xobj = get(get(resources, "/XObject"), str(ops[0]))
             if under is not None:
-                under.add(_xobject_box(xobj, ctm))
-            if mc:
+                under.add(xobject_box(xobj, ctm))
+            if covered:
                 continue
             sub = get(xobj, "/Subtype")
             if sub == pikepdf.Name.Image:
@@ -698,9 +740,9 @@ def scan_page(
                 inner = get(xobj, "/Resources")
                 inner = inner if is_dict(inner) else resources
                 og = xobj.objgen
-                scan.counts.in_forms += _count_form(
+                scan.counts.in_forms += count_form(
                     xobj, inner, frozenset({og}), 1, budget, form_memo
                 ).total
-    if mc:
+    if marks:
         scan.problem = "unbalanced marked content"
     return scan

@@ -151,6 +151,12 @@ pdfremedy fix reports/ -o fixed/ --recursive --answers answers.json
 - When an answered language lets `fix` tag an untagged document, new pictures appear. Run `review` again with `--answers answers.json`: the page keeps your earlier answers and adds the new questions.
 - The PDF/UA identifier is added under the rules above. A file tagged by `tag-basic` never gets it.
 
+### Pictures with no tag
+
+In a tagged document `review` also asks about images, shadings and drawings (forms with no text) that have no tag and are not marked as artifacts. These are marked "(no tag)". The same object at the same size is one question. When it sits at the same place on several pages, a description is written once and the other copies are marked as decoration.
+
+The answer uses the same `figures` entry as other pictures. A description adds a `Figure` element where the picture falls in the reading order, and it is refused when the tool cannot show where that is, for example when the tree does not read the page from top to bottom or the document has no language. A refused picture is left as it was and reported. See [ADR 0020](decisions/0020-untagged-pictures.md).
+
 ### Form fields
 
 `review` asks for the name of each form field that `field-names` cannot name. A radio group, or a field shown in several places, is asked once. The question shows the page number, the kind of field and a cut-out of the page with the field outlined. The box starts empty. Beside it there may be a suggestion with a "Use" button: the printed label next to the field, the caption of a push button, or the field's internal name when it reads as words. There is no suggestion when the tool is not sure. A group of several radio buttons gets none from the page text, because the text beside one button names that button. A file lists at most 1,000 fields and 200 pictures of them.
