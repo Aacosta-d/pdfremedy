@@ -119,3 +119,19 @@ def test_an_empty_row_stays_in_a_table_that_stays_irregular(tmp_path: Path) -> N
     result, pdf = run(Doc([[], ["D:a", "D:b"], ["D:c", "D:d", "D:e"]]), "", tmp_path)
     assert result == PassResult()
     assert len(table(pdf).K) == 3
+
+
+@pytest.mark.parametrize(
+    ("rows", "reason"),
+    [
+        ([[], ["D:a", "D:b"]], "fewer than two rows would be left"),
+        ([[], ["D:a:1x2"], ["D:c", "D:d"]], "nothing shows to be right"),
+    ],
+)
+def test_an_empty_row_that_hides_a_doubt_stays(
+    tmp_path: Path, rows: list[list[str]], reason: str
+) -> None:
+    result, pdf = run(Doc(rows), "", tmp_path)
+    assert not result.changes
+    assert [reason in n.message for n in result.pending] == [True]
+    assert len(table(pdf).K) == len(rows)

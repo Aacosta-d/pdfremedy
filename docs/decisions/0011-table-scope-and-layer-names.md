@@ -214,13 +214,15 @@ Only `/ColSpan` is written. No cell is added or removed.
 
 Excel exports often start a table with a `TR` that has no cells, which veraPDF counts as a row of
 zero columns. Such a row is removed when it has no kids, `/ID`, `/Alt` or `/ActualText`, the only
-reference to it in the whole file is its parent's, the table keeps a row, and the table is then a
-full grid (with any spans added). Otherwise it stays.
+reference to it in the whole file is its parent's, and the table is then a full grid (with any
+spans added).
 
-This can make veraPDF accept a table whose tags are still poor. In 99390040 and ac2467be the
-calendar weeks are tables of one row with a `/ColSpan` of 5 on a single date. With the empty
-first row gone, one row is a full grid, and the wrong span is no longer flagged in those tables.
-The empty row said nothing about it either.
+The empty row may be the only reason veraPDF looks at a table whose tags are wrong in another
+way, so removing it must not hide that. The row stays, and the table is reported, unless:
+
+- at least two rows are left: in 99390040 and ac2467be calendar weeks are tables of two rows, the
+  first empty, where one date has a `/ColSpan` of 5, and one row alone is always a full grid;
+- no row left is a single cell with a `/ColSpan` that neither this pass nor the ruling lines show.
 
 ### Data
 
@@ -231,5 +233,5 @@ qpdf regression.
 - Ruling lines: 04907e59, 206106ae, 612dd5ea, 1d2355b2 and 5b1f8150 get spans, in 16 tables.
   All five stop failing 7.2-42. Every table they changed was compared with its page on
   2026-12-25, and the spans match what is drawn.
-- Empty rows: 28832ba9, 7fa52c71, 89ffd74b, 99390040, ac2467be and d02ca8cc fail 7.2-42 less
-  often. None of them stops failing it.
+- Empty rows: 28832ba9, 7fa52c71 and 89ffd74b fail 7.2-42 once less each. 99390040, ac2467be and
+  d02ca8cc are reported and left as they were, because fewer than two rows would be left.

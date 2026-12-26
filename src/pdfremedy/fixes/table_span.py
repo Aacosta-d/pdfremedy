@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 import pikepdf
@@ -154,6 +154,7 @@ class _Plan:
     page: int
     fails_75: bool  # once changed
     ruled: bool = False  # the spans come from the ruling lines
+    rows: list[list[Cell]] = field(default_factory=lambda: [])  # without the empty ones
 
 
 @dataclass
@@ -358,7 +359,7 @@ def _lone_plan(
                     if pg in pages and pages[pg] in near
                 ]
                 others.append((cell.col, marks))
-    plan = _Plan(table, [(c, width) for c in cells], empty, page, fails_75)
+    plan = _Plan(table, [(c, width) for c in cells], empty, page, fails_75, rows=rows)
     return _Lone(plan, content, others)
 
 
@@ -405,6 +406,24 @@ def _empty_rows(tree: _SpanTree, table: Any) -> list[tuple[Any, Any]]:
             ):
                 out.append((row, parent))
     return out
+
+
+def _keeps_empty(tree: _SpanTree, plan: _Plan) -> str | None:
+    """Why the empty rows of the table must stay, or None. Without them veraPDF no longer
+    sees the table as irregular, so nothing else in it may be doubtful."""
+    if not plan.empty:
+        return None
+    if len(plan.rows) < 2:
+        return "fewer than two rows would be left"
+    widened = {c.elem.objgen for c, _ in plan.spans}
+    if not plan.ruled and any(
+        len(row) == 1
+        and row[0].elem.objgen not in widened
+        and tree.attributes(row[0].elem, "/ColSpan")
+        for row in plan.rows
+    ):
+        return "a row is one cell with a /ColSpan that nothing shows to be right"
+    return None
 
 
 def _marks(
@@ -474,6 +493,7 @@ def _from_rules(
             finally:
                 tree.wide = {}
             plan = _Plan(table.table, changed, table.empty, table.page, fails_75, ruled=True)
+            plan.rows = table.rows
             plans.append(plan)
         except (Unproven, Held):
             continue
@@ -498,10 +518,11 @@ class TableSpanPass:
     on, no cell has a /RowSpan and none has a /ColSpan that says otherwise.
 
     A ``TR`` with nothing in it that nothing else refers to is removed when the table is then
-    a full grid. The changed table must also pass 7.5-1, or be one that ``table-scope`` gives
-    its scopes. Otherwise nothing in it is changed. Nested tables are left alone. No note is
-    left for a table that stays irregular: veraPDF rejects it, and ``table-scope`` reports the
-    ones it cannot work on.
+    a full grid of at least two rows, none of them one cell with a /ColSpan that nothing
+    proves; otherwise the table is reported and left alone. The changed table must also pass
+    7.5-1, or be one that ``table-scope`` gives its scopes. Otherwise nothing in it is changed.
+    Nested tables are left alone. No other note is left for a table that stays irregular:
+    veraPDF rejects it, and ``table-scope`` reports the ones it cannot work on.
     """
 
     name: ClassVar[str] = "table-span"
@@ -519,7 +540,12 @@ class TableSpanPass:
         # (page, 0: unknown; spans from ruling lines) to [cells, tables]
         done: dict[tuple[int, bool], list[int]] = {}
         removed: Counter[int] = Counter()  # page to empty rows
+        held: Counter[tuple[int, str]] = Counter()
         for plan in _without_new_7_5_1(pdf, ctx, root, plans):
+            reason = _keeps_empty(tree, plan)
+            if reason is not None:
+                held[plan.page, reason] += 1
+                continue
             try:  # everything that can fail comes before the first write of a table
                 new = [(c.elem, _with_col_span(c.elem, span)) for c, span in plan.spans]
             except Exception:  # noqa: S112  (attributes pikepdf cannot copy)
@@ -542,7 +568,11 @@ class TableSpanPass:
         for page, rows in sorted(removed.items()):
             if rows:
                 notes.append(Note(f"Removed {rows} empty table row(s).", page or None))
-        return PassResult(tuple(notes))
+        pending = tuple(
+            Note(f"{n} table(s) keep an empty row: {reason}.", page or None)
+            for (page, reason), n in sorted(held.items())
+        )
+        return PassResult(tuple(notes), pending)
 
     @staticmethod
     def _plan(pdf: pikepdf.Pdf, ctx: Context, tree: _SpanTree, root: Any) -> list[_Plan]:
@@ -574,7 +604,8 @@ class TableSpanPass:
                 page = page_of(numbers, table.elem, every)
                 if _is_grid(tree, rows):
                     if gone:  # only the empty rows stand in the way
-                        plans.append(_Plan(table.elem, [], gone, page, fails(tree, rows)))
+                        plan = _Plan(table.elem, [], gone, page, fails(tree, rows), rows=rows)
+                        plans.append(plan)
                     continue
                 try:
                     found = _lone_plan(tree, table.elem, rows, gone, pages, page)
