@@ -183,3 +183,55 @@ measured again alone with the rule: 4 and 10, every other rule as in the run, an
   divider of f449afe8 sits as close to the row above as a wrapped line would.
 - A title that is indented, or centred but in line with a later column, is left alone.
 - The pass does not look for ruled lines or shading.
+
+## Spans from ruling lines, and empty rows (2026-12-25)
+
+Some tables draw their merged cells with borders, and the tags leave the `/ColSpan` out. The
+drawing then says how wide each cell is. `table-span` uses it when the lone-cell way does not
+apply.
+
+The vertical lines of a page are read with the shape rules of `artifacts-graphics`, from every
+painted path, tagged or not: thin lines and rectangles, corner squares, and the sides of stroked
+rectangles. Pieces within 1 pt of each other that meet are one line. A line crosses a row when it
+covers the box of the row's text, give or take 2 pt, because that box holds the whole font size.
+
+A table gets spans only if all of this holds:
+
+- the boundaries of all rows make one set of columns, and every row spans it from the first to
+  the last;
+- every row with text is on one page and has exactly one space between lines for each cell, with
+  the text of each cell inside its own space;
+- no line stops inside a row;
+- a row with no text is already complete, or takes the spans of the nearest rows with as many
+  cells above and below it, which must agree;
+- no cell has a `/RowSpan`, and none has a `/ColSpan` that says something else;
+- the table is then a full grid, is not nested, and passes the 7.5-1 check above;
+- every cell holds only marked content of pages and object references.
+
+Only `/ColSpan` is written. No cell is added or removed.
+
+### Empty rows
+
+Excel exports often start a table with a `TR` that has no cells, which veraPDF counts as a row of
+zero columns. Such a row is removed when it has no kids, `/ID`, `/Alt` or `/ActualText`, the only
+reference to it in the whole file is its parent's, and the table is then a full grid (with any
+spans added).
+
+The empty row may be the only reason veraPDF looks at a table whose tags are wrong in another
+way, so removing it must not hide that. The row stays, and the table is reported, unless:
+
+- at least two rows are left: in 99390040 and ac2467be calendar weeks are tables of two rows, the
+  first empty, where one date has a `/ColSpan` of 5, and one row alone is always a full grid;
+- no row left is a single cell with a `/ColSpan` that neither this pass nor the ruling lines show.
+
+### Data
+
+The 41 corpus files that failed 7.2-42 or 7.2-43 in run `2307b5d`, with all passes and
+`--declare`: no rule fails more often than in that run, and there is no visual, text, structure or
+qpdf regression.
+
+- Ruling lines: 04907e59, 206106ae, 612dd5ea, 1d2355b2 and 5b1f8150 get spans, in 16 tables.
+  All five stop failing 7.2-42. Every table they changed was compared with its page on
+  2026-12-25, and the spans match what is drawn.
+- Empty rows: 28832ba9, 7fa52c71 and 89ffd74b fail 7.2-42 once less each. 99390040, ac2467be and
+  d02ca8cc are reported and left as they were, because fewer than two rows would be left.

@@ -15,7 +15,6 @@ from pdfremedy.fixes._artifact_scan import (
     MAX_OPERATORS,
     Budget,
     PageScan,
-    scan_page,
 )
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import MAX_TREE_NODES, ScanLimit
@@ -27,6 +26,7 @@ from pdfremedy.fixes._structtree import (
     read_number_tree,
     role_map,
 )
+from pdfremedy.fixes._table_rules import scan_paths
 from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
 from pdfremedy.fixes.artifacts_graphics import set_content
 from pdfremedy.fixes.table_scope import inherited_page
@@ -38,7 +38,6 @@ _BUILD = frozenset("m l c v y h re".split())  # noqa: SIM905
 _PAINT = frozenset("S s f F f* B B* b b*".split())  # noqa: SIM905
 # what else a sequence may hold: nothing that shows anything
 _STATE = frozenset("q Q cm w J j M d ri i gs CS cs SC SCN sc scn G g RG rg K k W W*".split())  # noqa: SIM905
-_DROPPED = frozenset(("BMC", "BDC", "EMC", "Do"))  # nothing a path's shape depends on
 
 _Mark = tuple[int, int]  # page index, MCID
 
@@ -174,13 +173,7 @@ def _ruling(scan: PageScan) -> set[int]:
 
 
 def _read_page(instructions: list[Any], resources: Any, budget: Budget) -> _Page:
-    kept = [
-        i
-        for i, instr in enumerate(instructions)
-        if not isinstance(instr, pikepdf.ContentStreamInstruction)
-        or str(instr.operator) not in _DROPPED
-    ]
-    scan = scan_page([instructions[i] for i in kept], resources, budget, {})
+    scan, kept = scan_paths(instructions, resources, budget)
     if scan.problem is not None:
         raise _Hold("the page content could not be read")
     ruling = {kept[end] for end in _ruling(scan)}
