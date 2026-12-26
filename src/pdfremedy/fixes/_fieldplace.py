@@ -7,6 +7,7 @@ Boxes are in pdfminer's layout space: ``(x0, y0, x1, y1)`` with y going up.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -48,6 +49,29 @@ class Place:
     under: bool  # the text is under the field, not beside it
     other: int | None = None
     """For a field beside text: the MCID of the nearest text on the other side of its line."""
+
+
+class PageText:
+    """The glyphs of a page, indexed so that a field only looks at those level with it."""
+
+    def __init__(self, glyphs: Sequence[Glyph]) -> None:
+        self.glyphs = glyphs
+        self._by_height = sorted(range(len(glyphs)), key=lambda i: glyphs[i].cy)
+        self._heights = [glyphs[i].cy for i in self._by_height]
+        self._runs: dict[int, list[Glyph]] = {}
+        for g in glyphs:
+            if g.mcid is not None:
+                self._runs.setdefault(g.mcid, []).append(g)
+
+    def level(self, field: Rect) -> list[Glyph]:
+        """Those with their centre within the height of ``field``, in content order. No other
+        glyph can be under the field or on its line."""
+        low = bisect_left(self._heights, field[1] - 1)
+        high = bisect_right(self._heights, field[3] + 1)
+        return [self.glyphs[i] for i in sorted(self._by_height[low:high])]
+
+    def of(self, mcids: Iterable[int]) -> list[Glyph]:
+        return [g for mcid in mcids for g in self._runs.get(mcid, ())]
 
 
 def same_line(box: Rect, field: Rect) -> bool:
@@ -115,20 +139,21 @@ def _has_caption(glyphs: Sequence[Glyph], field: Rect, beside: int | None) -> bo
     return False
 
 
-def locate(field: Rect, glyphs: Sequence[Glyph], placed: Sequence[Rect]) -> Place:
-    """``glyphs`` are those of the field's page that are not artifacts; ``placed`` the boxes of
-    the fields there that the tree already names. Raises :class:`Hold`."""
-    under = [g for g in glyphs if inside(g, [field]) and not (g.blank and g.mcid is None)]
+def locate(field: Rect, page: PageText, placed: Sequence[Rect]) -> Place:
+    """``page`` holds the glyphs of the field's page that are not artifacts; ``placed`` the
+    boxes of the fields there that the tree already names. Raises :class:`Hold`."""
+    level = page.level(field)
+    under = [g for g in level if inside(g, [field]) and not (g.blank and g.mcid is None)]
     if under:
         if any(g.mcid is None for g in under):
             raise Hold("the text under it is not tagged")
         mcids = frozenset(g.mcid for g in under if g.mcid is not None)
-        sides = _is_inside_sequence(glyphs, mcids, field)
+        sides = _is_inside_sequence(page.of(mcids), mcids, field)
         if len(sides) > 1:
             raise Inside(mcids)
         return Place(mcids, after=sides != {1}, under=True)
 
-    line = [g for g in glyphs if not g.blank and g.box and same_line(g.box, field)]
+    line = [g for g in level if not g.blank and g.box and same_line(g.box, field)]
     if not line:
         raise Alone("there is no text on its line to show where it is read")
     tallest = max(g.box[3] - g.box[1] for g in line if g.box)
@@ -145,7 +170,7 @@ def locate(field: Rect, glyphs: Sequence[Glyph], placed: Sequence[Rect]) -> Plac
     if anchor is None:  # line is not empty, so one of the two is there
         raise Alone("there is no text on its line to show where it is read")
     gap = _gap(anchor, field)
-    if gap > MAX_GAP or (gap > ADJACENT and _has_caption(glyphs, field, anchor.mcid)):
+    if gap > MAX_GAP or (gap > ADJACENT and _has_caption(page.glyphs, field, anchor.mcid)):
         raise Alone("the text on its line is too far away to be its label")
     low, high = sorted((anchor.cx, x))
     if any(fields_share_line(o, field) and low < _centre(o)[0] < high for o in placed):
@@ -154,10 +179,39 @@ def locate(field: Rect, glyphs: Sequence[Glyph], placed: Sequence[Rect]) -> Plac
         raise Hold("the text beside it is not tagged")
     mcids = frozenset((anchor.mcid,))
     after = anchor is left
-    if (1 if after else -1) in _is_inside_sequence(glyphs, mcids, field):
+    if (1 if after else -1) in _is_inside_sequence(page.of(mcids), mcids, field):
         raise Inside(mcids)
     other = right if after else None
     return Place(mcids, after, under=False, other=None if other is None else other.mcid)
+
+
+def in_empty_column(
+    field: Rect,
+    empty: tuple[float, float] | None,
+    label: tuple[float, float] | None,
+    *,
+    next_left: float | None,
+    last: bool,
+    label_first: bool,
+    tolerance: float,
+) -> bool:
+    """Is a field beside the text of one table cell in the empty cell past it? ``empty`` and
+    ``label`` are the left and right edges of the text that other rows have in those two
+    columns, ``next_left`` where the column after the empty one starts, ``last`` whether there
+    is none. False if it is shown to be in the text's column. Raises :class:`Hold`."""
+    x0, x1 = field[0], field[2]
+    there = empty is not None and x0 >= empty[0] - tolerance
+    if there and empty is not None and not last:
+        there = x1 <= empty[1] + 1 if next_left is None else x0 < empty[1] and x1 <= next_left + 1
+    if label_first:  # a column ends before the next one's text starts, and holds its own
+        here = (empty is not None and x1 <= empty[0] + 1) or (
+            label is not None and x1 <= label[1] + 1
+        )
+    else:
+        here = label is not None and x0 >= label[0] - 1
+    if there == here:
+        raise Hold("the other rows of its table do not show which cell it is in")
+    return there
 
 
 def label_of_mark(field: Rect, glyphs: Sequence[Glyph], mcids: frozenset[int]) -> int | None:

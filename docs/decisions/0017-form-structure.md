@@ -19,11 +19,11 @@ It does five things, in this order.
 
 ### A field that is not in the tree
 
-The page has to show where it is read. Glyph positions and MCIDs come from pdfminer, as in `link-struct`.
+The page has to show where it is read. Glyph positions and MCIDs come from pdfminer, as in `link-struct`. pdfminer reads the source file. If an earlier pass rewrote the content of one of those pages (`tag-basic` does), it reads a copy of the document as it is now, saved once in memory. Before this, the first run after `tag-basic` found the text untagged and only a second run added the field.
 
 - Text under the field (blanks count), all of one element: the field goes there.
 - Else the nearest text to its left on the same line (at least half of the glyph height within the field's height): right after that marked content. With nothing on the left, right before the nearest text on the right.
-- Table cells: when the text is in a cell and the row has one cell with no content between it and the text on the other side of the line (or the row end), the field goes into that cell.
+- Table cells: when the text is in a cell and the row has one cell with no content between it and the text on the other side of the line (or the row end), the field may belong to that cell. See "An empty table cell" below.
 - An empty `Form` exactly at the place is filled.
 - Word wraps the blank of a "Name: ____" line in an element whose `/ActualText` is a space. A field inside it would be hidden by that replacement text, so it goes right beside the element. Any other replacement text holds the field.
 
@@ -34,7 +34,7 @@ The field is reported and left out when the page does not settle it:
 - a field already in the tree lies between it and the text;
 - the text is untagged, or belongs to more than one element;
 - the field is more than two lines tall and more than one line of text is beside it;
-- more than one empty cell could be its own;
+- more than one empty cell could be its own, or the table does not show whether the field is in the empty cell or in the cell with the text;
 - it would end up read in the wrong order with another field of the same line.
 
 A field with another field between it and the text on its left is held, even if text on its right could take it. Otherwise a second run, after that other field had been placed, could decide differently.
@@ -53,6 +53,16 @@ The files with this shape (Word exports) have on the `Form` an empty `/T` and a 
 
 When every field of the document is in the tree, a `Form` with no `/K`, no `/Alt`, `/ActualText`, `/E` or title, and not named by the `/ParentTree`, stands for nothing. It is removed, and its `/ID` leaves the `/IDTree`. While a field is missing, empty elements stay, because one of them may be its place.
 
+## An empty table cell
+
+Being the only empty cell of the row is not enough. In a row "Name | (empty)" whose second column starts far to the right, a field next to "Name" is in the first column. So the left and right edges of the text in the same two columns of the other rows decide. Only rows with as many columns count (`/ColSpan` included), and only cells that cover one column.
+
+- The field is in the empty cell's column if it starts no more than a line height left of that column's text. If it is not the last column, it must also start before that text ends and stop before the next column's text.
+- It is in the column of the text if it ends before the empty column's text starts, or within the reach of other rows' text in that column. For an empty cell left of the text, it starts at or after the left edge of other rows' text in the text's column.
+- In the first case the field goes into the empty cell, in the second it stays with the text. If both or neither hold, it is reported.
+
+This assumes that text in a column starts at or near its left edge. In a column of centred or right-aligned text a field can be reported that a person would place. None of the 29 corpus files measured has a field that uses this rule: the 20 fields that end up in a cell are all in a cell that has its own text.
+
 ## A field inside a run of text
 
 "Name ____ Date ____" is often one marked-content sequence, so there is no place in the tree between "Name" and "Date". The sequence is cut in the page content: `EMC` and a new `BDC` with the same tag, the same properties and the next free MCID. The element lists the parts in order, with the `Form` between them, and the page's `/ParentTree` array gets the new MCIDs. This is the only thing the pass writes into a page.
@@ -60,6 +70,7 @@ When every field of the document is in the tree, a `Form` with no `/K`, no `/Alt
 - Characters left of the field's centre on its line, and all lines above, stay before it, as do blanks and underscores under it. The rest goes after. If the page does not draw them in that order, or the cut would fall inside a word, the field is held.
 - A cut between two text-showing operators only adds marked content. A cut inside a `Tj` or `TJ` writes it as two operators that show the same bytes one after the other; this needs a simple font or `Identity-H`/`V`, so that a character is a known number of bytes. `'` and `"` are not cut.
 - Exports from Word and Acrobat often open the sequence before `BT` and close it after painting the lines, `BDC BT .. ET re f EMC`, and a sequence may not cross a text object. Then each text object gets its own sequence inside it, and each stretch of painting between them one of its own, all listed in the same element in order.
+- The `/ParentTree` array is padded up to the new MCIDs, so one large number must not decide its size: a page is not cut when its MCIDs run past 100,000, or more than 64 past the amount of marked content that the content, the tree and the array have.
 - Held: replacement text (`/ActualText`, `/Alt`, `/E`) on the sequence or the element, a sequence the tree lists more than once (a second listing would keep pointing at the first part only), other marked content or XObjects inside it, a content stream shared with another page, a place where `q`/`Q` do not balance, and a page on which pdfminer and the content do not count the same characters.
 
 In the 8 corpus files with a cut, 12 pages were rewritten. All render pixel for pixel as before (pdftoppm, 100 dpi), and `pdftotext` (with and without `-layout`) and pdfminer extract the same text.

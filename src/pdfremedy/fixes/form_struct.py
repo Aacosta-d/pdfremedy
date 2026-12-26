@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import zlib
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pikepdf
@@ -40,6 +42,7 @@ _DESCRIBED = ("/Alt", "/ActualText", "/E")
 _GROUPING = ("/Document", "/Part", "/Art", "/Sect", "/Div")
 # elements taken out of a Form can also go straight into these
 _HOLDS_ELEMENTS = (*_GROUPING, "/TD", "/TH", "/LBody")
+_ROW_GROUPS = ("/THead", "/TBody", "/TFoot")
 # a Form directly inside one of these would break the structure of a table or a list
 _NO_FORM = ("/Table", "/TR", "/THead", "/TBody", "/TFoot", "/L", "/LI")
 HIDDEN = 2  # annotation flag bit 2
@@ -292,6 +295,26 @@ def _marked_on(
     return mcid
 
 
+def _col_span(cell: Any) -> int:
+    raw = get(cell, "/A")
+    for item in list(raw) if isinstance(raw, pikepdf.Array) else [raw]:
+        span = plain_int(get(item, "/ColSpan")) if is_dict(item) else None
+        if span is not None and span > 1:
+            return span
+    return 1
+
+
+def _grid(cells: list[Any]) -> list[tuple[int, int]]:
+    """``(first column, column after the last)`` of each cell of a row."""
+    out: list[tuple[int, int]] = []
+    start = 0
+    for cell in cells:
+        end = start + _col_span(cell)
+        out.append((start, end))
+        start = end
+    return out
+
+
 def _listed_marks(elem: Any, page_og: tuple[int, int]) -> Counter[int]:
     """How often the element itself lists each MCID of the page."""
     theirs = own_page(elem)
@@ -308,6 +331,30 @@ def _content_streams(page_obj: Any) -> list[tuple[int, int]]:
     contents = get(page_obj, "/Contents")
     items = list(contents) if isinstance(contents, pikepdf.Array) else [contents]
     return [c.objgen for c in items if isinstance(c, pikepdf.Stream)]
+
+
+def _raw_content(page_obj: Any) -> list[bytes]:
+    contents = get(page_obj, "/Contents")
+    items = list(contents) if isinstance(contents, pikepdf.Array) else [contents]
+    return [c.read_raw_bytes() for c in items if isinstance(c, pikepdf.Stream)]
+
+
+def _page_text(
+    pdf: pikepdf.Pdf, source: Path, pages: dict[int, int]
+) -> dict[int, _mcidtext.PageGlyphs]:
+    """Glyphs of the pages, read from the source file unless an earlier pass rewrote the
+    content of one of them: then from the document as it is now, saved once in memory."""
+    with pikepdf.open(source) as original:
+        same = all(
+            _raw_content(original.pages[i].obj) == _raw_content(pdf.pages[i].obj) for i in pages
+        )
+    if same:
+        return _mcidtext.extract(source, pages)
+    data = io.BytesIO()
+    pdf.save(data, preserve_pdfa=False, fix_metadata_version=False)
+    with pikepdf.open(data) as saved:  # saving renumbers the objects
+        renumbered = {i: saved.pages[i].obj.objgen[0] for i in pages}
+    return _mcidtext.extract(data, renumbered)
 
 
 class _State(ParentTreeEditor):
@@ -334,8 +381,10 @@ class _State(ParentTreeEditor):
         self.places: dict[tuple[int, int], _fieldplace.Place] = {}
         self.stream_pages: Counter[tuple[int, int]] | None = None
         self.reasons: dict[tuple[int, int], str] = {}  # why a field's text was not cut
-        self.referenced: dict[tuple[int, int], int] = {}  # page: one past its highest MCID
+        self.referenced: dict[tuple[int, int], set[int]] = {}  # page: MCIDs the tree names
         self.frames: dict[int, _mcidtext.PageGlyphs] = {}
+        self.texts: dict[int, dict[tuple[int, int], tuple[float, float]]] = {}  # by page
+        self.rows: dict[tuple[int, int], list[Any]] = {}  # by table
         self.page_keys = {
             page.obj.objgen: key
             for page in pdf.pages
@@ -434,12 +483,12 @@ class _State(ParentTreeEditor):
                 self.report.hold(index + 1, f"too much content to read ({problem})", len(group))
         pages = {i: group[0].page_obj.objgen[0] for i, group in readable.items()}
         try:
-            found = _mcidtext.extract(ctx.source, pages)
+            found = _page_text(pdf, ctx.source, pages)
         except Exception:
             found = {}
         try:
             for page_og, _, mcid in collect_references(pdf):
-                self.referenced[page_og] = max(self.referenced.get(page_og, 0), mcid + 1)
+                self.referenced.setdefault(page_og, set()).add(mcid)
         except ScanLimit as exc:
             self.report.hold(0, str(exc), len(loose))
             return
@@ -500,11 +549,11 @@ class _State(ParentTreeEditor):
                 continue
             mcid = glyphs[found.anchor].mcid or 0  # a character of a sequence
             self.places[og] = _fieldplace.Place(frozenset((mcid,)), found.after, under=False)
-        glyphs = [g for g in glyphs if not g.artifact]
+        text = _fieldplace.PageText([g for g in glyphs if not g.artifact])
         for og in _fieldplace.in_reading_order(boxes):
             widget = self.widgets[og]
             try:
-                added[og] = self._add(widget, boxes[og], glyphs, placed, listed)
+                added[og] = self._add(widget, boxes[og], text, placed, listed)
             except _fieldplace.Hold as why:
                 self.report.hold(number, self.reasons.get(og, str(why)))
 
@@ -528,9 +577,10 @@ class _State(ParentTreeEditor):
         for g in glyphs:
             if g.mcid is not None:
                 runs.setdefault(g.mcid, []).append(g)
+        text = _fieldplace.PageText(visible)
         for og, box in boxes.items():
             try:
-                _fieldplace.locate(box, visible, placed)
+                _fieldplace.locate(box, text, placed)
             except _fieldplace.Alone:
                 alone[og] = box
             except _fieldplace.Inside as why:
@@ -563,15 +613,18 @@ class _State(ParentTreeEditor):
         try:
             instructions = self._content_of(page)
         except _splitmc.Unsplittable as no:
-            self._cannot_cut(boxes, str(no))
+            self._not_cut(dict.fromkeys(cuts, str(no)), boxes, runs)
             return glyphs
         content = _splitmc.PageContent(instructions, inherited(page.obj, "/Resources"))
         page_og = page.obj.objgen
-        next_id = max(len(listed), content.next_free, self.referenced.get(page_og, 0))
-        # the /ParentTree array is padded up to the new MCIDs, so a number in the file must
-        # not decide its size
-        if next_id > min(max(len(listed), content.sequences) + MCID_MARGIN, MAX_MCID):
-            self._cannot_cut(boxes, "the page numbers its marked content too far apart")
+        named = self.referenced.get(page_og, set())
+        next_id = max(len(listed), content.next_free, max(named, default=-1) + 1)
+        # the /ParentTree array is padded up to the new MCIDs, so one number in the file must
+        # not decide its size: only how much marked content the file really has
+        room = max(len(listed), content.sequences + len(named)) + MCID_MARGIN
+        if next_id > min(room, MAX_MCID):
+            reason = "the page numbers its marked content too far apart"
+            self._not_cut(dict.fromkeys(cuts, reason), boxes, runs)
             return glyphs
         uses = Counter(_marks(self.root))
         places: dict[tuple[int, int], Counter[int]] = {}
@@ -647,19 +700,23 @@ class _State(ParentTreeEditor):
         """Why the fields under or beside a sequence that was not cut are held."""
         for mcid, reason in failed.items():
             run = [g for g in by_mcid.get(mcid, ()) if not g.artifact]
+            low = min((g.cy for g in run), default=0.0) - 1
+            high = max((g.cy for g in run), default=0.0) + 1
             for og, box in boxes.items():
-                if any(
-                    _mcidtext.inside(g, [box])
-                    or (g.box is not None and _fieldplace.same_line(g.box, box))
-                    for g in run
+                # both tests need a character centre within the field's height
+                if (
+                    box[1] <= high
+                    and box[3] >= low
+                    and any(
+                        _mcidtext.inside(g, [box])
+                        or (g.box is not None and _fieldplace.same_line(g.box, box))
+                        for g in run
+                    )
                 ):
                     self.reasons[og] = reason
         for og, found in self.captions.items():
             if found.across and found.mcid in failed:
                 self.reasons[og] = failed[found.mcid]
-
-    def _cannot_cut(self, boxes: dict[tuple[int, int], Rect], reason: str) -> None:
-        self.reasons.update(dict.fromkeys(boxes, reason))
 
     def _content_of(self, page: pikepdf.Page) -> list[Any]:
         if self.stream_pages is None:
@@ -715,12 +772,12 @@ class _State(ParentTreeEditor):
         self,
         widget: _Widget,
         box: Rect,
-        glyphs: list[_mcidtext.Glyph],
+        text: _fieldplace.PageText,
         placed: list[Rect],
         listed: Any,
     ) -> _Added:
         og = widget.annot.objgen
-        place = self.places.get(og) or _fieldplace.locate(box, glyphs, placed)
+        place = self.places.get(og) or _fieldplace.locate(box, text, placed)
         owner = self._owner(listed, place.mcids)
         page_og, mine = widget.page_obj.objgen, set(place.mcids)
         theirs = own_page(owner)
@@ -729,7 +786,7 @@ class _State(ParentTreeEditor):
         if not here:
             raise _fieldplace.Hold("the text there is not listed in its element")
         if place.under:
-            self._reads_with_label(widget, box, glyphs, place.mcids)
+            self._reads_with_label(widget, box, text, place.mcids)
         if len(here) != here[-1] - here[0] + 1:
             raise _fieldplace.Hold("the text under it is split by other content")
         if _only_blank_replacement(owner):
@@ -743,7 +800,9 @@ class _State(ParentTreeEditor):
             if len(here) != len(items) or len(at_parent) != 1 or parent.objgen == (0, 0):
                 raise _fieldplace.Hold("the text beside it has replacement text that would hide it")
             owner, items, here = parent, siblings, at_parent
-        cell = None if place.under or og in self.places else self._empty_cell(owner, place, listed)
+        cell = None
+        if not place.under and og not in self.places:
+            cell = self._empty_cell(widget.page, box, owner, place, text, listed)
         if cell is not None:
             self._can_take_a_form(cell)
             owner, items = cell, kids_of(cell)
@@ -759,11 +818,12 @@ class _State(ParentTreeEditor):
         return new
 
     def _reads_with_label(
-        self, widget: _Widget, box: Rect, glyphs: list[_mcidtext.Glyph], mcids: frozenset[int]
+        self, widget: _Widget, box: Rect, text: _fieldplace.PageText, mcids: frozenset[int]
     ) -> None:
         """A field over a drawn box is read where the box is: hold it if the tree reads other
         text between the box and its label."""
-        label = _fieldplace.label_of_mark(box, glyphs, mcids)
+        glyphs = text.glyphs
+        label = _fieldplace.label_of_mark(box, text.level(box), mcids)
         if label is None:
             return
         order = _mcid_order(self.root, widget.page_obj.objgen)
@@ -837,9 +897,18 @@ class _State(ParentTreeEditor):
         self.new_fields.add(widget.annot.objgen)
         return _Added(widget, elem, container, key, old, had_page)
 
-    def _empty_cell(self, owner: Any, place: _fieldplace.Place, listed: Any) -> Any:
+    def _empty_cell(
+        self,
+        number: int,
+        box: Rect,
+        owner: Any,
+        place: _fieldplace.Place,
+        text: _fieldplace.PageText,
+        listed: Any,
+    ) -> Any:
         """The one cell with no content between the text and the field, if the text is in a
-        table cell. A field alone in the only empty cell there belongs to it."""
+        table cell and the other rows show that the field is in that cell's column, not in the
+        text's. None if it stays with the text."""
         cell = self._cell_of(owner)
         if cell is None:
             return None
@@ -859,7 +928,95 @@ class _State(ParentTreeEditor):
         empty = [c for c in cells[start:end] if not self._has_content(c)]
         if len(empty) > 1:
             raise _fieldplace.Hold("several empty table cells could be its own")
-        return empty[0] if empty else None
+        if not empty:
+            return None
+        grid = _grid(cells)
+        label, target = grid[at][0], grid[order.index(empty[0].objgen)][0]
+        texts = self._cell_texts(number, text.glyphs, listed)
+        columns = self._columns(number, row, grid[-1][1], label, texts)
+        height = max((g.box[3] - g.box[1] for g in text.of(place.mcids) if g.box), default=0.0)
+        own = texts.get(cell.objgen)
+        after_empty = [own[0]] if own is not None and label > target else []
+        after_empty += [x0 for c, (x0, _) in columns.items() if c > target]
+        inside = _fieldplace.in_empty_column(
+            box,
+            columns.get(target),
+            columns.get(label),
+            next_left=min(after_empty, default=None),
+            last=grid[order.index(empty[0].objgen)][1] == grid[-1][1],
+            label_first=label < target,
+            tolerance=height,
+        )
+        return empty[0] if inside else None
+
+    def _cell_texts(
+        self, number: int, glyphs: Sequence[_mcidtext.Glyph], listed: Any
+    ) -> dict[tuple[int, int], tuple[float, float]]:
+        """For each table cell with text on the page: its left and right edge."""
+        if number not in self.texts:
+            out: dict[tuple[int, int], tuple[float, float]] = {}
+            cells: dict[int, Any] = {}
+            for g in glyphs:
+                if g.mcid is None or g.box is None or g.blank:
+                    continue
+                if g.mcid not in cells:
+                    owner = listed[g.mcid] if g.mcid < len(listed) else None
+                    cells[g.mcid] = self._cell_of(owner)
+                cell = cells[g.mcid]
+                if cell is not None:
+                    x0, x1 = out.get(cell.objgen, (g.box[0], g.box[2]))
+                    out[cell.objgen] = (min(x0, g.box[0]), max(x1, g.box[2]))
+            self.texts[number] = out
+        return self.texts[number]
+
+    def _columns(
+        self,
+        number: int,
+        row: Any,
+        width: int,
+        label: int,
+        texts: dict[tuple[int, int], tuple[float, float]],
+    ) -> dict[int, tuple[float, float]]:
+        """The left and right edge of the text in each column of the table of ``row``, from
+        the rows with as many columns. The text of ``row`` itself does not count for the
+        column ``label``."""
+        out: dict[int, tuple[float, float]] = {}
+        for other in self._rows(row):
+            cells = [k for k in kids_of(other) if _is_element(k)]
+            grid = _grid(cells)
+            if not grid or grid[-1][1] != width:
+                continue
+            for cell, (start, end) in zip(cells, grid, strict=True):
+                found = texts.get(cell.objgen)
+                mine = other.objgen == row.objgen and start == label
+                if found is None or end != start + 1 or mine:
+                    continue
+                x0, x1 = out.get(start, found)
+                out[start] = (min(x0, found[0]), max(x1, found[1]))
+        return out
+
+    def _rows(self, row: Any) -> list[Any]:
+        """The rows of the table that ``row`` is in, at most ``MAX_CELL_NODES``."""
+        table = get(row, "/P")
+        if is_dict(table) and element_role(table, self.roles) in _ROW_GROUPS:
+            table = get(table, "/P")
+        if not is_dict(table) or element_role(table, self.roles) != "/Table":
+            return [row]
+        if table.objgen not in self.rows:
+            found: list[Any] = []
+            for item in kids_of(table)[:MAX_CELL_NODES]:
+                if not _is_element(item):
+                    continue
+                grouped = element_role(item, self.roles) in _ROW_GROUPS
+                found += kids_of(item)[:MAX_CELL_NODES] if grouped else [item]
+                if len(found) > MAX_CELL_NODES:
+                    break
+            self.rows[table.objgen] = [
+                r
+                for r in found[:MAX_CELL_NODES]
+                if _is_element(r) and element_role(r, self.roles) == "/TR"
+            ]
+        return self.rows[table.objgen]
 
     def _cell_of(self, elem: Any) -> Any:
         node = elem

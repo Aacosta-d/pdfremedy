@@ -9,13 +9,26 @@ from typing import Any
 
 import pikepdf
 import pytest
-from builders import StructDoc, render, tagged_at, text_at
+from builders import (
+    EN,
+    StructDoc,
+    add_page,
+    new_pdf,
+    paragraph,
+    render,
+    save,
+    tagged_at,
+    text_at,
+    text_ops,
+)
 from pdfminer.high_level import extract_text
 from pikepdf import Array, Dictionary, Name, String
 
 from pdfremedy.core.model import Context, PassResult
+from pdfremedy.core.pipeline import run_pipeline
 from pdfremedy.fixes import form_struct
 from pdfremedy.fixes.form_struct import FormStructPass
+from pdfremedy.fixes.tag_basic import TagBasicPass
 
 TEXT = tagged_at(0, 40, 700, "Name") + tagged_at(1, 40, 600, "Elsewhere")
 
@@ -373,36 +386,101 @@ def test_replacement_text_that_is_a_space_does_not_hide_the_field(tmp_path: Path
     again(pdf, tmp_path)
 
 
-def row(doc: StructDoc, extra: int) -> None:
-    """Make the two paragraphs the first and last cells of a table row, with ``extra`` empty
-    cells between them."""
-    table = doc.pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.Table, P=doc.doc))
-    tr = doc.pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.TR, P=table))
-    table.K = Array([tr])
-    cells = [
-        doc.pdf.make_indirect(Dictionary(Type=Name.StructElem, S=Name.TD, P=tr, K=Array()))
-        for _ in range(2 + extra)
-    ]
-    for cell, elem in zip((cells[0], cells[-1]), doc.elems, strict=True):
-        cell.K = Array([elem])
-        elem.P = cell
-    tr.K = Array(cells)
+def table_doc(
+    rows: Sequence[Sequence[tuple[float, str] | None]], top: float = 700, lead: float = 30
+) -> StructDoc:
+    """A table with one line of text per cell, ``(x, text)`` or None for an empty cell."""
+    content, cells = "", []
+    for i, row_ in enumerate(rows):
+        for cell in row_:
+            if cell is not None:
+                content += tagged_at(len(cells), cell[0], top - lead * i, cell[1])
+                cells.append(cell)
+    doc = StructDoc(content, list(range(len(cells))))
+    made = doc.pdf.make_indirect
+    table = made(Dictionary(Type=Name.StructElem, S=Name.Table, P=doc.doc))
+    left = iter(doc.elems)
+    trs = []
+    for row_ in rows:
+        tr = made(Dictionary(Type=Name.StructElem, S=Name.TR, P=table))
+        tds = []
+        for cell in row_:
+            td = made(Dictionary(Type=Name.StructElem, S=Name.TD, P=tr, K=Array()))
+            if cell is not None:
+                elem = next(left)
+                td.K = Array([elem])
+                elem.P = td
+            tds.append(td)
+        tr.K = Array(tds)
+        trs.append(tr)
+    table.K = Array(trs)
     doc.doc.K = Array([table])
+    return doc
+
+
+def cell_shapes(pdf: pikepdf.Pdf, row_: int) -> list[Any]:
+    return [shape(c) for c in pdf.Root.StructTreeRoot.K[0].K[0].K[row_].K]
+
+
+HEADER = [(40, "Item"), (100, "Office use only"), (260, "Date")]
 
 
 @pytest.mark.parametrize("empty", [1, 2])
 def test_the_one_empty_cell_of_the_row_takes_the_field(tmp_path: Path, empty: int) -> None:
-    doc = StructDoc(line(0, 40, "Phone") + line(1, 260, "Fax"), [0, 1])
-    row(doc, empty)
-    field_at(doc, 80, 200)
+    header = HEADER if empty == 1 else [*HEADER, (380, "Initials")]
+    last = 2 if empty == 1 else 3
+    beside = [(40, "Phone"), *[None] * empty, (header[last][0], "Fax")]
+    doc = table_doc([header, beside])
+    field_at(doc, 100, 160, 665, 682)
     res, pdf = run(doc, tmp_path)
     if empty == 2:
         assert "several empty table cells" in res.pending[0].message
     else:
-        cells = pdf.Root.StructTreeRoot.K[0].K[0].K[0].K
-        assert shape(cells[1]) == ["TD", ["Form", "@field0"]]
+        assert cell_shapes(pdf, 1)[1] == ["TD", ["Form", "@field0"]]
         assert_entries_agree(pdf)
         again(pdf, tmp_path)
+
+
+def test_a_field_in_the_column_of_its_label_stays_there(tmp_path: Path) -> None:
+    doc = table_doc([[(40, "Item"), (400, "Office use only")], [(40, "Name"), None]])
+    field_at(doc, 85, 180, 665, 682)
+    _, pdf = run(doc, tmp_path)
+    assert cell_shapes(pdf, 1) == [["TD", ["P", 2, ["Form", "@field0"]]], ["TD"]]
+    assert_entries_agree(pdf)
+    again(pdf, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("rows", "x0", "x1"),
+    [
+        ([[(40, "Name"), None]], 85, 180),
+        # past the text of its column, but short of where the other column's starts
+        ([[(40, "Item"), (130, "Use")], [(40, "Name"), None]], 85, 180),
+    ],
+    ids=["no-other-rows", "across-the-columns"],
+)
+def test_a_field_the_table_does_not_place_is_held(
+    tmp_path: Path, rows: list[list[tuple[float, str] | None]], x0: float, x1: float
+) -> None:
+    doc = table_doc(rows)
+    top = 700 - 30 * (len(rows) - 1)
+    field_at(doc, x0, x1, top - 5, top + 12)
+    res, _ = run(doc, tmp_path)
+    assert not res.changes
+    assert "do not show which cell it is in" in res.pending[0].message
+
+
+@pytest.mark.parametrize("inside", [True, False], ids=["in-the-empty-cell", "with-its-label"])
+def test_an_empty_cell_before_the_label(tmp_path: Path, inside: bool) -> None:
+    doc = table_doc([[(40, "Yes"), (100, "Item")], [None, (100, "I agree")]])
+    x0 = 40 if inside else 82
+    field_at(doc, x0, x0 + 12, 665, 682)
+    res, pdf = run(doc, tmp_path)
+    if inside:
+        assert cell_shapes(pdf, 1)[0] == ["TD", ["Form", "@field0"]]
+    else:
+        # left of the label's text and of its column in the other rows: nothing shows it
+        assert not res.changes and "which cell" in res.pending[0].message
 
 
 def test_fields_that_would_be_read_backwards_are_held(tmp_path: Path) -> None:
@@ -709,6 +787,86 @@ def test_text_with_no_height_is_no_caption(tmp_path: Path) -> None:
     doc = caption_doc(content, [0], (30, 90, 682))
     res, _ = run(doc, tmp_path)
     assert not res.changes
+
+
+def test_a_huge_mcid_does_not_pad_the_parent_tree(tmp_path: Path) -> None:
+    x0 = helvetica_end("Name ")
+    content = wrapped("(Name ____ Date) Tj") + " /Span <</MCID 2000000>> BDC EMC"
+    doc = cut_doc(content, [(x0, x0 + 20)])
+    res, pdf = run(doc, tmp_path)
+    assert not res.changes and "too far apart" in res.pending[0].message
+    assert len(entries(pdf)[0]) == 1
+    pages_alike(tmp_path, pdf)
+
+
+def test_stale_numbers_in_the_tree_do_not_stop_a_cut(tmp_path: Path) -> None:
+    x0 = helvetica_end("Name ")
+    content = wrapped("(Name ____ Date) Tj") + " " + tagged_at(1, 40, 600, "Elsewhere")
+    doc = StructDoc(content, [0, 1])
+    field_at(doc, x0, x0 + 20)
+    for gone in range(2, 100):  # left in the tree by an editor that dropped the content
+        doc.elems[1].K.append(gone)
+    res, pdf = run(doc, tmp_path)
+    assert [c.message for c in res.changes] == [SPLIT_TEXT, ADDED.format(1)]
+    assert shape(pdf.Root.StructTreeRoot.K[0].K[0]) == ["P", 0, ["Form", "@field0"], 100]
+    pages_alike(tmp_path, pdf)
+    again(pdf, tmp_path)
+
+
+def test_many_cuts_on_one_page(tmp_path: Path) -> None:
+    count = 400
+    x0 = helvetica_end("Name ")
+    ys = [20 * (count - i) for i in range(count)]
+    content = "".join(
+        f"BT /F1 10 Tf 40 {y} Td /P <</MCID {i}>> BDC (Name ____ Date) Tj EMC ET\n"
+        for i, y in enumerate(ys)
+    )
+    doc = StructDoc(content, [0] * count)
+    doc.page.obj.MediaBox = Array([0, 0, 612, 20 * count + 40])
+    for y in ys:
+        widget(doc, [x0, y - 5, x0 + 20, y + 12])
+    res, pdf = run(doc, tmp_path)
+    assert [c.message for c in res.changes] == [
+        "Split 400 run(s) of text where a form field stands inside it.",
+        ADDED.format(count),
+    ]
+    paragraph_ = pdf.Root.StructTreeRoot.K[0].K[0]
+    expected = [kid for i in range(count) for kid in (i, ["Form", f"@field{i}"], count + i)]
+    assert shape(paragraph_) == ["P", *expected]
+    listed = entries(pdf)[0]
+    assert len(listed) == 2 * count
+    assert all(e.objgen == paragraph_.objgen for e in listed)
+    assert_entries_agree(pdf)
+    ops = pikepdf.parse_content_stream(pdf.pages[0])
+    named = [int(i.operands[1].MCID) for i in ops if str(i.operator) == "BDC"]
+    assert named == [m for i in range(count) for m in (i, count + i)]
+    again(pdf, tmp_path)
+
+
+def test_one_run_is_enough_after_tag_basic(tmp_path: Path) -> None:
+    pdf = new_pdf()
+    lines = paragraph(EN, 600)
+    add_page(pdf, text_ops(lines) + "\n" + text_at(40, 300, "Name"))
+    pdf.Root.Lang = String("en-US")
+    annot = pdf.make_indirect(
+        Dictionary(
+            Type=Name.Annot,
+            Subtype=Name.Widget,
+            FT=Name.Tx,
+            T=String("name"),
+            Rect=Array([80, 295, 200, 312]),
+            F=4,
+        )
+    )
+    pdf.pages[0].obj.Annots = Array([annot])
+    pdf.Root.AcroForm = Dictionary(Fields=Array([annot]))
+    source = save(pdf, tmp_path / "in.pdf")
+    passes = [TagBasicPass(), FormStructPass()]
+    first = run_pipeline(passes, source, tmp_path / "out.pdf")
+    assert [c.message for c in first.results["form-struct"].changes] == [ADDED.format(1)]
+    assert not first.results["form-struct"].pending
+    second = run_pipeline(passes, tmp_path / "out.pdf", tmp_path / "again.pdf")
+    assert not second.changed
 
 
 def test_a_sequence_listed_twice_is_not_cut(tmp_path: Path) -> None:
