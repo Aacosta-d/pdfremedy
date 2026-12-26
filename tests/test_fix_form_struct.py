@@ -412,3 +412,14 @@ def test_fields_that_would_be_read_backwards_are_held(tmp_path: Path) -> None:
     assert not res.changes and "wrong order" in res.pending[0].message
     assert paragraphs(pdf) == [["P", 0], ["P", 1]]
     assert all("/StructParent" not in a for a in pdf.pages[0].obj.Annots)
+
+
+def test_a_form_around_other_elements_becomes_a_group(tmp_path: Path) -> None:
+    doc = StructDoc(TEXT, [0, 1])
+    widget(doc, [100, 90, 200, 112])
+    elem = form(doc, doc.doc, list(doc.elems))
+    for child in doc.elems:
+        child.P = elem
+    doc.doc.K = Array([elem])
+    _, pdf = run(doc, tmp_path)
+    assert paragraphs(pdf) == [["Div", ["P", 0], ["P", 1]]]

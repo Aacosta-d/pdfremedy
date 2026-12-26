@@ -38,13 +38,14 @@ _NO_FORM = ("/Table", "/TR", "/THead", "/TBody", "/TFoot", "/L", "/LI")
 HIDDEN = 2  # annotation flag bit 2
 
 ADDED, WRAPPED, REPAIRED = "added", "wrapped", "repaired"
-SPLIT, UNWRAPPED = "split", "unwrapped"
+SPLIT, UNWRAPPED, RETAGGED = "split", "unwrapped", "retagged"
 _DONE = {
     ADDED: "Added {n} form field(s) to the structure tree, beside their text on the page.",
     WRAPPED: "Put {n} form field(s) inside a Form element.",
     REPAIRED: "Repaired the structure tree entry of {n} form field(s).",
     SPLIT: "Gave {n} form field(s) that shared a Form element their own one.",
     UNWRAPPED: "Moved text and other content out of {n} Form element(s), in the same order.",
+    RETAGGED: "Changed the type of {n} Form element(s) that held no form field.",
 }
 
 
@@ -94,14 +95,15 @@ class _Added:
 class _Report:
     def __init__(self) -> None:
         self.done: dict[tuple[int, str], int] = {}
-        self.held: dict[tuple[int, str], int] = {}  # page 0: the document
+        self.held: dict[tuple[int, str, str], int] = {}  # page 0: the document
 
     def did(self, page: int, kind: str, count: int = 1) -> None:
         self.done[(page, kind)] = self.done.get((page, kind), 0) + count
 
-    def hold(self, page: int, reason: str, count: int = 1) -> None:
+    def hold(self, page: int, reason: str, count: int = 1, what: str = "form field") -> None:
         if count:
-            self.held[(page, reason)] = self.held.get((page, reason), 0) + count
+            key = (page, reason, what)
+            self.held[key] = self.held.get(key, 0) + count
 
     def result(self) -> PassResult:
         order = list(_DONE)
@@ -112,8 +114,8 @@ class _Report:
             )
         )
         pending = tuple(
-            Note(f"{n} form field(s) left alone: {reason}.", page or None)
-            for (page, reason), n in sorted(self.held.items())
+            Note(f"{n} {what}(s) left alone: {reason}.", page or None)
+            for (page, reason, what), n in sorted(self.held.items())
         )
         return PassResult(changes, pending)
 
@@ -661,10 +663,17 @@ class _State(ParentTreeEditor):
         page = next((w.page for w in widgets if w), 0)
         reason = self._cannot_split(form, parent, parts, widgets)
         if reason is not None:
-            self.report.hold(page, reason, max(1, len(widgets)))
+            if widgets:
+                self.report.hold(page, reason, len(widgets))
+            else:
+                self.report.hold(page, reason, what="Form element")
             return
         siblings = kids_of(parent)
         at = next(i for i, k in enumerate(siblings) if is_dict(k) and k.objgen == form.objgen)
+        if all(p[0] == _ELEMENT for p in parts):  # only other elements: a group of them
+            form.S = pikepdf.Name("/Div")
+            self.report.did(page, RETAGGED)
+            return
         role = None if parent is self.root else element_role(parent, self.roles)
         text_kind = "/P" if parent is self.root or role in _GROUPING else "/Span"
         old_page, old_pg = own_page(form), get(form, "/Pg")
@@ -705,7 +714,7 @@ class _State(ParentTreeEditor):
         if len(parts) == len(fields):
             self.report.did(page, SPLIT, len(fields) - 1)
         else:
-            self.report.did(page, UNWRAPPED)
+            self.report.did(page, UNWRAPPED if fields else RETAGGED)
 
     def _cannot_split(
         self,
@@ -730,8 +739,9 @@ class _State(ParentTreeEditor):
         inline = parent is not self.root and role not in _HOLDS_ELEMENTS
         if inline and any(p[0] == _ELEMENT for p in parts):
             return "its Form element holds other elements where they cannot be moved"
-        if content and any(resolve_role(k, self.roles) != k for k in ("/P", "/Span")):
-            return "the /RoleMap changes what /P or /Span means"
+        new_kinds = ("/P", "/Span", "/Div")
+        if any(resolve_role(k, self.roles) != k for k in new_kinds):
+            return "the /RoleMap changes what /P, /Span or /Div means"
         return None
 
     def _move_content(
