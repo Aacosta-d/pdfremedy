@@ -250,7 +250,7 @@ def _near(glyph: Glyph, field: Rect, above: bool) -> float | None:
     if glyph.box is None or not glyph.text.strip():
         return None
     x0, y0, x1, y1 = glyph.box
-    if min(x1, field[2]) <= max(x0, field[0]):
+    if y1 <= y0 or min(x1, field[2]) <= max(x0, field[0]):
         return None
     distance = (y0 - field[3] if above else field[1] - y1) / (y1 - y0)
     return distance if -0.5 <= distance <= CAPTION else None

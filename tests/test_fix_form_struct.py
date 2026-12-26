@@ -702,3 +702,10 @@ def test_a_column_heading_in_a_table_is_not_a_caption(tmp_path: Path) -> None:
     widget(doc, [40, 682, 90, 694])
     res, _ = run(doc, tmp_path)
     assert not res.changes and "table cell" in res.pending[0].message
+
+
+def test_text_with_no_height_is_no_caption(tmp_path: Path) -> None:
+    content = "/P <</MCID 0>> BDC BT /F1 0 Tf 40 700 Td (Name) Tj ET EMC"
+    doc = caption_doc(content, [0], (30, 90, 700))
+    res, _ = run(doc, tmp_path)
+    assert not res.changes

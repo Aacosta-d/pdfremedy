@@ -30,7 +30,7 @@ The page has to show where it is read. Glyph positions and MCIDs come from pdfmi
 The field is reported and left out when the page does not settle it:
 
 - the same marked content has text before and after the field and cannot be cut (see below);
-- no text on its line;
+- no text on its line and no usable caption;
 - a field already in the tree lies between it and the text;
 - the text is untagged, or belongs to more than one element;
 - the field is more than two lines tall and more than one line of text is beside it;
@@ -39,7 +39,7 @@ The field is reported and left out when the page does not settle it:
 
 A field with another field between it and the text on its left is held, even if text on its right could take it. Otherwise a second run, after that other field had been placed, could decide differently.
 
-Captions above or below a field are not used in this version. Of the 66 fields held for having no text on their line, 16 have text of a single marked-content sequence directly below them and none above, 10 the same above and none below, 15 have text on both sides, 1 has several sequences on one side and 24 have none.
+When there is no text on the line, or it is too far away, a caption above or below may settle it (see below).
 
 ### A Form that holds more than one field, or content
 
@@ -77,6 +77,21 @@ One placement became a hold. The other 24 were compared with the page images and
 ## A field over a drawn box
 
 A check box is often drawn as a character of the page, with its label beside it, and the source does not always read the two together. In one corpus form (and its twin from another year) the tree reads the box of "Tuition statements" before the heading "2026 - 2027", so the field would be heard a line away from its label. When the text under a field is a mark with no letters or digits, and there is text right beside it, the tree must read no other words between the two; otherwise the field is held. In the corpus this holds one field in each of those two files and nothing else.
+
+## A caption above or below
+
+A signature line often has its label under it and nothing beside it. Such a field is read at its caption: right after a caption above it, right before a caption below it. All of this has to hold:
+
+- the text above and below the field, within 1.5 line heights and overlapping its width, belongs to one marked-content sequence. With two sequences, either could be the caption;
+- a caption below is within 1.0 line height. In the corpus such captions sit 0.3 to 0.4 away, and the one found at 1.3 was the next paragraph;
+- the field's part of the caption line (parts are separated by gaps wider than a line height) has words and reaches at most half the field's width past either side of it;
+- the fields of one line of the page take their captions from the same side. A single field whose sequence has one part above and the next one below goes between the two, which is the same place seen from either;
+- no two fields take the same part;
+- a caption above is not in a table cell, because a column heading names cells further down.
+
+One sequence often holds the captions of several columns, or of the whole block ("Host Department Head     Date"). It is cut at the field's part, as described above, and the same reasons hold the cut.
+
+In the corpus 11 fields are placed this way, 7 of them in one form where one sequence holds every label of the address block. All 11 were compared with the page images and none is wrong. Most signature blocks stay held: between two rows of fields, the label under one row is also the text above the next, and the distances (0.3 under, 1.0 over in one form, nearly 0 over in another) do not separate the two safely. A rule that lets the unambiguous rows of a page decide for the others would place more of them. It is not used, since it infers one field's caption from another's.
 
 ## Limits
 
