@@ -57,10 +57,9 @@ pdfremedy fix reports/ -o fixed/ --recursive --answers answers.json
 ```
 
 The form asks for missing titles, for languages it could not detect, for a description of each
-picture that has none, for the name of each form field that has none, and for the reading order of
-some untagged pages. You can leave questions
-empty. `fixed/pdfremedy-report.html` then lists, file
-by file, what was fixed and what is left.
+picture that has none (you can also mark it as decoration), for the name of each form field that has
+none, and for the reading order of some untagged pages. You can leave questions empty.
+`fixed/pdfremedy-report.html` then lists, file by file, what was fixed and what is left.
 
 ## What it fixes
 
@@ -69,6 +68,9 @@ by file, what was fixed and what is left.
 - Titles that are there but stored in the wrong place or in a form the standard rejects
 - Title rows in a table that are not marked as covering the whole width
 - Table headers that do not say whether they belong to a column or a row
+- Form fields missing from the reading order, when the page shows where they belong, and field names
+  stored where a screen reader does not look
+- List items and headings nested in a way the standard rejects
 - Lines, borders and shading that a screen reader would announce as content
 - Missing standard fonts (Helvetica, Arial, Times, Courier, ZapfDingbats), replaced by free ones
   with the same letter widths
