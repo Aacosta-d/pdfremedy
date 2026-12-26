@@ -1,4 +1,4 @@
-"""Give a cell that is alone in its row, and fills it, the /ColSpan the tags leave out."""
+"""Give table cells the /ColSpan the tags leave out, when the page shows it."""
 
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ import pikepdf
 from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes import _mcidtext
 from pdfremedy.fixes._bounds import bounds_of
-from pdfremedy.fixes._content import ScanLimit
+from pdfremedy.fixes._content import MAX_TREE_NODES, ScanLimit
+from pdfremedy.fixes._linktext import Rect
 from pdfremedy.fixes._structtree import kids_of, plain_int
+from pdfremedy.fixes._table_rules import Unproven, column_spans, read_pages
 from pdfremedy.fixes._util import get, is_dict, struct_root
 from pdfremedy.fixes.table_scope import (
     MAX_SPAN,
@@ -75,6 +77,11 @@ class _SpanTree(Tree):
         """Where everything under the cell is, as marked content of pages. None if there is
         nothing, or if some of it cannot be looked up there: an object reference, content in
         a form, content with no page."""
+        return self.page_content(cell) or None
+
+    def page_content(self, cell: Any, *, links: bool = False) -> list[_Item] | None:
+        """The same, with an empty list for nothing. With ``links``, object references are
+        passed over: an annotation draws no text of the page."""
         out: list[_Item] = []
         seen: set[tuple[int, int]] = set()
         stack: list[tuple[Any, Any]] = [(cell, inherited_page(cell))]
@@ -90,6 +97,8 @@ class _SpanTree(Tree):
                 self.spend()
                 mcid, where = plain_int(item), page
                 if is_dict(item):
+                    if links and get(item, "/Type") == pikepdf.Name.OBJR:
+                        continue
                     if get(item, "/Type") != pikepdf.Name.MCR:
                         if not isinstance(get(item, "/S"), pikepdf.Name):
                             return None  # an /OBJR, or nothing we know
@@ -103,7 +112,7 @@ class _SpanTree(Tree):
                 if mcid is None or where is None:
                     return None
                 out.append((where.objgen, mcid))
-        return out or None
+        return out
 
 
 def _wide_cells(tree: _SpanTree, rows: list[list[Cell]]) -> tuple[int, list[Cell]]:
@@ -140,13 +149,31 @@ def _wide_cells(tree: _SpanTree, rows: list[list[Cell]]) -> tuple[int, list[Cell
 @dataclass
 class _Plan:
     table: Any
-    rows: list[list[Cell]]
-    cells: list[Cell]  # the lone cells
-    width: int
+    spans: list[tuple[Cell, int]]  # the cells to widen
+    empty: list[tuple[Any, Any]]  # rows with nothing to remove, each with its parent
     page: int
+    fails_75: bool  # once changed
+    ruled: bool = False  # the spans come from the ruling lines
+
+
+@dataclass
+class _Lone:
+    """A plan for lone cells, still to be checked against the page."""
+
+    plan: _Plan
     content: list[list[_Mark]]  # where each lone cell is
     others: list[tuple[int, list[_Mark]]]  # column and place of every cell in the other rows
-    fails_75: bool  # once widened
+
+
+@dataclass
+class _Ruled:
+    """A table to try against its ruling lines."""
+
+    table: Any
+    rows: list[list[Cell]]
+    content: list[list[list[_Mark]]]  # row by row, cell by cell
+    empty: list[tuple[Any, Any]]
+    page: int
 
 
 def _without_new_7_5_1(
@@ -158,7 +185,8 @@ def _without_new_7_5_1(
     if not any(p.fails_75 for p in plans):
         return plans
     tree = Tree(root)
-    tree.wide = {c.elem.objgen: p.width for p in plans for c in p.cells}
+    tree.wide = {c.elem.objgen: span for p in plans for c, span in p.spans}
+    tree.dropped = {row.objgen for p in plans for row, _ in p.empty}
     try:
         accepted = {found.table.objgen for found in decide(pdf, ctx, tree, root)[0]}
     except ScanLimit:
@@ -223,7 +251,7 @@ def _not_a_value(cell: list[_Mark], shown: dict[_Mark, _Shown]) -> bool:
     return len(found) == len(cell) and not any(s.box for s in found)
 
 
-def _placed_like_a_title(plan: _Plan, shown: dict[_Mark, _Shown]) -> bool:
+def _placed_like_a_title(plan: _Lone, shown: dict[_Mark, _Shown]) -> bool:
     """True if on every page each lone cell with visible text sits where a title can: not the
     next line of a text that wraps in one column, tagged as a row of its own."""
     starts: dict[int, dict[int, float]] = {}  # page to column to where its text starts
@@ -268,7 +296,7 @@ def _in_place(left: float, right: float, columns: dict[int, float], end: float) 
     return abs((left + right) - (min(columns.values()) + end)) <= 2 * _IN_LINE  # centred
 
 
-def _doubtful(pdf: pikepdf.Pdf, ctx: Context, plans: list[_Plan]) -> list[bool]:
+def _doubtful(pdf: pikepdf.Pdf, ctx: Context, plans: list[_Lone]) -> list[bool]:
     """For each plan, True if some lone cell may not be a title or divider: its page cannot be
     read, or what it shows or where it shows it says otherwise."""
     bounds = bounds_of(pdf, ctx)
@@ -292,18 +320,188 @@ def _doubtful(pdf: pikepdf.Pdf, ctx: Context, plans: list[_Plan]) -> list[bool]:
     ]
 
 
-class TableSpanPass:
-    """Widen title and divider rows made of one cell with no /ColSpan (7.2-42, 7.2-43).
+def _lone_plan(
+    tree: _SpanTree,
+    table: Any,
+    rows: list[list[Cell]],
+    empty: list[tuple[Any, Any]],
+    pages: dict[tuple[int, int], int],
+    page: int,
+) -> _Lone | None:
+    """The lone cells of the table widened to its width, if that alone makes it a full grid."""
+    width, cells = _wide_cells(tree, rows)
+    if not cells:
+        return None
+    for cell in cells:
+        if any("/ColSpan" in s for s in tree.sources(cell.elem)[1] if is_dict(s)):
+            raise Held("a lone cell takes its /ColSpan from a class")
+        tree.wide[cell.elem.objgen] = width
+    try:
+        tree.place(rows)  # raises unless the widened table is a full grid
+        fails_75 = fails(tree, rows)
+    finally:
+        tree.wide.clear()
+    content: list[list[_Mark]] = []
+    for cell in cells:
+        items = tree.lone_content(cell.elem)
+        if items is None or any(pg not in pages for pg, _ in items):
+            raise Held("a lone cell holds more than text of a page")
+        content.append([(pages[pg], m) for pg, m in items])
+    near = {page for marks in content for page, _ in marks}
+    others: list[tuple[int, list[_Mark]]] = []
+    for row in rows:
+        if row and (len(row) > 1 or row[0].col):  # not alone in its row
+            for cell in row:
+                marks = [
+                    (pages[pg], m)
+                    for pg, m in tree.content(cell.elem)
+                    if pg in pages and pages[pg] in near
+                ]
+                others.append((cell.col, marks))
+    plan = _Plan(table, [(c, width) for c in cells], empty, page, fails_75)
+    return _Lone(plan, content, others)
 
-    A table is changed only if every other row covers the same N >= 2 columns, there are at
-    least two such rows and they are half the table or more, with the lone cells widened to N
-    the table is a full grid, and every lone cell holds only marked content of pages whose
-    text has a letter or is all blank (a number belongs to one column). Visible text must also
-    start where the first column does or before, be wider than the column it starts in, or be
-    centred on the table (a wrapped line of one column is none of these). The widened table
-    must also pass 7.5-1, or be one that ``table-scope`` gives its scopes. Otherwise nothing in
-    it is changed. No note is left for a table that stays irregular: veraPDF rejects it, and
-    ``table-scope`` reports the ones it cannot work on.
+
+def _references(pdf: pikepdf.Pdf, wanted: set[tuple[int, int]]) -> Counter[tuple[int, int]]:
+    """How often any object of the file refers to each of ``wanted``."""
+    found: Counter[tuple[int, int]] = Counter()
+    budget = MAX_TREE_NODES * 4
+    for obj in pdf.objects:
+        stack: list[Any] = [obj]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, pikepdf.Array):
+                items: list[Any] = list(node)
+            elif is_dict(node):
+                items = [node.get(key) for key in node.keys()]  # noqa: SIM118
+            else:
+                continue
+            budget -= len(items)
+            if budget < 0:
+                raise ScanLimit("too many objects")
+            for item in items:
+                if not isinstance(item, pikepdf.Object):
+                    continue
+                if item.objgen == (0, 0):
+                    stack.append(item)
+                elif item.objgen in wanted:
+                    found[item.objgen] += 1
+    return found
+
+
+def _empty_rows(tree: _SpanTree, table: Any) -> list[tuple[Any, Any]]:
+    """The rows of the table with nothing in them, each with the element that holds it."""
+    out: list[tuple[Any, Any]] = []
+    for child in tree.elements(table):
+        parents = [(child, table)]
+        if tree.role(child) in ("/THead", "/TBody", "/TFoot"):
+            parents = [(row, child) for row in tree.elements(child)]
+        for row, parent in parents:
+            if (
+                tree.role(row) == "/TR"
+                and row.objgen != (0, 0)
+                and not kids_of(row)
+                and not any(get(row, key) is not None for key in ("/ID", "/Alt", "/ActualText"))
+            ):
+                out.append((row, parent))
+    return out
+
+
+def _marks(
+    tree: _SpanTree, rows: list[list[Cell]], pages: dict[tuple[int, int], int]
+) -> list[list[list[_Mark]]]:
+    """Where the content of every cell is. Held if some cell cannot be looked up."""
+    out: list[list[list[_Mark]]] = []
+    for row in rows:
+        found: list[list[_Mark]] = []
+        for cell in row:
+            items = tree.page_content(cell.elem, links=True)
+            if items is None or any(pg not in pages for pg, _ in items):
+                raise Held("a cell holds more than text of a page")
+            found.append([(pages[pg], m) for pg, m in items])
+        out.append(found)
+    return out
+
+
+def _is_grid(tree: _SpanTree, rows: list[list[Cell]]) -> bool:
+    try:
+        tree.place(rows)
+    except Held:
+        return False
+    return True
+
+
+def _from_rules(
+    pdf: pikepdf.Pdf, ctx: Context, tree: _SpanTree, tables: list[_Ruled]
+) -> list[_Plan]:
+    """The plans for the tables whose ruling lines prove every /ColSpan."""
+    wanted = {page for t in tables for row in t.content for cell in row for page, _ in cell}
+    read = read_pages(pdf, ctx, wanted) if wanted else {}
+    rules = {page: found[0] for page, found in read.items()}
+    plans: list[_Plan] = []
+    for table in tables:
+        try:
+            rows: list[list[tuple[int, Rect] | None]] = []
+            for marks, cells in zip(table.content, table.rows, strict=True):
+                row: list[tuple[int, Rect] | None] = []
+                for items, _ in zip(marks, cells, strict=True):
+                    boxes: dict[int, list[Rect]] = {}
+                    for page, mcid in items:
+                        if page not in read:
+                            raise Unproven("a page cannot be read")
+                        found = read[page][1].get(mcid, [])
+                        tree.spend(len(found))
+                        if found:
+                            boxes.setdefault(page, []).extend(found)
+                    if len(boxes) > 1:
+                        raise Unproven("a cell is on two pages")
+                    row.append(next(((p, _union(b)) for p, b in boxes.items()), None))
+                rows.append(row)
+            spans = column_spans(rows, rules)
+            changed: list[tuple[Cell, int]] = []
+            for cells, row_spans in zip(table.rows, spans, strict=True):
+                for cell, span in zip(cells, row_spans, strict=True):
+                    said = tree.attributes(cell.elem, "/ColSpan")
+                    if said and tree.span(cell.elem, "/ColSpan") != span:
+                        raise Unproven("a cell has another /ColSpan")
+                    if not said and span > 1:
+                        changed.append((cell, span))
+            tree.wide = {c.elem.objgen: span for c, span in changed}
+            try:
+                if not _is_grid(tree, table.rows):
+                    continue
+                fails_75 = fails(tree, table.rows)
+            finally:
+                tree.wide = {}
+            plan = _Plan(table.table, changed, table.empty, table.page, fails_75, ruled=True)
+            plans.append(plan)
+        except (Unproven, Held):
+            continue
+    return plans
+
+
+class TableSpanPass:
+    """Add the /ColSpan that the page shows and the tags leave out (7.2-42, 7.2-43).
+
+    A table that is not a full grid is repaired in one of two ways.
+
+    Lone cells: every other row covers the same N >= 2 columns, there are at least two such
+    rows and they are half the table or more, with the lone cells widened to N the table is a
+    full grid, and every lone cell holds only marked content of pages whose text has a letter
+    or is all blank (a number belongs to one column). Visible text must also start where the
+    first column does or before, be wider than the column it starts in, or be centred on the
+    table (a wrapped line of one column is none of these).
+
+    Ruling lines, when the first way does not apply: the vertical lines give one set of
+    columns, every row with text has one space between lines for each of its cells with the
+    text of each inside its own, a row with no text takes the spans its two neighbours agree
+    on, no cell has a /RowSpan and none has a /ColSpan that says otherwise.
+
+    A ``TR`` with nothing in it that nothing else refers to is removed when the table is then
+    a full grid. The changed table must also pass 7.5-1, or be one that ``table-scope`` gives
+    its scopes. Otherwise nothing in it is changed. Nested tables are left alone. No note is
+    left for a table that stays irregular: veraPDF rejects it, and ``table-scope`` reports the
+    ones it cannot work on.
     """
 
     name: ClassVar[str] = "table-span"
@@ -314,78 +512,96 @@ class TableSpanPass:
         if root is None:
             return PassResult()
         tree = _SpanTree(root)
-        pages = Pages(pdf, ctx).index
-        numbers = {og: n + 1 for og, n in pages.items()}
-        plans: list[_Plan] = []
         try:
-            used: Counter[tuple[int, int]] = Counter()
-            renamed = {name for name, to in tree.roles.items() if name != to}
-            if renamed & STANDARD_ROLES:
-                return PassResult()
-            for table in tree.tables(root):
-                try:
-                    rows = tree.rows(table.elem)
-                    used.update(c.elem.objgen for row in rows for c in row)
-                    if table.nested:
-                        continue
-                    width, cells = _wide_cells(tree, rows)
-                    if not cells:
-                        continue
-                    for cell in cells:
-                        if any("/ColSpan" in s for s in tree.sources(cell.elem)[1] if is_dict(s)):
-                            raise Held("a lone cell takes its /ColSpan from a class")
-                        tree.wide[cell.elem.objgen] = width
-                    try:
-                        tree.place(rows)  # raises unless the widened table is a full grid
-                        fails_75 = fails(tree, rows)
-                    finally:
-                        tree.wide.clear()
-                    every = [c for row in rows for c in row]
-                    content: list[list[tuple[int, int]]] = []
-                    for cell in cells:
-                        items = tree.lone_content(cell.elem)
-                        if items is None or any(pg not in pages for pg, _ in items):
-                            raise Held("a lone cell holds more than text of a page")
-                        content.append([(pages[pg], m) for pg, m in items])
-                    near = {page for marks in content for page, _ in marks}
-                    others: list[tuple[int, list[_Mark]]] = []
-                    for row in rows:
-                        if row and (len(row) > 1 or row[0].col):  # not alone in its row
-                            for cell in row:
-                                marks = [
-                                    (pages[pg], m)
-                                    for pg, m in tree.content(cell.elem)
-                                    if pg in pages and pages[pg] in near
-                                ]
-                                others.append((cell.col, marks))
-                    page = page_of(numbers, table.elem, every)
-                    plans.append(
-                        _Plan(table.elem, rows, cells, width, page, content, others, fails_75)
-                    )
-                except Held:
-                    continue
+            plans = self._plan(pdf, ctx, tree, root)
         except ScanLimit:
             return PassResult()  # table-scope reads the same tree and says so
-        kept = [
-            plan
-            for plan, doubt in zip(plans, _doubtful(pdf, ctx, plans), strict=True)
-            if not doubt
-            and not any(c.elem.objgen == (0, 0) or used[c.elem.objgen] > 1 for c in plan.cells)
-        ]
-        done: dict[int, list[int]] = {}  # page (0: unknown) to [cells, tables]
-        for plan in _without_new_7_5_1(pdf, ctx, root, kept):
+        # (page, 0: unknown; spans from ruling lines) to [cells, tables]
+        done: dict[tuple[int, bool], list[int]] = {}
+        removed: Counter[int] = Counter()  # page to empty rows
+        for plan in _without_new_7_5_1(pdf, ctx, root, plans):
             try:  # everything that can fail comes before the first write of a table
-                new = [(c.elem, _with_col_span(c.elem, plan.width)) for c in plan.cells]
+                new = [(c.elem, _with_col_span(c.elem, span)) for c, span in plan.spans]
             except Exception:  # noqa: S112  (attributes pikepdf cannot copy)
                 continue
             for elem, value in new:
                 elem.A = value
-            count = done.setdefault(plan.page, [0, 0])
-            count[0] += len(plan.cells)
-            count[1] += 1
-        return PassResult(
-            tuple(
-                Note(f"Set /ColSpan on {c} cell(s) that fill a row, in {t} table(s).", page or None)
-                for page, (c, t) in sorted(done.items())
-            )
-        )
+            for row, parent in plan.empty:
+                kids = [k for k in kids_of(parent) if not (is_dict(k) and k.objgen == row.objgen)]
+                parent.K = pikepdf.Array(kids)
+            removed[plan.page] += len(plan.empty)
+            if plan.spans:
+                count = done.setdefault((plan.page, plan.ruled), [0, 0])
+                count[0] += len(plan.spans)
+                count[1] += 1
+        notes: list[Note] = []
+        for (page, ruled), (cells, tables) in sorted(done.items()):
+            why = "as the ruling lines show" if ruled else "that fill a row"
+            text = f"Set /ColSpan on {cells} cell(s) {why}, in {tables} table(s)."
+            notes.append(Note(text, page or None))
+        for page, rows in sorted(removed.items()):
+            if rows:
+                notes.append(Note(f"Removed {rows} empty table row(s).", page or None))
+        return PassResult(tuple(notes))
+
+    @staticmethod
+    def _plan(pdf: pikepdf.Pdf, ctx: Context, tree: _SpanTree, root: Any) -> list[_Plan]:
+        pages = Pages(pdf, ctx).index
+        numbers = {og: n + 1 for og, n in pages.items()}
+        renamed = {name for name, to in tree.roles.items() if name != to}
+        if renamed & STANDARD_ROLES:
+            return []
+        tables = tree.tables(root)
+        empty = {t.elem.objgen: _empty_rows(tree, t.elem) for t in tables}
+        rows_found = {row.objgen for found in empty.values() for row, _ in found}
+        referred: Counter[tuple[int, int]] = Counter()
+        if rows_found:
+            referred = _references(pdf, rows_found)
+        plans: list[_Plan] = []
+        lone: list[_Lone] = []
+        ruled: dict[tuple[int, int], _Ruled] = {}  # by the first cell
+        used: Counter[tuple[int, int]] = Counter()
+        for table in tables:
+            # one reference: the parent's /K
+            gone = [(r, p) for r, p in empty[table.elem.objgen] if referred[r.objgen] == 1]
+            tree.dropped = {row.objgen for row, _ in gone}
+            try:
+                rows = tree.rows(table.elem)
+                used.update(c.elem.objgen for row in rows for c in row)
+                every = [c for row in rows for c in row]
+                if table.nested or not every:
+                    continue
+                page = page_of(numbers, table.elem, every)
+                if _is_grid(tree, rows):
+                    if gone:  # only the empty rows stand in the way
+                        plans.append(_Plan(table.elem, [], gone, page, fails(tree, rows)))
+                    continue
+                try:
+                    found = _lone_plan(tree, table.elem, rows, gone, pages, page)
+                    if found is not None:
+                        lone.append(found)
+                except Held:
+                    pass
+                if all(tree.span(c.elem, "/RowSpan") == 1 for c in every):
+                    content = _marks(tree, rows, pages)
+                    ruled[every[0].elem.objgen] = _Ruled(table.elem, rows, content, gone, page)
+            except Held:
+                continue
+            finally:
+                tree.dropped = set()
+
+        def shared(cells: list[Cell]) -> bool:
+            return any(c.elem.objgen == (0, 0) or used[c.elem.objgen] > 1 for c in cells)
+
+        for found, doubt in zip(lone, _doubtful(pdf, ctx, lone), strict=True):
+            cells = [c for c, _ in found.plan.spans]
+            if not doubt and not shared(cells):
+                plans.append(found.plan)
+        planned = {c.elem.objgen for p in plans for c, _ in p.spans}
+        rest = [
+            t
+            for t in ruled.values()
+            if not shared([c for row in t.rows for c in row])
+            and not any(c.elem.objgen in planned for row in t.rows for c in row)
+        ]
+        return plans + _from_rules(pdf, ctx, tree, rest)
