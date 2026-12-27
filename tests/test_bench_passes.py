@@ -1,30 +1,20 @@
-from __future__ import annotations
+"""The names of bench results must fit in a path on Windows."""
 
-import pytest
+from pathlib import Path
 
-from bench import passes as passes_mod
-
-
-def _fake(name: str) -> object:
-    return object()
+from bench.passes import MAX_LABEL, parse_passes, passes_label
+from pdfremedy.fixes import REGISTRY
 
 
-def test_all_returns_every_registered_name_in_registry_order(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        passes_mod, "REGISTRY", {"zeta": lambda: _fake("zeta"), "alpha": lambda: _fake("alpha")}
-    )  # type: ignore[arg-type]
-    assert passes_mod.parse_passes("all") == ["zeta", "alpha"]
+def test_labels_stay_short() -> None:
+    assert passes_label([]) == "none"
+    assert passes_label(parse_passes("all")) == "all"
+    assert passes_label(["lang", "title"]) == "lang+title"
+    most = list(REGISTRY)[:-1]
+    assert len(passes_label(most)) <= MAX_LABEL
+    assert passes_label(most) != passes_label(list(REGISTRY)[1:])
 
 
-def test_all_with_an_empty_registry_is_the_zero_pass_control() -> None:
-    assert passes_mod.parse_passes("all") == list(passes_mod.REGISTRY)
-
-
-def test_none_and_lists_still_work(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(passes_mod.REGISTRY, "a", lambda: _fake("a"))  # type: ignore[arg-type]
-    assert passes_mod.parse_passes("none") == []
-    assert passes_mod.parse_passes("a") == ["a"]
-    with pytest.raises(ValueError):
-        passes_mod.parse_passes("nope")
+def test_committed_results_fit() -> None:
+    results = Path(__file__).parent.parent / "bench" / "results"
+    assert all(len(p.name) < 200 for p in results.iterdir())

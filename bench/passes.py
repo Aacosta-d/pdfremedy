@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+
 from pdfremedy.core.model import Pass
 from pdfremedy.fixes import REGISTRY
+
+MAX_LABEL = 80
 
 
 def parse_passes(spec: str) -> list[str]:
@@ -27,4 +31,11 @@ def build_passes(names: list[str]) -> list[Pass]:
 
 
 def passes_label(names: list[str]) -> str:
-    return "+".join(names) if names else "none"
+    """For file names, which Windows limits to 255 characters (260 for the path). The results
+    themselves list the passes."""
+    if names == list(REGISTRY):
+        return "all"
+    label = "+".join(names) or "none"
+    if len(label) > MAX_LABEL:
+        label = f"{len(names)}-passes-{hashlib.sha256(label.encode()).hexdigest()[:8]}"
+    return label
