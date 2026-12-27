@@ -10,6 +10,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 
 from pdfremedy.fixes._linktext import Rect
@@ -376,7 +377,12 @@ class _Edges:
     """The characters of a page by height, to look only at those close above or below."""
 
     def __init__(self, glyphs: Sequence[Glyph]) -> None:
-        boxes = [(g.box, i) for i, g in enumerate(glyphs) if g.box and not g.artifact]
+        # a box that is not finite has no place, and would break the order of the lists
+        boxes = [
+            (g.box, i)
+            for i, g in enumerate(glyphs)
+            if g.box and not g.artifact and all(map(isfinite, g.box))
+        ]
         self._tallest = max((b[3] - b[1] for b, _ in boxes), default=0.0)
         self._low = sorted((b[1], i) for b, i in boxes)
         self._high = sorted((b[3], i) for b, i in boxes)

@@ -600,3 +600,41 @@ def test_text_next_to_the_entries_is_not_a_copy(tmp_path: Path) -> None:
     odd = _bare(TITLE).replace(b"<title>", b"<title>more ")
     _run(_bare_doc(odd), tmp_path)
     assert b"<title>more " in _packet(tmp_path / "out.pdf")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "<title>Zed</title>",
+        '<rdf:Description rdf:about="" title="Zed"/>',
+        '<rdf:Description rdf:about=""><pdf:Parts><rdf:Description><title>Photo of the dam'
+        "</title></rdf:Description></pdf:Parts></rdf:Description>",
+    ],
+)
+def test_what_is_not_a_title_of_the_document_stays_even_with_title_option(
+    tmp_path: Path, extra: str
+) -> None:
+    res = _run(_bare_doc(_bare(TITLE, extra=extra)), tmp_path, title="The new title")
+    packet = _packet(tmp_path / "out.pdf")
+    assert TITLE.encode() not in packet
+    assert b"Zed" in packet or b"Photo of the dam" in packet
+    assert "no namespace" in res.results["title"].pending[-1].message
+
+
+def test_without_lang_the_invalid_metadata_is_reported(tmp_path: Path) -> None:
+    pdf = _bare_doc(_bare(TITLE))
+    del pdf.Root.Lang
+    res = _run(pdf, tmp_path)
+    assert "no namespace" in res.results["title"].pending[-1].message
+
+
+def test_utf16_packet_with_titles_with_no_namespace(tmp_path: Path) -> None:
+    packet = _bare(TITLE).decode().replace('begin=""', 'begin="\ufeff"').encode("utf-16")
+    _run(_bare_doc(packet), tmp_path)
+    assert b"<title" not in _packet(tmp_path / "out.pdf")
+    assert _state(tmp_path / "out.pdf")["dc"] == TITLE
+
+
+def test_old_rdf_attributes_are_not_properties() -> None:
+    packet = _bare(TITLE).replace(b"rdf:about", b"about")
+    assert _title.drop_bare_titles(packet, TITLE)[1] is False

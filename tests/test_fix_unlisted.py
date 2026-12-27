@@ -11,6 +11,7 @@ from pikepdf import Array, Dictionary, Name, String
 
 from pdfremedy.core.model import Note
 from pdfremedy.core.pipeline import run_pipeline
+from pdfremedy.fixes import unlisted
 from pdfremedy.fixes.unlisted import UnlistedPass
 
 LISTED = tagged_text(["listed text"])
@@ -26,7 +27,7 @@ def _notes(pdf: pikepdf.Pdf, tmp_path: Path) -> tuple[Note, ...]:
 def _owner(pdf: pikepdf.Pdf, elem: pikepdf.Object) -> None:
     """Make the /ParentTree give MCID 1 of page 1 to ``elem``, which the tree does not list."""
     pdf.pages[0].obj.StructParents = 0
-    first = pdf.Root.StructTreeRoot.K
+    first = pdf.Root.StructTreeRoot.K[0].K[0]
     owners = pdf.make_indirect(Array([first, pdf.make_indirect(elem)]))
     pdf.Root.StructTreeRoot.ParentTree = pdf.make_indirect(Dictionary(Nums=Array([0, owners])))
 
@@ -126,3 +127,76 @@ def test_untagged_document(tmp_path: Path) -> None:
     pdf = tagged_pdf([LISTED])
     del pdf.Root.StructTreeRoot
     assert _notes(pdf, tmp_path) == ()
+
+
+@pytest.mark.parametrize("own_page", [True, False])
+def test_marked_content_reference(tmp_path: Path, own_page: bool) -> None:
+    """An /MCR with no /Pg takes the page of its element."""
+    pdf = tagged_pdf([LISTED + "\n" + tagged_text(["second"], mcid=1, top=600)])
+    ref = Dictionary(Type=Name.MCR, MCID=1)
+    if own_page:
+        ref.Pg = pdf.pages[0].obj
+    doc = pdf.Root.StructTreeRoot.K[0]
+    elem = Dictionary(S=Name.P, P=doc, Pg=pdf.pages[0].obj, K=Array([ref]))
+    doc.K = Array([*doc.K, pdf.make_indirect(elem)])
+    assert _notes(pdf, tmp_path) == ()
+
+
+def test_negative_mcid(tmp_path: Path) -> None:
+    pdf = tagged_pdf([LISTED + "\n/Figure <</MCID -9>> BDC 0 0 50 50 re f EMC"])
+    _owner(pdf, Dictionary(S=Name.P))
+    assert _notes(pdf, tmp_path) == ()
+
+
+def _draw(content: bytes) -> pikepdf.Pdf:
+    pdf = tagged_pdf([LISTED + "\n/P <</MCID 1>> BDC /Fm Do EMC"])
+    form = pdf.make_stream(content, Type=Name.XObject, Subtype=Name.Form, BBox=[0, 0, 99, 99])
+    form.Resources = Dictionary(Font=pdf.pages[0].Resources.Font)
+    pdf.pages[0].Resources.XObject = Dictionary(Fm=form)
+    return pdf
+
+
+def test_text_in_a_form_is_text_even_under_an_artifact_element(tmp_path: Path) -> None:
+    pdf = _draw(b"BT /F1 9 Tf (hidden words) Tj ET")
+    _owner(pdf, Dictionary(S=Name.Artifact))
+    assert "1 piece of text is missing" in _notes(pdf, tmp_path)[0].message
+
+
+def test_a_form_with_tags_of_its_own_is_not_looked_at(tmp_path: Path) -> None:
+    pdf = _draw(b"/P <</MCID 0>> BDC BT /F1 9 Tf (own) Tj ET EMC")
+    assert _notes(pdf, tmp_path) == ()
+
+
+def test_a_drawing_in_a_form(tmp_path: Path) -> None:
+    assert "1 picture or drawing" in _notes(_draw(b"0 0 9 9 re f"), tmp_path)[0].message
+
+
+def test_a_form_that_draws_itself(tmp_path: Path) -> None:
+    pdf = _draw(b"/Fm Do 0 0 9 9 re f")
+    form = pdf.pages[0].Resources.XObject.Fm
+    form.Resources.XObject = Dictionary(Fm=form)
+    assert len(_notes(pdf, tmp_path)) == 1
+
+
+def test_too_much_content_is_said_and_what_was_found_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lost = LISTED + "\n" + BOX
+    monkeypatch.setattr(unlisted, "MAX_BYTES", len(lost) + 20)
+    found = _notes(tagged_pdf([lost, lost], [[0], [0]]), tmp_path)
+    assert "Not all pages were checked" in found[0].message
+    assert [n.page for n in found] == [None, 1]
+
+
+def test_pages_that_share_content_are_read_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lost = LISTED + "\n" + BOX
+    pdf = tagged_pdf([lost] * 5, [[0]] * 5)
+    first = pdf.pages[0].obj
+    first.Resources = pdf.make_indirect(first.Resources)
+    for page in pdf.pages:
+        page.obj.Contents = first.Contents
+        page.obj.Resources = first.Resources
+    monkeypatch.setattr(unlisted, "MAX_BYTES", len(lost) + 20)
+    assert len(_notes(pdf, tmp_path)) == 5
