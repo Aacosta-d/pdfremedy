@@ -15,6 +15,7 @@ from typing import Any
 import pikepdf
 import pytest
 from builders import EN, StructDoc, add_page, new_pdf, paragraph, save, text_at, text_ops
+from forms import Form
 from pikepdf import Array, Dictionary, Name, String
 from test_review import draw, figure_doc, image, invoke
 from test_review_same import with_pictures
@@ -702,3 +703,34 @@ def test_a_copied_answer_is_sent_as_a_draft_in_the_app(same_page: Path, tmp_path
             "got.some(m => m.type === 'pdfremedy-draft' && m.answers.files.length === 2)"
         )
         browser.close()
+
+
+def test_a_field_name_is_used_saved_and_loaded(page: Any, tmp_path: Path) -> None:
+    form = Form()
+    form.page.obj.Contents = form.pdf.make_stream(
+        f"/Artifact BMC\n{form.label(100, 604, 'First name:')}\nEMC".encode("latin-1")
+    )
+    form.field("Text1", (170, 600, 300, 618))
+    form.field("Text2", (170, 500, 300, 518))
+    form.pdf.save(tmp_path / "form.pdf")
+    invoke("review", tmp_path / "form.pdf", "-o", tmp_path / "form.html")
+    page.goto((tmp_path / "form.html").as_uri())
+    fields = page.locator("fieldset[data-type=field] input[type=text]")
+    assert fields.count() == 2 and fields.first.input_value() == ""
+    page.locator("button.use").first.click()
+    assert fields.first.input_value() == "First name"
+    assert page.locator("#count").inner_text() == "1 of 2 answered"
+    data = saved(page, lambda: page.click("#save"))
+    ident = page.locator("fieldset[data-type=field]").first.get_attribute("data-id")
+    assert data["files"][0]["fields"] == [{"id": ident, "name": "First name"}]
+    page.reload()
+    assert fields.first.input_value() == "First name"  # the draft
+    fields.first.fill("")
+    loaded = tmp_path / "answers.json"
+    loaded.write_text(json.dumps(data), encoding="utf-8")
+    page.set_input_files("#load", str(loaded))
+    page.wait_for_function("document.getElementById('status').textContent.startsWith('Loaded')")
+    assert fields.first.input_value() == "First name"
+    zoom = page.locator("button.zoom").first
+    zoom.click()
+    assert zoom.get_attribute("aria-pressed") == "true"

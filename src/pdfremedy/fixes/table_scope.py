@@ -74,6 +74,8 @@ class Tree:
         self.grid_budget = MAX_GRID
         # /ColSpan of cells not written yet, so that ``table-span`` can try them
         self.wide: dict[tuple[int, int], int] = {}
+        # empty rows not removed yet, which ``table-span`` reads the table without
+        self.dropped: set[tuple[int, int]] = set()
 
     def role(self, elem: Any) -> str | None:
         return element_role(elem, self.roles)
@@ -225,6 +227,8 @@ class Tree:
         loose = False  # the previous child was a TR directly under the table
         for child in self.children(table):
             role = self.role(child)
+            if child.objgen in self.dropped:
+                continue
             if role == "/TR":
                 if not loose:
                     group += 1
@@ -240,6 +244,8 @@ class Tree:
             group += 1
             kinds.append(role)
             for row in self.children(child):
+                if row.objgen in self.dropped:
+                    continue
                 if self.role(row) != "/TR":
                     raise Held("a row group holds something other than rows")
                 rows.append(self.cells(row, group, in_head=role == "/THead"))

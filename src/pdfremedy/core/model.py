@@ -18,6 +18,14 @@ class FigureAnswer:
     alt: str | None = None
 
 
+@dataclass(frozen=True)
+class FieldAnswer:
+    """The name a person gave one form field, found by its fingerprint."""
+
+    id: str
+    name: str
+
+
 MAX_ORDER_PAGES = 10  # reading-order questions per file
 MAX_ORDER_BLOCKS = 40  # blocks of a page a person is asked to put in order
 
@@ -43,6 +51,7 @@ class FileAnswers:
     figures: tuple[FigureAnswer, ...] = ()
     stale: bool = False
     orders: tuple[OrderAnswer, ...] = ()
+    fields: tuple[FieldAnswer, ...] = ()
 
 
 @dataclass(frozen=True)

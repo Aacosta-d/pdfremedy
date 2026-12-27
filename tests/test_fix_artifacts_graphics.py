@@ -489,3 +489,34 @@ def test_character_cap_per_document_stops_reading(
     assert len(started) == 2  # page 2 stopped at the cap; page 3 was never started
     monkeypatch.setattr(ac, "MAX_CHARS_PER_DOCUMENT", 1000)
     assert [i for i, _ in ac.iter_chars(src, ids)] == [0, 1, 2]
+
+
+@pytest.mark.parametrize(
+    "mark", ["/ClipSpan BMC", "/Span BMC", "/OC /oc BDC", "/Span <</Lang (en)>> BDC"]
+)
+def test_a_mark_with_no_mcid_that_says_nothing_is_not_there(tmp_path: Path, mark: str) -> None:
+    src = make(tmp_path, [f"{tagged_run('Hi', 50, 700)}\n{mark} q {LINE} Q EMC"])
+    res, out = run(src)
+    assert [n.message for n in res.changes] == ["Marked 1 decorative path(s) as artifacts."]
+    assert res.pending == ()
+    assert artifacts(out) == 1
+    again, _ = run(out, tmp_path / "twice.pdf")
+    assert again == PassResult()
+
+
+@pytest.mark.parametrize(
+    "mark", ["/Figure BMC", "/Form BMC", "/Span <</Alt (chart)>> BDC", "/ADBE_FillSign BMC"]
+)
+def test_a_mark_that_says_it_is_content_is_reported(tmp_path: Path, mark: str) -> None:
+    src = make(tmp_path, [f"{mark} /Span BMC {LINE} EMC EMC"])
+    res, out = run(src)
+    assert res.changes == ()
+    assert "1 path in a Figure or Form mark that has no tag" in res.pending[0].message
+    assert artifacts(out) == 0
+
+
+def test_a_path_that_crosses_a_mark_is_left(tmp_path: Path) -> None:
+    src = make(tmp_path, ["/ClipSpan BMC 0 0 m EMC 100 0 l S"])
+    res, out = run(src)
+    assert res.changes == () and res.pending
+    assert artifacts(out) == 0

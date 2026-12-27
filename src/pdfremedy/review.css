@@ -58,6 +58,14 @@ ol.steps{padding-left:1.4rem}
 .page .badge text{fill:#fff;font-weight:700}
 .page .box.current{fill:rgba(255,196,0,.3);stroke:#8a1c1c;stroke-width:4}
 .page .badge.current rect{fill:#8a1c1c}
+/* the outline of a form field: heavier than the boxes of a form, with a thin white rim */
+.sheet.crop{max-width:48rem}
+.sheet.crop.zoomed{max-width:none}
+.page .halo,.page .mark{fill:none;vector-effect:non-scaling-stroke}
+.page .halo{stroke:#fff;stroke-width:5}
+.page .mark{stroke:#8a1c1c;stroke-width:3}
+.file h3{margin:1.5rem 0 .25rem;font-size:1.15rem}
+.file h3+.note{margin-top:0}
 ol.order{list-style:none;margin:.5rem 0;padding:0;max-width:48rem}
 ol.order li{border:1px solid var(--line);border-radius:6px;margin:0 0 .4rem;padding:.4rem .6rem}
 ol.order li:focus-within{border-color:var(--link);border-width:2px}

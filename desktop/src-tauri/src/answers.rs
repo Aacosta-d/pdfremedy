@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 const MAX_BYTES: usize = 5 * 1024 * 1024;
 const MAX_FILES: usize = 10_000;
 const MAX_FIGURES: usize = 5_000;
+const MAX_FIELDS: usize = 1_000;
 // the limits of the engine (core/model.py)
 const MAX_ORDER_PAGES: usize = 10;
 const MAX_ORDER_BLOCKS: usize = 40;
@@ -32,6 +33,25 @@ pub struct FileAnswers {
     pub figures: Vec<Figure>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub orders: Vec<Order>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<Field>,
+}
+
+/// The name of one form field (ADR 0018).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    pub id: String,
+    pub name: String,
+}
+
+/// True when `fields` names each field once, with a name that says something.
+fn valid_fields(fields: &[Field]) -> bool {
+    let mut seen = HashSet::new();
+    fields.len() <= MAX_FIELDS
+        && fields.iter().all(|f| {
+            is_hash(&f.id) && seen.insert(&f.id) && !f.name.trim().is_empty() && short(&f.name, 300)
+        })
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -114,7 +134,8 @@ impl Answers {
                             _ => false,
                         }
                 })
-                && valid_orders(&file.orders);
+                && valid_orders(&file.orders)
+                && valid_fields(&file.fields);
             if !ok {
                 return invalid();
             }
@@ -142,6 +163,9 @@ impl Answers {
             old.orders
                 .retain(|o| !new.orders.iter().any(|n| n.page == o.page));
             old.orders.extend(new.orders.iter().cloned());
+            old.fields
+                .retain(|f| !new.fields.iter().any(|n| n.id == f.id));
+            old.fields.extend(new.fields.iter().cloned());
         }
     }
 
@@ -168,6 +192,10 @@ impl Answers {
                     .orders
                     .iter()
                     .all(|o| mine.is_some_and(|m| m.orders.contains(o)))
+                && file
+                    .fields
+                    .iter()
+                    .all(|f| mine.is_some_and(|m| m.fields.contains(f)))
         })
     }
 
@@ -180,6 +208,7 @@ impl Answers {
                     || f.lang.is_some()
                     || !f.figures.is_empty()
                     || !f.orders.is_empty()
+                    || !f.fields.is_empty()
             })
             .map(|f| f.sha256.as_str())
             .collect()
@@ -239,6 +268,30 @@ mod tests {
             order(1, "[1,1]"),
             order(1, "[2,3]"),
             format!("{},{}", order(1, "[1,2]"), order(1, "[2,1]")),
+        ] {
+            assert!(parse(&file(&bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_field_name_is_an_answer() {
+        let (a, b) = (hash('a'), hash('b'));
+        let file = |fields: &str| format!(r#"{{"sha256":"{a}","name":"x","fields":[{fields}]}}"#);
+        let field = |id: &str, name: &str| format!(r#"{{"id":"{id}","name":"{name}"}}"#);
+        let mut all = parse(&file(&field(&a, "First name"))).unwrap();
+        assert_eq!(all.answered().len(), 1);
+        assert!(!Answers::default().covers(&all));
+        all.merge(&parse(&file(&field(&b, "City"))).unwrap());
+        all.merge(&parse(&file(&field(&a, "Family name"))).unwrap());
+        assert_eq!(all.files[0].fields.len(), 2);
+        assert_eq!(all.files[0].fields[1].name, "Family name");
+        assert!(all.covers(&all.clone()));
+        for bad in [
+            field("abc", "x"),
+            field(&a, " "),
+            field(&a, &"x".repeat(301)),
+            format!("{},{}", field(&a, "x"), field(&a, "y")),
+            format!(r#"{{"id":"{a}","name":"x","page":1}}"#),
         ] {
             assert!(parse(&file(&bad)).is_err(), "{bad}");
         }

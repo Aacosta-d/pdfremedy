@@ -31,6 +31,8 @@ MAX_PAGE_IMAGE_PIXELS = 200_000_000  # of all the images a page can reach
 MAX_RESOURCES = 20_000  # objects looked at for one page
 _INLINE = re.compile(rb"(?<![^\x00\t\n\f\r ])BI(?![^\x00\t\n\f\r /])")
 MAX_SCALE = 2.0
+MAX_CHARS = 100_000  # of one page, to look for the labels of its fields
+MIN_INK = 40  # difference of brightness for text to count as visible
 PADDING = 6.0  # points around a figure
 
 
@@ -167,10 +169,60 @@ class Shot:
     """Every pixel has the same colour."""
 
 
+@dataclass(frozen=True)
+class View:
+    """One page as it is shown: rectangles are in points, x to the right and y down."""
+
+    width: float
+    height: float
+    scale: float
+    conv: Any
+    pixels: tuple[int, int, bytes]
+    chars: list[tuple[str, Rect]]
+    """The visible characters of the page, spaces included."""
+
+    def place(self, rect: Rect) -> Rect:
+        """Where a rectangle of page coordinates is on the shown page."""
+        x0, y0, x1, y1 = rect
+        corners = [self.conv.to_bitmap(x, y) for x in (x0, x1) for y in (y0, y1)]
+        xs, ys = [c[0] / self.scale for c in corners], [c[1] / self.scale for c in corners]
+        return (min(xs), min(ys), max(xs), max(ys))
+
+    def _span(self, rect: Rect) -> tuple[int, int, int, int]:
+        width, height, _ = self.pixels
+        left, top, right, bottom = (round(v * self.scale) for v in rect)
+        return max(0, left), max(0, top), min(width, right), min(height, bottom)
+
+    def inked(self, rect: Rect) -> bool:
+        """True if the area is not one flat colour: text there can be seen."""
+        width, _, data = self.pixels
+        left, top, right, bottom = self._span(rect)
+        if right <= left or bottom <= top:
+            return False
+        low, high = 255, 0
+        for y in range(top, bottom):
+            row = data[(y * width + left) * 3 + 1 : (y * width + right) * 3 : 3]  # green
+            low, high = min(low, min(row)), max(high, max(row))
+        return high - low >= MIN_INK
+
+    def cut(self, rect: Rect) -> tuple[bytes, Rect] | None:
+        """A PNG of the area, and the area of whole pixels it shows."""
+        width, _, data = self.pixels
+        left, top, right, bottom = self._span(rect)
+        if right - left < 2 or bottom - top < 2:
+            return None
+        cut = b"".join(
+            data[(y * width + left) * 3 : (y * width + right) * 3] for y in range(top, bottom)
+        )
+        s = self.scale
+        return png(right - left, bottom - top, cut), (left / s, top / s, right / s, bottom / s)
+
+
 class Renderer:
     """Cut-outs of the pages of one open document (as the passes left it)."""
 
-    def __init__(self, pdf: pikepdf.Pdf, bounds: Bounds) -> None:
+    def __init__(self, pdf: pikepdf.Pdf, bounds: Bounds, *, forms: bool = False) -> None:
+        """``forms`` draws the form fields too."""
         buffer = io.BytesIO()
         pdf.save(
             buffer,
@@ -183,6 +235,8 @@ class Renderer:
         self.data = buffer.getvalue()
         """The document as the passes left it, not encrypted."""
         self._doc = pdfium.PdfDocument(self.data)
+        if forms:
+            self._doc.init_forms()  # no JavaScript: pdfium is built without it
         self._pdf = pdf
         self._bounds = bounds
         self._safe: dict[int, bool] = {}
@@ -249,6 +303,41 @@ class Renderer:
             self._bitmap = ((index, scale), conv, width, height, data)
         _, conv, width, height, data = self._bitmap
         return conv, width, height, data
+
+    def view(self, index: int, scale: float = 1.6) -> View:
+        """The page as it is shown, with its visible characters."""
+        page_w, page_h = self._doc[index].get_size()
+        if page_w <= 0 or page_h <= 0:
+            raise ValueError("page without a size")
+        scale = min(scale, (MAX_PAGE_PIXELS / (page_w * page_h)) ** 0.5)
+        conv, width, height, data = self._render(index, scale)
+        view = View(width / scale, height / scale, scale, conv, (width, height, data), [])
+        view.chars.extend(self._chars(index, view))
+        return view
+
+    def _chars(self, index: int, view: View) -> list[tuple[str, Rect]]:
+        page = self._doc[index]
+        text = page.get_textpage()
+        out: list[tuple[str, Rect]] = []
+        try:
+            count = text.count_chars()
+            if count > MAX_CHARS:
+                return []
+            for i in range(count):
+                code = pdfium_c.FPDFText_GetUnicode(text.raw, i)
+                if code < 32 or code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+                    continue
+                drawn = pdfium_c.FPDFText_GetTextObject(text.raw, i)
+                if drawn and (
+                    pdfium_c.FPDFTextObj_GetTextRenderMode(drawn)
+                    == pdfium_c.FPDF_TEXTRENDERMODE_INVISIBLE
+                ):
+                    continue
+                box = view.place(text.get_charbox(i, loose=True))
+                out.append((chr(code), box))
+        finally:
+            text.close()
+        return out
 
     def shot(self, index: int, rect: Rect | None, longest: int = MAX_PAGE_SIDE) -> Shot:
         """A PNG of ``rect`` (page coordinates) on page ``index``, or of the whole page when

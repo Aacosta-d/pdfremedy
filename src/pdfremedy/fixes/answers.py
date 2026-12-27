@@ -1,30 +1,40 @@
-"""Apply what a person answered: alternative text and decorative figures.
+"""Apply what a person answered: alternative text, decorative figures and field names.
 
 Not in ``fixes.REGISTRY``: it runs after the other passes, only with ``--answers``. The title
 and the language are applied by their own passes; this one only checks that they took effect.
 A figure is found by its fingerprint. An answer that does not match exactly one figure, or that
-cannot be applied safely, is left for a person (docs/decisions/0010).
+cannot be applied safely, is left for a person (docs/decisions/0010). A picture with no tag is
+answered the same way (docs/decisions/0020).
 """
 
 from __future__ import annotations
 
 import re
 import zlib
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar
 
 import pikepdf
 
-from pdfremedy.core.model import Context, FigureAnswer, FileAnswers, Note, PassResult
+from pdfremedy.core.model import Context, FieldAnswer, FigureAnswer, FileAnswers, Note, PassResult
 from pdfremedy.core.pipeline import PipelineResult
-from pdfremedy.fixes import _structtree
+from pdfremedy.fixes import _loose, _structtree
+from pdfremedy.fixes._artifact_scan import Counts
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit
+from pdfremedy.fixes._fields import Elements, find_fields, fingerprints, is_named, readable
 from pdfremedy.fixes._figures import Figure, PageContent, Tree, find_figures
 from pdfremedy.fixes._tagwrite import roundtrip_problem
 from pdfremedy.fixes._util import get, is_dict, struct_root
+from pdfremedy.fixes.artifacts_graphics import ArtifactsGraphicsPass, Summary
+from pdfremedy.fixes.field_names import NO_DESCRIPTION, FieldNamesPass
 from pdfremedy.fixes.lang import existing_lang
 from pdfremedy.fixes.tag_basic import ORDER_SEEN
+from pdfremedy.render import Renderer
+
+MAX_MCID = 100_000  # a page numbered further than this is not believable
+MCID_MARGIN = 64  # unused numbers a page may have below the new ones
 
 STALE = (
     "answers.json has no answers for this exact file (it changed since the review, or it was "
@@ -37,22 +47,41 @@ _TAG_NOTE = re.compile(r"\d+ figure\(s\) have no alternative text; a person has 
 
 
 def settle(result: PipelineResult) -> PipelineResult:
-    """Drop tag-basic's note about figures without text once this step has looked at every
-    figure: it was written before the answers were applied."""
+    """Drop the notes about figures without text and fields without a name once this step has
+    looked at every one: they were written before the answers were applied."""
     mine = result.results.get(AnswersPass.name)
-    tags = result.results.get("tag-basic")
-    if mine is None or tags is None or not isinstance(mine.data, Outcome):
+    if mine is None or not isinstance(mine.data, Outcome):
         return result
-    kept = tuple(n for n in tags.pending if not _TAG_NOTE.fullmatch(n.message))
-    return replace(result, results={**result.results, "tag-basic": replace(tags, pending=kept)})
+    results = dict(result.results)
+    tags = results.get("tag-basic")
+    if tags is not None:
+        kept = tuple(n for n in tags.pending if not _TAG_NOTE.fullmatch(n.message))
+        results["tag-basic"] = replace(tags, pending=kept)
+    graphics = results.get(ArtifactsGraphicsPass.name)
+    if graphics is not None and isinstance(graphics.data, Summary):
+        old = graphics.data.message(Counts())
+        new = graphics.data.message(mine.data.untagged)
+        if new != old:
+            notes = [
+                replace(n, message=new or "") if n.message == old else n for n in graphics.pending
+            ]
+            results[ArtifactsGraphicsPass.name] = replace(
+                graphics, pending=tuple(n for n in notes if n.message)
+            )
+    names = results.get(FieldNamesPass.name)
+    if names is not None:  # the answers step reports the fields that are left
+        results[FieldNamesPass.name] = replace(names, pending=())
+    return replace(result, results=results)
 
 
 @dataclass(frozen=True)
 class Outcome:
-    """The data of :class:`AnswersPass` once it has looked at every figure."""
+    """The data of :class:`AnswersPass` once it has looked at every figure and field."""
 
     all_applied: bool
     """Everything the person answered is in the file."""
+    untagged: Counts = field(default_factory=Counts)
+    """The pictures with no tag that the answers took care of."""
 
 
 @dataclass
@@ -217,11 +246,242 @@ def _check_title_and_lang(pdf: pikepdf.Pdf, ctx: Context, answers: FileAnswers, 
         run.pending.append(Note("The language in answers.json was not applied."))
 
 
+def _name_fields(pdf: pikepdf.Pdf, answers: tuple[FieldAnswer, ...], run: _Run) -> list[Note]:
+    """Write the names a person gave to fields. Returns the notes for the fields that still
+    have none."""
+    fields = find_fields(pdf)
+    by_id = dict(zip(fingerprints(fields), fields, strict=True))
+    elements = Elements(pdf)
+    lang = existing_lang(pdf) is not None
+    unmatched = 0
+    for answer in answers:
+        item = by_id.get(answer.id)
+        if item is None:
+            unmatched += 1
+            continue
+        page = item.widgets[0].page + 1
+        if item.counted and is_named(item, elements):
+            if readable(get(item.holder, "/TU")) != answer.name:
+                run.pending.append(Note("Not changed: the form field already has a name.", page))
+        elif not lang:
+            run.pending.append(
+                Note("Not named: the document has no language, which the name needs.", page)
+            )
+        else:
+            item.holder["/TU"] = pikepdf.String(answer.name)
+            run.changes.append(Note("Named a form field with your text.", page))
+    if unmatched:
+        run.pending.append(
+            Note(
+                f"{unmatched} answer(s) about form fields match no field in this file; not "
+                "applied. Run review again."
+            )
+        )
+    left: dict[int, int] = {}
+    for item in fields:
+        if item.counted and not is_named(item, elements):
+            page = item.counted[0].page + 1
+            left[page] = left.get(page, 0) + 1
+    return [Note(NO_DESCRIPTION.format(n=n), page) for page, n in sorted(left.items())]
+
+
+@dataclass
+class _Loose:
+    """One answered picture with no tag, ready to be written."""
+
+    item: _loose.Item
+    alt: str | None
+    places: list[tuple[_loose.Spot, _loose.Anchor]] = field(default_factory=lambda: [])
+
+
+def _number_tree(pdf: pikepdf.Pdf) -> tuple[pikepdf.NumberTree, int]:
+    """The /ParentTree and the first key neither it nor a page uses."""
+    root = struct_root(pdf)
+    used = list(_structtree.read_number_tree(root.ParentTree))
+    used += [_structtree.plain_int(get(p.obj, "/StructParents")) or 0 for p in pdf.pages]
+    declared = _structtree.plain_int(get(root, "/ParentTreeNextKey")) or 0
+    return pikepdf.NumberTree(root.ParentTree), max(declared, max(used, default=-1) + 1)
+
+
+def _first_free(pdf: pikepdf.Pdf, places: _loose.Places, page: int, referenced: int) -> int:
+    """The first MCID of the page that nothing uses: not the content, not its /ParentTree array
+    and not the tree (``referenced`` is the highest it names, or -1)."""
+    key = _structtree.plain_int(get(pdf.pages[page].obj, "/StructParents"))
+    if key is not None and places.keys[key] > 1:
+        raise _loose.Unclear("the structure tree is damaged")
+    array = None if key is None else places.entries.get(key)
+    if array is not None and not isinstance(array, pikepdf.Array):
+        raise _loose.Unclear("the structure tree is damaged")
+    listed = 0 if array is None else len(array)
+    content = places.read(page).marks
+    # the array is padded up to the new MCID, so a number in the file must not decide its size
+    first = max(listed, max(content, default=-1) + 1, referenced + 1)
+    if first > min(max(listed, len(content)) + MCID_MARGIN, MAX_MCID):
+        raise _loose.Unclear("the page numbers its marked content too far apart")
+    return first
+
+
+def _plan_loose(
+    pdf: pikepdf.Pdf,
+    ctx: Context,
+    asked: list[tuple[_loose.Item, str | None]],
+    refs: Iterable[tuple[int, int]],
+    renderer: list[Renderer],
+    run: _Run,
+) -> tuple[list[_Loose], dict[int, int]]:
+    """What can be written. A picture is written everywhere it appears, or not at all."""
+    shared = _loose.shared_content(pdf)
+    rewritable: dict[int, bool] = {}
+    places: _loose.Places | None = None
+    out: list[_Loose] = []
+    referenced: dict[int, int] = {}
+    for at, mcid in refs:
+        referenced[at] = max(mcid, referenced.get(at, -1))
+    free: dict[int, int] = {}
+    for item, alt in asked:
+        page = item.spots[0].page
+        planned = _Loose(item, alt)
+        why = None
+        for at in item.pages:
+            if at in shared:
+                why = "its page shares its content with another page"
+            else:
+                if at not in rewritable:
+                    rewritable[at] = _loose.can_rewrite(pdf, at)
+                if not rewritable[at]:
+                    why = "its page cannot be rewritten safely"
+        if why is None and alt is not None:
+            targets = item.spots[:1] if item.same_place else item.spots
+            try:
+                if existing_lang(pdf) is None:
+                    raise _loose.Unclear("the document has no language, which a description needs")
+                if places is None:
+                    renderer.append(Renderer(pdf, bounds_of(pdf, ctx)))
+                    places = _loose.Places(pdf, renderer[0])
+                for spot in targets:
+                    page = spot.page
+                    if spot.artifacts:
+                        raise _loose.Unclear("it holds parts that are marked as decoration")
+                    if page not in free:
+                        free[page] = _first_free(pdf, places, page, referenced.get(page, -1))
+                    anchor = places.anchor(page, spot.box)
+                    if anchor.ref.parent.objgen == (0, 0):
+                        raise _loose.Unclear("the structure tree is damaged")
+                    planned.places.append((spot, anchor))
+            except _loose.Unclear as unclear:
+                why = str(unclear)
+            except ScanLimit:
+                why = "the structure is too large to read"
+            except Exception:
+                why = "the structure tree could not be read"
+        if why is None:
+            out.append(planned)
+        else:
+            done = "Not marked as decorative" if alt is None else "Description not added"
+            run.pending.append(Note(f"{done}: {why}.", page + 1))
+    return out, free
+
+
+def _write_loose(
+    pdf: pikepdf.Pdf, planned: list[_Loose], used: dict[int, int], run: _Run
+) -> Counts:
+    gone = Counts()
+    marks: dict[int, dict[int, Any]] = {}
+    # by parent and place in it: several pictures can go to the same one
+    inserts: dict[tuple[int, int], dict[int, list[tuple[int, float, Any]]]] = {}
+    parents: dict[tuple[int, int], Any] = {}
+    tree: pikepdf.NumberTree | None = None
+    next_key = 0
+    for entry in planned:
+        described = {(s.page, s.index): a for s, a in entry.places}
+        repeats = 0
+        for spot in entry.item.spots:
+            gone.add(spot.counts)
+            anchor = described.get((spot.page, spot.index))
+            if anchor is None:
+                marks.setdefault(spot.page, {})[spot.index] = _loose.artifact_mark()
+                repeats += entry.alt is not None
+                continue
+            if tree is None:
+                tree, next_key = _number_tree(pdf)
+            page = pdf.pages[spot.page].obj
+            key = _structtree.plain_int(get(page, "/StructParents"))
+            if key is None:
+                key, next_key = next_key, next_key + 1
+                page["/StructParents"] = key
+            if key not in tree:
+                tree[key] = pdf.make_indirect(pikepdf.Array())
+                struct_root(pdf)["/ParentTreeNextKey"] = next_key
+            array: Any = tree[key]
+            mcid = used[spot.page]
+            used[spot.page] += 1
+            while len(array) < mcid:
+                array.append(None)
+            parent = anchor.ref.parent
+            elem = pikepdf.Dictionary(
+                Type=pikepdf.Name.StructElem,
+                S=pikepdf.Name.Figure,
+                P=parent,
+                Pg=page,
+                K=mcid,
+                Alt=pikepdf.String(entry.alt or ""),
+            )
+            if spot.box is not None:
+                elem["/A"] = pikepdf.Dictionary(
+                    O=pikepdf.Name.Layout, BBox=[round(v, 2) for v in spot.box]
+                )
+            elem = pdf.make_indirect(elem)
+            array.append(elem)
+            marks.setdefault(spot.page, {})[spot.index] = _loose.figure_mark(mcid)
+            parents[parent.objgen] = parent
+            place = anchor.ref.path[-1] + anchor.after
+            top = -spot.box[3] if spot.box is not None else 0.0
+            inserts.setdefault(parent.objgen, {}).setdefault(place, []).append(
+                (spot.page, top, elem)
+            )
+            run.changes.append(Note("Added a picture with your description.", spot.page + 1))
+        first = entry.item.spots[0].page + 1
+        if entry.alt is None:
+            run.changes.append(Note("Marked a picture as decoration.", first))
+        elif repeats:
+            run.changes.append(
+                Note(f"Marked {repeats} repeat(s) of that picture as decoration.", first)
+            )
+    for og, places in inserts.items():
+        parent = parents[og]
+        kids = _structtree.kids_of(parent)
+        out: list[Any] = []
+        for place in range(len(kids) + 1):
+            found = sorted(places.get(place, []), key=lambda f: (f[0], f[1]))
+            out += [elem for _, _, elem in found]
+            out += kids[place : place + 1]
+        parent["/K"] = pikepdf.Array(out)
+    for page, wanted in marks.items():
+        _loose.wrap(pdf, page, wanted)
+    return gone
+
+
+def _apply_loose(
+    pdf: pikepdf.Pdf,
+    ctx: Context,
+    asked: list[tuple[_loose.Item, str | None]],
+    refs: Iterable[tuple[int, int]],
+    run: _Run,
+) -> Counts:
+    renderer: list[Renderer] = []
+    try:
+        planned, free = _plan_loose(pdf, ctx, asked, refs, renderer, run)
+    finally:
+        for r in renderer:
+            r.close()
+    return _write_loose(pdf, planned, free, run)
+
+
 class AnswersPass:
-    """Apply a person's answers about figures, and report what was not applied."""
+    """Apply a person's answers about figures and fields, and report what was not applied."""
 
     name: ClassVar[str] = "answers"
-    rules: ClassVar[tuple[str, ...]] = ("7.3-1",)
+    rules: ClassVar[tuple[str, ...]] = ("7.3-1", "7.18.1-3")
 
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
         answers = ctx.options.answers
@@ -238,19 +498,31 @@ class AnswersPass:
                     "this file (it is already tagged, has no language, or the pass was skipped)."
                 )
             )
+        unnamed = _name_fields(pdf, answers.fields, run)
+        # before any figure is changed: a fingerprint is of the file as review saw it
+        loose: dict[str, _loose.Item] = {}
+        if answers.figures:
+            try:
+                loose = {i.id: i for i in _loose.find_loose(pdf, bounds_of(pdf, ctx)).items}
+            except ScanLimit:
+                run.pending.append(Note("Too much content: no picture without a tag was changed."))
         try:
             tree = find_figures(pdf, bounds_of(pdf, ctx))
         except ScanLimit:
             run.pending.append(Note("The structure is too large to read; no picture was changed."))
-            return PassResult(pending=tuple(run.pending))
+            return PassResult(tuple(run.changes), tuple(run.pending))
         by_id: dict[str, list[Figure]] = {}
         for figure in tree.figures:
             by_id.setdefault(figure.fingerprint, []).append(figure)
 
         decorative: list[Figure] = []
         answered: set[str] = set()
+        untagged: list[tuple[_loose.Item, str | None]] = []
         unmatched = 0
         for answer in answers.figures:
+            if answer.id in loose:
+                untagged.append((loose[answer.id], answer.alt))
+                continue
             found = by_id.get(answer.id, [])
             if len(found) != 1:
                 unmatched += 1
@@ -259,6 +531,7 @@ class AnswersPass:
             self._one(found[0], answer, decorative, run)
         if decorative:
             _make_decorative(pdf, decorative, tree, run)
+        gone = _apply_loose(pdf, ctx, untagged, tree.refs, run) if untagged else Counts()
         if unmatched:
             run.pending.append(
                 Note(
@@ -266,7 +539,7 @@ class AnswersPass:
                     "not applied. Run review again."
                 )
             )
-        outcome = Outcome(all_applied=not run.pending)
+        outcome = Outcome(all_applied=not run.pending, untagged=gone)
         left = [f for f in tree.figures if not f.described and f.fingerprint not in answered]
         if left:
             run.pending.append(
@@ -277,7 +550,7 @@ class AnswersPass:
                     _page_of(left[0]),
                 )
             )
-        return PassResult(tuple(run.changes), tuple(run.pending), data=outcome)
+        return PassResult(tuple(run.changes), (*run.pending, *unnamed), data=outcome)
 
     def _one(
         self, figure: Figure, answer: FigureAnswer, decorative: list[Figure], run: _Run
