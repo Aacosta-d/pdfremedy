@@ -57,6 +57,7 @@ PERSON = {
     "heading-sections": "Headings without a level",
     "title": "Document title",
     "marked": "Tagging",
+    "unlisted": "Content missing from the document structure",
     "tabs-order": "Tab order",
     "cidset": "Fonts",
     "link-contents": "Links without a description",

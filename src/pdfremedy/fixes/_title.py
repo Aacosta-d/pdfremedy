@@ -145,6 +145,40 @@ def title_form(xmp: bytes) -> str:
     return "single" if len(set(texts)) == 1 else "unclear"
 
 
+def drop_bare_titles(xmp: bytes, title: str | None) -> tuple[bytes | None, bool]:
+    """Some producers (Equidox 7) write ``<title>`` in no namespace next to the properties. XMP
+    does not allow that, and a validator then reads none of the packet. Returns the packet
+    without those elements (None if there is nothing to take out), and whether any property
+    with no namespace is left. An element goes only when all it says is ``title``; None takes
+    all of them. Raises on malformed XML."""
+    etree: Any = importlib.import_module("lxml.etree")
+    alt, li = f"{{{_RDF}}}Alt", f"{{{_RDF}}}li"
+    root = _parse(xmp)
+    changed = left = False
+    for description in list(root.iter(f"{{{_RDF}}}Description")):
+        for el in list(description):
+            if not isinstance(el.tag, str) or el.tag.startswith("{"):
+                continue
+            nodes = el.findall(f"{alt}/{li}") if len(el) else [el]
+            plain = len(el) <= 1 and bool(nodes) and not any(len(n) for n in nodes)
+            whole = "".join(n.text or "" for n in nodes)
+            plain = plain and "".join(el.itertext()).split() == whole.split()
+            same = plain and all(normalize_title(n.text or "") == title for n in nodes)
+            if el.tag != "title" or not (same or title is None):
+                left = True
+                continue
+            before = el.getprevious()
+            if el.tail and before is not None:
+                before.tail = (before.tail or "") + el.tail
+            elif el.tail:
+                description.text = (description.text or "") + el.tail
+            description.remove(el)
+            changed = True
+    if not changed:
+        return None, left
+    return etree.tostring(root.getroottree(), encoding="utf-8"), left
+
+
 def _is_file_name(title: str, stem: str) -> bool:
     """``fall_2026-final`` in ``fall_2026-final.pdf`` is a file name, not a title. A title with
     spaces is kept even if the file was named after it."""

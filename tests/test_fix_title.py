@@ -532,3 +532,71 @@ def test_titles_of_other_things_in_the_packet_are_ignored(tmp_path: Path) -> Non
     set_info(pdf, TITLE)
     messages = [n.message for n in _run(pdf, tmp_path).results["title"].changes]
     assert messages == ["Set DisplayDocTitle to true."]
+
+
+def _bare(*texts: str, extra: str = "") -> bytes:
+    """A packet with ``<title>`` elements in no namespace, as Equidox 7 writes them."""
+    blocks = "".join(
+        f'<rdf:Description rdf:about=""><title><rdf:Alt><rdf:li xml:lang="x-default">{t}'
+        f"</rdf:li>\n </rdf:Alt></title><pdf:Keywords>{i}</pdf:Keywords></rdf:Description>"
+        for i, t in enumerate(texts)
+    )
+    return (
+        '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:pdf="http://ns.adobe.com/pdf/1.3/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        f'{blocks}{extra}</rdf:RDF></x:xmpmeta><?xpacket end="w"?>'
+    ).encode()
+
+
+def _bare_doc(packet: bytes) -> pikepdf.Pdf:
+    pdf = _doc()
+    set_info(pdf, TITLE)
+    pdf.Root.Metadata = pdf.make_stream(packet, Type=Name.Metadata, Subtype=Name.XML)
+    return pdf
+
+
+def _packet(path: Path) -> bytes:
+    with pikepdf.open(path) as pdf:
+        return pdf.Root.Metadata.read_bytes()
+
+
+def test_copies_of_the_title_with_no_namespace_are_removed(tmp_path: Path) -> None:
+    res = _run(_bare_doc(_bare(TITLE, TITLE)), tmp_path)
+    packet = _packet(tmp_path / "out.pdf")
+    assert b"<title" not in packet
+    assert packet.count(b"Keywords>") == 4  # the other properties stay
+    assert _state(tmp_path / "out.pdf")["dc"] == TITLE
+    assert res.results["title"].pending == ()
+    again = run_pipeline([TitlePass()], tmp_path / "out.pdf", tmp_path / "again.pdf")
+    assert not again.changed
+
+
+def test_a_different_title_with_no_namespace_is_kept_and_reported(tmp_path: Path) -> None:
+    res = _run(_bare_doc(_bare(TITLE, "Another text")), tmp_path)
+    packet = _packet(tmp_path / "out.pdf")
+    assert packet.count(b"<title") == 1
+    assert b"Another text" in packet
+    assert "no namespace" in res.results["title"].pending[0].message
+
+
+def test_title_option_replaces_every_title_with_no_namespace(tmp_path: Path) -> None:
+    res = _run(_bare_doc(_bare(TITLE, "Another text")), tmp_path, title="The new title")
+    assert b"<title" not in _packet(tmp_path / "out.pdf")
+    assert _state(tmp_path / "out.pdf")["dc"] == "The new title"
+    assert res.results["title"].pending == ()
+
+
+def test_other_properties_with_no_namespace_are_kept_and_reported(tmp_path: Path) -> None:
+    extra = '<rdf:Description rdf:about=""><author>Someone</author></rdf:Description>'
+    res = _run(_bare_doc(_bare(TITLE, extra=extra)), tmp_path)
+    packet = _packet(tmp_path / "out.pdf")
+    assert b"<title" not in packet
+    assert b"<author>Someone</author>" in packet
+    assert "no namespace" in res.results["title"].pending[0].message
+
+
+def test_text_next_to_the_entries_is_not_a_copy(tmp_path: Path) -> None:
+    odd = _bare(TITLE).replace(b"<title>", b"<title>more ")
+    _run(_bare_doc(odd), tmp_path)
+    assert b"<title>more " in _packet(tmp_path / "out.pdf")
