@@ -15,7 +15,6 @@ from typing import Any
 
 from pdfminer.layout import LTChar
 from pdfminer.pdfinterp import PDFResourceManager
-from pdfminer.pdfpage import PDFPage
 from pdfminer.psparser import PSLiteral
 
 from pdfremedy.fixes import _pages
@@ -208,38 +207,35 @@ def _read(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageChars | 
     interp = FastInterpreter(rsrc, device)
     last = max(pages)
     try:
-        with path.open("rb") as fh:
-            for index, page in enumerate(PDFPage.get_pages(fh, check_extractable=False)):
-                if index > last:
-                    break
-                if pages.get(index) != page.pageid:
-                    continue
-                if device.spent + len(device.centres) >= MAX_CHARS_PER_DOCUMENT:
-                    break
-                try:
-                    interp.process_page(page)
-                    mb = tuple(float(v) for v in page.mediabox)
-                    if len(mb) != 4:
-                        raise ValueError("mediabox")
-                    rotate = page.rotate if page.rotate in (90, 180, 270) else 0
-                    order_ix = sorted(
-                        range(len(device.centres)), key=lambda k: device.centres[k][0]
-                    )
-                    order = [device.centres[k] for k in order_ix]
-                    boxes = [device.boxes[k] for k in order_ix]
-                    blank = [device.blank[k] for k in order_ix]
-                    chars = PageChars(
-                        (mb[0], mb[1], mb[2], mb[3]),
-                        rotate,
-                        [c[0] for c in order],
-                        order,
-                        boxes,
-                        blank,
-                    )
-                except Exception:  # a page pdfminer cannot read stays unread
-                    yield index, len(device.centres)
-                    continue
-                yield index, chars
+        for index, page in enumerate(_pages.miner_pages(path)):
+            if index > last:
+                break
+            if pages.get(index) != page.pageid:
+                continue
+            if device.spent + len(device.centres) >= MAX_CHARS_PER_DOCUMENT:
+                break
+            try:
+                interp.process_page(page)
+                mb = tuple(float(v) for v in page.mediabox)
+                if len(mb) != 4:
+                    raise ValueError("mediabox")
+                rotate = page.rotate if page.rotate in (90, 180, 270) else 0
+                order_ix = sorted(range(len(device.centres)), key=lambda k: device.centres[k][0])
+                order = [device.centres[k] for k in order_ix]
+                boxes = [device.boxes[k] for k in order_ix]
+                blank = [device.blank[k] for k in order_ix]
+                chars = PageChars(
+                    (mb[0], mb[1], mb[2], mb[3]),
+                    rotate,
+                    [c[0] for c in order],
+                    order,
+                    boxes,
+                    blank,
+                )
+            except Exception:  # a page pdfminer cannot read stays unread
+                yield index, len(device.centres)
+                continue
+            yield index, chars
     except Exception:  # noqa: S110  (a file pdfminer cannot read: keep what we have)
         pass
 

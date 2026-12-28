@@ -5,6 +5,10 @@ not depend on the others. A reader is a function ``read(source, wanted)`` that y
 ``(page index, result)`` in page order; here its pages are dealt out in runs to a few processes
 and the results come back in the same order. The answer is the same as from one process.
 
+A helper reads the file the run started with. A pass that asks about the content of a page as
+it is now sends :func:`contents_of` along, and the helper compares it with its own copy: a pass
+that writes content always gives the page a new stream.
+
 Only the child of ``isolated`` does this (:func:`helpers`): a new process runs the main module
 again, which a program that uses pdfremedy as a library may not expect. If the processes cannot
 be started or one dies, the pages still missing are read here.
@@ -24,6 +28,11 @@ from itertools import islice
 from pathlib import Path
 from typing import Any
 
+import pikepdf
+from pdfminer.pdfpage import PDFPage
+
+from pdfremedy.fixes._util import get
+
 MIN_PAGES = 40  # below this, starting the processes costs more than it saves
 MAX_HELPERS = 4  # each one takes up to 250 MB
 RUN = 24  # pages read at a time by one process
@@ -40,7 +49,7 @@ class _Helpers:
     def start(self) -> ProcessPoolExecutor:
         if self.pool is None:
             self.pool = ProcessPoolExecutor(
-                self.count, multiprocessing.get_context("spawn"), initializer=_exit_with_parent
+                self.count, multiprocessing.get_context("spawn"), initializer=_start_helper
             )
         return self.pool
 
@@ -76,6 +85,12 @@ def helpers(count: int | None = None) -> Generator[None]:
             mine.stop()
 
 
+def _start_helper() -> None:
+    global _files
+    _files = {}
+    _exit_with_parent()
+
+
 def _exit_with_parent() -> None:
     """End this process as soon as the one that started it is gone, for example killed at the
     time limit."""
@@ -90,6 +105,75 @@ def _exit_with_parent() -> None:
     threading.Thread(target=watch, daemon=True).start()
 
 
+class _File:
+    """A file a helper keeps open between runs of pages."""
+
+    def __init__(self) -> None:
+        self.pdf: pikepdf.Pdf | None = None
+        self.pages: list[PDFPage] | None = None
+        self.error: Exception | None = None  # what stopped pdfminer after ``pages``
+
+
+_files: dict[Path, _File] | None = None  # only in a helper
+
+
+def miner_pages(source: Path) -> Iterator[PDFPage]:
+    """The pages of a file, for pdfminer."""
+    if _files is None:
+        with source.open("rb") as fh:
+            yield from PDFPage.get_pages(fh, check_extractable=False)
+        return
+    file = _files.setdefault(source, _File())
+    if file.pages is None:
+        file.pages = []
+        try:
+            # left open: the pages read from it until the helper ends
+            for page in PDFPage.get_pages(source.open("rb"), check_extractable=False):
+                file.pages.append(page)
+        except Exception as e:
+            file.error = e
+    try:
+        yield from file.pages
+        if file.error is not None:
+            raise file.error
+    finally:
+        if file.pages:  # what pdfminer read of each page would pile up
+            file.pages[0].doc._cached_objs.clear()  # pyright: ignore[reportPrivateUsage]
+            file.pages[0].doc._parsed_objs.clear()  # pyright: ignore[reportPrivateUsage]
+
+
+@contextlib.contextmanager
+def opened(source: Path) -> Generator[pikepdf.Pdf]:
+    """The file, for pikepdf. Not to be changed."""
+    if _files is None:
+        with pikepdf.open(source) as pdf:
+            yield pdf
+        return
+    file = _files.setdefault(source, _File())
+    if file.pdf is None:
+        file.pdf = pikepdf.open(source)
+    yield file.pdf
+
+
+Contents = tuple[tuple[int, int], ...]
+
+
+def contents_of(page: Any) -> Contents | None:
+    """The object numbers of a page and its content streams, to know it again. None if one of
+    them has no number."""
+    value = get(page, "/Contents")
+    streams = list(value) if isinstance(value, pikepdf.Array) else [value]
+    if not all(isinstance(s, pikepdf.Stream) for s in streams):
+        return None
+    ogs = (page.objgen, *(s.objgen for s in streams))
+    return None if (0, 0) in ogs else ogs
+
+
+def in_parallel(count: int) -> bool:
+    """Whether :func:`read` would use other processes for ``count`` pages."""
+    return _helpers is not None and count >= MIN_PAGES
+
+
 def _run(reader: Reader, source: Path, wanted: dict[int, Any]) -> list[tuple[int, Any]]:
     return list(reader(source, wanted))
 
@@ -99,7 +183,7 @@ def read(reader: Reader, source: Path, wanted: Mapping[int, Any]) -> Iterator[tu
     needs to know about the page. ``reader`` must be a function of a module, and must not carry
     anything from one page to the next that changes a result."""
     pages = dict(sorted(wanted.items()))
-    if _helpers is None or len(pages) < MIN_PAGES:
+    if _helpers is None or not in_parallel(len(pages)):
         yield from reader(source, pages)
         return
     items = iter(pages.items())

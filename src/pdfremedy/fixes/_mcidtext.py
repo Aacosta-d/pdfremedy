@@ -6,7 +6,6 @@ marked content belongs to the form's own stream and not to the page's ``/ParentT
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -170,28 +169,31 @@ def _read(source: Path | BinaryIO, pages: dict[int, int]) -> Iterator[tuple[int,
     rsrc = PDFResourceManager()
     device = _Aggregator(rsrc)
     interp = _Interpreter(rsrc, device)
-    with source.open("rb") if isinstance(source, Path) else contextlib.nullcontext(source) as fh:
-        fh.seek(0)
-        try:
-            for index, page in enumerate(PDFPage.get_pages(fh, check_extractable=False)):
-                if index > max(pages):
-                    break
-                if pages.get(index) != page.pageid:
-                    continue
-                device.tags = []
-                device.figures = 0
-                device.page_mcids = []
-                device.page_artifact = []
-                try:
-                    interp.process_page(page)
-                    glyphs = _glyphs(device)
-                    x0, y0, x1, y1 = (float(v) for v in page.mediabox)
-                    rotate = page.rotate if page.rotate in (90, 180, 270) else 0
-                except Exception:  # noqa: S112  (a page pdfminer cannot read)
-                    continue
-                yield index, PageGlyphs(glyphs, (x0, y0, x1, y1), rotate)
-        except Exception:  # noqa: S110  (a file pdfminer cannot read: keep what we have)
-            pass
+    if isinstance(source, Path):
+        found = _pages.miner_pages(source)
+    else:
+        source.seek(0)
+        found = PDFPage.get_pages(source, check_extractable=False)
+    try:
+        for index, page in enumerate(found):
+            if index > max(pages):
+                break
+            if pages.get(index) != page.pageid:
+                continue
+            device.tags = []
+            device.figures = 0
+            device.page_mcids = []
+            device.page_artifact = []
+            try:
+                interp.process_page(page)
+                glyphs = _glyphs(device)
+                x0, y0, x1, y1 = (float(v) for v in page.mediabox)
+                rotate = page.rotate if page.rotate in (90, 180, 270) else 0
+            except Exception:  # noqa: S112  (a page pdfminer cannot read)
+                continue
+            yield index, PageGlyphs(glyphs, (x0, y0, x1, y1), rotate)
+    except Exception:  # noqa: S110  (a file pdfminer cannot read: keep what we have)
+        pass
 
 
 def inside(glyph: Glyph, regions: Sequence[Rect]) -> bool:

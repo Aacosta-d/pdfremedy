@@ -135,7 +135,7 @@ def decoded_size(stream: Any, cap: int) -> int:
     return len(data)
 
 
-def _page_streams(page_obj: Any) -> list[Any]:
+def page_streams(page_obj: Any) -> list[Any]:
     contents = get(page_obj, "/Contents")
     if isinstance(contents, pikepdf.Stream):
         return [contents]
@@ -227,7 +227,7 @@ class Bounds:
             resources = inherited(page.obj, "/Resources")
             draws = 0
             size = 0
-            for stream in _page_streams(page.obj):
+            for stream in page_streams(page.obj):
                 cost = self._stream_cost(stream, resources, None, frozenset(), 0)
                 draws += cost.draws
                 size += cost.size
@@ -252,7 +252,7 @@ class Bounds:
         seen: set[tuple[int, int]] = set()
         try:
             for page in self.pdf.pages:
-                for stream in _page_streams(page.obj):
+                for stream in page_streams(page.obj):
                     og = stream.objgen
                     if og != (0, 0) and og in seen:
                         continue

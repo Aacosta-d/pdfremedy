@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterator
-from enum import Flag, auto
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
-from pdfremedy.fixes import _mcidtext
-from pdfremedy.fixes._bounds import bounds_of
+from pdfremedy.fixes import _mcidtext, _pages
+from pdfremedy.fixes._bounds import MAX_PAGE_BYTES, bounds_of, decoded_size, page_streams
 from pdfremedy.fixes._content import MAX_FORM_DEPTH, Ref, ScanLimit, collect_references
 from pdfremedy.fixes._structtree import (
     TreeUnreadable,
@@ -28,54 +29,24 @@ _PAINT = frozenset({"f", "F", "f*", "S", "s", "B", "B*", "b", "b*", "sh", "INLIN
 _OPERATORS = " ".join(sorted(_TEXT | _PAINT | {"Do", "BMC", "BDC", "EMC", "BI", "ID", "EI"}))
 
 
-class _Paints(Flag):
-    """What a marked-content sequence paints."""
-
-    TEXT = auto()
-    FORM_TEXT = auto()  # text in a form it draws
-    DRAWING = auto()
-
-
-_NOTHING = _Paints(0)
+# What a marked-content sequence paints, added up.
+_Paints = int
+TEXT = 1
+FORM_TEXT = 2  # text in a form it draws
+DRAWING = 4
+_NOTHING = 0
 
 
 class _Reader:
-    """Finds what each MCID of the pages' own content paints. A content stream that pages
-    share is read once, and so is a form."""
+    """Finds what each MCID of a page's own content paints. A form is read once."""
 
     def __init__(self) -> None:
-        self._pages: dict[Any, dict[int, _Paints]] = {}
-        self._sizes: dict[tuple[int, int], int] = {}
         self._forms: dict[tuple[int, int], _Paints | None] = {}
-        self._left = MAX_BYTES
 
     def page(self, page: Any) -> dict[int, _Paints]:
-        """Raises :class:`ScanLimit` when the document has too much content."""
-        contents = get(page, "/Contents")
-        streams = list(contents) if isinstance(contents, pikepdf.Array) else [contents]
+        """Raises :class:`ScanLimit` when forms are nested too deeply."""
         resources = inherited(page, "/Resources")
-        table = get(resources, "/Properties")
-        objects = get(resources, "/XObject")
-        ogs = tuple(s.objgen for s in streams if isinstance(s, pikepdf.Stream))
-        shared = (ogs, _og(table), _og(objects), _og(resources))
-        # with no object number there is no telling whether the names mean the same
-        known = _og(resources) is not None or (
-            (table is None or _og(table) is not None)
-            and (objects is None or _og(objects) is not None)
-        )
-        if known and shared in self._pages:
-            return self._pages[shared]
-        for stream in streams:
-            if isinstance(stream, pikepdf.Stream):
-                if stream.objgen not in self._sizes:
-                    self._sizes[stream.objgen] = len(stream.read_bytes())
-                self._left -= self._sizes[stream.objgen]
-        if self._left < 0:
-            raise ScanLimit("too much page content")
-        found = self._read(page, resources, table)
-        if known:
-            self._pages[shared] = found
-        return found
+        return self._read(page, resources, get(resources, "/Properties"))
 
     def _read(self, page: Any, resources: Any, table: Any) -> dict[int, _Paints]:
         found: dict[int, _Paints] = {}
@@ -104,7 +75,7 @@ class _Reader:
                     if paints is None:
                         continue
                 else:
-                    paints = _Paints.TEXT if op in _TEXT else _Paints.DRAWING
+                    paints = TEXT if op in _TEXT else DRAWING
                 found[mcid] = found.get(mcid, _NOTHING) | paints
         return found
 
@@ -117,13 +88,13 @@ class _Reader:
         if not isinstance(form, pikepdf.Stream):
             return _NOTHING
         if get(form, "/Subtype") != pikepdf.Name.Form:
-            return _Paints.DRAWING
+            return DRAWING
         if form.objgen in self._forms:
             return self._forms[form.objgen]
         if depth >= MAX_FORM_DEPTH:
             raise ScanLimit("forms nested too deeply")
         self._forms[form.objgen] = _NOTHING  # a form that draws itself adds nothing
-        paints: _Paints | None = _Paints.DRAWING
+        paints: _Paints | None = DRAWING
         inner = get(form, "/Resources")
         for item in pikepdf.parse_content_stream(form, _OPERATORS):
             op = str(item.operator)
@@ -135,7 +106,7 @@ class _Reader:
                     paints = None
                     break
             elif op in _TEXT:
-                paints |= _Paints.FORM_TEXT
+                paints |= FORM_TEXT
             elif op == "Do":
                 below = self._object(
                     list(item.operands), inner if is_dict(inner) else resources, depth + 1
@@ -148,9 +119,90 @@ class _Reader:
         return paints
 
 
-def _og(obj: Any) -> tuple[int, int] | None:
-    og = obj.objgen if isinstance(obj, pikepdf.Object) else (0, 0)
-    return None if og == (0, 0) else og
+def _read_run(
+    source: Path, wanted: dict[int, _pages.Contents]
+) -> Iterator[tuple[int, dict[int, _Paints] | None]]:
+    """What the pages paint, as they are in the file. None for a page that is another one now
+    or that cannot be read, which the caller looks at itself."""
+    reader = _Reader()
+    with _pages.opened(source) as pdf:
+        for index, contents in wanted.items():
+            found = None
+            with contextlib.suppress(Exception):
+                page = pdf.pages[index].obj
+                if _pages.contents_of(page) == contents:
+                    found = reader.page(page)
+            yield index, found
+
+
+def _same_content(page: Any) -> tuple[Any, ...] | None:
+    """Equal for two pages whose content is the same streams with the same resources."""
+    contents = _pages.contents_of(page)
+    resources = inherited(page, "/Resources")
+    if contents is None or not is_dict(resources):
+        return None
+    if resources.objgen != (0, 0):
+        return (*contents[1:], resources.objgen)
+    parts = [get(resources, "/Properties"), get(resources, "/XObject")]
+    if any(is_dict(p) and p.objgen == (0, 0) for p in parts):
+        return None  # no telling whether the names mean the same
+    return (*contents[1:], *(p.objgen if is_dict(p) else None for p in parts))
+
+
+def _painted(pdf: pikepdf.Pdf, ctx: Context) -> Iterator[tuple[int, dict[int, _Paints]]]:
+    """What the pages that can be read paint, in page order. Pages that share their content are
+    read once. Raises :class:`ScanLimit` when the document has too much content."""
+    first: dict[tuple[Any, ...], int] = {}
+    same: dict[int, int] = {}  # page -> the earlier page it repeats
+    sizes: dict[tuple[int, int], int] = {}
+    left = MAX_BYTES
+    wanted: list[int] = []
+    cut = False
+    for index, page in enumerate(pdf.pages):
+        try:
+            key = _same_content(page.obj)
+            if key is not None and first.setdefault(key, index) != index:
+                same[index] = first[key]
+                continue
+            for stream in page_streams(page.obj):
+                if stream.objgen == (0, 0) or stream.objgen not in sizes:
+                    sizes[stream.objgen] = decoded_size(stream, MAX_PAGE_BYTES)
+                left -= sizes[stream.objgen]
+        except Exception:  # noqa: S112  (`marked` and others report unreadable content)
+            continue
+        if left < 0:
+            cut = True
+            break
+        wanted.append(index)
+    known: dict[int, dict[int, _Paints]] = {}
+    repeated = set(same.values())
+    reader = _Reader()
+    helped: Iterator[tuple[int, dict[int, _Paints] | None]] = iter(())
+    if _pages.in_parallel(len(wanted)):
+        asked = {i: c for i in wanted if (c := _pages.contents_of(pdf.pages[i].obj)) is not None}
+        helped = _pages.read(_read_run, ctx.source, asked)
+    ahead = next(helped, None)
+    reach = set(wanted)
+    for index in sorted([*wanted, *same]):
+        if index in reach:
+            found = None
+            if ahead is not None and ahead[0] == index:
+                found = ahead[1]
+                ahead = next(helped, None)
+            if found is None:
+                try:
+                    found = reader.page(pdf.pages[index].obj)
+                except ScanLimit:
+                    raise
+                except Exception:  # noqa: S112  (as above)
+                    continue
+            if index in repeated:
+                known[index] = found
+            yield index, found
+        elif same[index] in known:
+            yield index, known[same[index]]
+    if cut:
+        raise ScanLimit("too much page content")
 
 
 class UnlistedPass:
@@ -186,7 +238,7 @@ class UnlistedPass:
             return PassResult()  # `marked` reports a tree with no content
         lost: dict[int, dict[int, _Paints]] = {}
         try:
-            for index, mcids in _lost(pdf, refs):
+            for index, mcids in _lost(pdf, ctx, refs):
                 lost[index] = mcids
         except ScanLimit as e:
             pending.append(_unchecked(e))
@@ -204,10 +256,10 @@ class UnlistedPass:
             drawn = 0
             for m, paints in sorted(mcids.items()):
                 # text pdfminer cannot read still counts; blank text does not
-                unread = _Paints.TEXT in paints and index not in texts
-                if shown.get(m) or unread or _Paints.FORM_TEXT in paints:
+                unread = paints & TEXT and index not in texts
+                if shown.get(m) or unread or paints & FORM_TEXT:
                     text.append(shown.get(m, ""))
-                elif _Paints.DRAWING in paints:
+                elif paints & DRAWING:
                     drawn += 1
             note = _message(text, drawn)
             if note is not None:
@@ -219,21 +271,16 @@ def _unchecked(why: object) -> Note:
     return Note(f"Not all pages were checked for content missing from the structure tree ({why}).")
 
 
-def _lost(pdf: pikepdf.Pdf, refs: frozenset[Ref]) -> Iterator[tuple[int, dict[int, _Paints]]]:
+def _lost(
+    pdf: pikepdf.Pdf, ctx: Context, refs: frozenset[Ref]
+) -> Iterator[tuple[int, dict[int, _Paints]]]:
     """By page index, the painted MCIDs no element lists."""
     listed: dict[tuple[int, int], set[int]] = {}
     for page, stream, mcid in refs:
         if stream is None:
             listed.setdefault(page, set()).add(mcid)
-    reader = _Reader()
-    for index, page in enumerate(pdf.pages):
-        try:
-            found = reader.page(page.obj)
-        except ScanLimit:
-            raise
-        except Exception:  # noqa: S112  (`marked` and others report unreadable content)
-            continue
-        have = listed.get(page.obj.objgen, set())
+    for index, found in _painted(pdf, ctx):
+        have = listed.get(pdf.pages[index].obj.objgen, set())
         lost = {m: paints for m, paints in found.items() if m not in have}
         if lost:
             yield index, lost
@@ -258,7 +305,7 @@ def _without_decoration(
         owners = tree.get(key) if key is not None else None
         size = len(owners) if isinstance(owners, pikepdf.Array) else 0
         out[index] = {
-            m: paints & ~_Paints.DRAWING
+            m: paints & ~DRAWING
             if m < size and _decorative(owners[m], roles)  # pyright: ignore[reportOptionalSubscript]
             else paints
             for m, paints in mcids.items()

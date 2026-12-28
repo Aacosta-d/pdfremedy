@@ -58,12 +58,15 @@ from __future__ import annotations
 
 import zlib
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
+from pdfremedy.fixes import _pages
 from pdfremedy.fixes._artifact_chars import MAX_CHECKS, PageChars, iter_chars, same_box
 from pdfremedy.fixes._artifact_near import near_graphics
 from pdfremedy.fixes._artifact_patterns import dense_groups
@@ -78,7 +81,7 @@ from pdfremedy.fixes._artifact_scan import (
     scan_page,
 )
 from pdfremedy.fixes._artifact_shapes import Pairs, corners, grown
-from pdfremedy.fixes._bounds import bounds_of
+from pdfremedy.fixes._bounds import Bounds, bounds_of
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect
 from pdfremedy.fixes._util import inherited, struct_root
@@ -298,6 +301,54 @@ class Summary:
         )
 
 
+@dataclass
+class _Scanned:
+    """What a helper found on one page, and what it spent of the budgets of the document."""
+
+    scan: PageScan | None  # None: too much content
+    operators: int
+    pairs: int
+
+
+def _scan_run(
+    source: Path, wanted: dict[int, _pages.Contents]
+) -> Iterator[tuple[int, _Scanned | None]]:
+    """The scan of each page as it is in the file. None for a page that is another one now or
+    that cannot be read, which the caller looks at itself."""
+    memo: dict[tuple[int, int], Counts] = {}
+    with _pages.opened(source) as pdf:
+        for index, contents in wanted.items():
+            budget, pairs = Budget(MAX_OPERATORS), Pairs()
+            before = pairs.left
+            scan: PageScan | None = None
+            try:
+                page = pdf.pages[index]
+                if _pages.contents_of(page.obj) != contents:
+                    yield index, None
+                    continue
+                resources = inherited(page.obj, "/Resources")
+                instructions = list(pikepdf.parse_content_stream(page))
+                scan = scan_page(instructions, resources, budget, memo, pairs, strict=True)
+            except ScanLimit:
+                pass
+            except Exception:
+                yield index, None
+                continue
+            yield index, _Scanned(scan, MAX_OPERATORS - max(budget.left, 0), before - pairs.left)
+
+
+def _scans(pdf: pikepdf.Pdf, ctx: Context, bounds: Bounds) -> Iterator[tuple[int, _Scanned | None]]:
+    """The pages other processes can scan, in page order."""
+    if not _pages.in_parallel(len(pdf.pages)):
+        return
+    wanted: dict[int, _pages.Contents] = {}
+    for index, page in enumerate(pdf.pages):
+        contents = _pages.contents_of(page.obj)
+        if contents is not None and bounds.problem([index]) is None:
+            wanted[index] = contents
+    yield from _pages.read(_scan_run, ctx.source, wanted)
+
+
 def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[Note]]:
     """Find what each readable page holds. Returns the pages that can be rewritten and a note
     for every page that was left alone. Nothing in ``pdf`` changes."""
@@ -307,21 +358,35 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
     pairs = Pairs()
     pages: list[PageAnalysis] = []
     skipped: list[Note] = []
+    scans = _scans(pdf, ctx, bounds)
+    ahead = next(scans, None)
     for index, page in enumerate(pdf.pages):
         number = index + 1
+        done = None
+        if ahead is not None and ahead[0] == index:
+            done = ahead[1]
+            ahead = next(scans, None)
         try:
             if bounds.problem([index]) is not None:
                 skipped.append(Note(_TOO_MUCH, number))
                 continue
             resources = inherited(page.obj, "/Resources")
-            # each page has its own budget, cut short when the document's is nearly spent
-            allowed = min(MAX_OPERATORS, document_left)
-            budget = Budget(allowed)
-            instructions = list(pikepdf.parse_content_stream(page))
-            try:
-                scan = scan_page(instructions, resources, budget, form_memo, pairs, strict=True)
-            finally:
-                document_left -= allowed - max(budget.left, 0)
+            # what a helper found holds if the document's budgets would have allowed it too
+            if done is not None and done.operators <= document_left and done.pairs < pairs.left:
+                document_left -= done.operators
+                pairs.take(done.pairs)
+                if done.scan is None:
+                    raise ScanLimit
+                scan = done.scan
+            else:
+                # each page has its own budget, cut short when the document's is nearly spent
+                allowed = min(MAX_OPERATORS, document_left)
+                budget = Budget(allowed)
+                instructions = list(pikepdf.parse_content_stream(page))
+                try:
+                    scan = scan_page(instructions, resources, budget, form_memo, pairs, strict=True)
+                finally:
+                    document_left -= allowed - max(budget.left, 0)
         except ScanLimit:
             if document_left > 0:
                 skipped.append(Note(_TOO_MUCH, number))

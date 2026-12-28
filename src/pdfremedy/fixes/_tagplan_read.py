@@ -225,16 +225,16 @@ def read_pages(path: Path, wanted: dict[int, int]) -> Iterator[tuple[int, PageRe
     iteration early: the caller treats the pages not yielded as unreadable."""
     spent = 0
     for index, got in _pages.read(_read, path, wanted):
-        if spent >= MAX_CHARS_PER_DOCUMENT and got != _OTHER_PAGE:
-            yield index, _TOO_MUCH
+        if spent >= MAX_CHARS_PER_DOCUMENT and got != OTHER_PAGE:
+            yield index, TOO_MUCH
             continue
         if isinstance(got, PageRead):
             spent += len(got.chars)
         yield index, got
 
 
-_OTHER_PAGE = "the page does not match what the text reader found"
-_TOO_MUCH = "too much content"
+OTHER_PAGE = "the page does not match what the text reader found"
+TOO_MUCH = "too much content"
 
 
 def _read(path: Path, wanted: dict[int, int]) -> Iterator[tuple[int, PageRead | str]]:
@@ -246,38 +246,37 @@ def _read(path: Path, wanted: dict[int, int]) -> Iterator[tuple[int, PageRead | 
     last = max(wanted)
     spent = 0
     try:
-        with path.open("rb") as fh:
-            for index, page in enumerate(PDFPage.get_pages(fh, check_extractable=False)):
-                if index > last:
-                    break
-                if index not in wanted:
-                    continue
-                if wanted[index] != page.pageid:
-                    yield index, _OTHER_PAGE
-                    continue
-                if spent >= MAX_CHARS_PER_DOCUMENT:
-                    yield index, _TOO_MUCH
-                    continue
-                device.read = PageRead([])
-                device.op = -1
-                device.render = 0
-                device.figures = 0
-                try:
-                    interp.process_page(page)
-                    mb = [float(v) for v in page.mediabox]
-                    if len(mb) != 4:
-                        raise ValueError("mediabox")
-                except TooMuchText:
-                    yield index, _TOO_MUCH
-                    continue
-                except Exception:
-                    yield index, "the page text could not be read"
-                    continue
-                read = device.read
-                read.ops = interp.names
-                read.mediabox = (mb[0], mb[1], mb[2], mb[3])
-                read.rotate = page.rotate if page.rotate in (90, 180, 270) else 0
-                spent += len(read.chars)
-                yield index, read
+        for index, page in enumerate(_pages.miner_pages(path)):
+            if index > last:
+                break
+            if index not in wanted:
+                continue
+            if wanted[index] != page.pageid:
+                yield index, OTHER_PAGE
+                continue
+            if spent >= MAX_CHARS_PER_DOCUMENT:
+                yield index, TOO_MUCH
+                continue
+            device.read = PageRead([])
+            device.op = -1
+            device.render = 0
+            device.figures = 0
+            try:
+                interp.process_page(page)
+                mb = [float(v) for v in page.mediabox]
+                if len(mb) != 4:
+                    raise ValueError("mediabox")
+            except TooMuchText:
+                yield index, TOO_MUCH
+                continue
+            except Exception:
+                yield index, "the page text could not be read"
+                continue
+            read = device.read
+            read.ops = interp.names
+            read.mediabox = (mb[0], mb[1], mb[2], mb[3])
+            read.rotate = page.rotate if page.rotate in (90, 180, 270) else 0
+            spent += len(read.chars)
+            yield index, read
     except Exception:  # a file pdfminer cannot read: the rest stays unread
         return
