@@ -459,7 +459,7 @@ class Intrudes:
     def __init__(self, dst: Path, then: BaseException | None = None) -> None:
         self.dst, self.then = dst, then
 
-    def __call__(self, file: Path, target: Path, changed: bool) -> Any:
+    def __call__(self, first: Any, target: Path, changed: bool) -> Any:
         from pdfremedy import report
 
         other = self.dst.with_name("other")

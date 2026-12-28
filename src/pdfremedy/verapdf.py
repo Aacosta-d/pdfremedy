@@ -194,7 +194,7 @@ def _execute(
 ) -> subprocess.CompletedProcess[bytes]:
     """Like ``subprocess.run`` with captured output, and the program can be cancelled."""
     cancel.check()
-    group = cancel.armed  # only a job that can be cancelled changes how signals reach it
+    group = cancel.can_stop()  # only work that can be stopped changes how signals reach it
     with (
         subprocess.Popen(  # noqa: S603
             args,

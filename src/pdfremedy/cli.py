@@ -38,6 +38,7 @@ from pdfremedy import (
     verapdf,
     where,
 )
+from pdfremedy.ahead import Ahead
 from pdfremedy.core.guards import Limits, check_size
 from pdfremedy.core.model import FileAnswers, Note, Options, Pass, PassResult, Rejected
 from pdfremedy.core.pipeline import PipelineResult
@@ -237,7 +238,10 @@ def _run(
         _fail(message, code)
 
 
-def _vera(path: Path) -> tuple[str | None, str | None, verapdf.VeraResult | None, str | None]:
+_Checked = tuple[str | None, str | None, verapdf.VeraResult | None, str | None]
+
+
+def _vera(path: Path) -> _Checked:
     """(launcher, version, result, error)."""
     exe = verapdf.find()
     if exe is None:
@@ -249,9 +253,9 @@ def _vera(path: Path) -> tuple[str | None, str | None, verapdf.VeraResult | None
         return exe, ver, None, str(e)
 
 
-def _verify(file: Path, target: Path, changed: bool) -> report.Verification:
-    """Run veraPDF on the input and, if it changed, on the output."""
-    exe, ver, before, err = _vera(file)
+def _verify(first: Callable[[], _Checked], target: Path, changed: bool) -> report.Verification:
+    """Run veraPDF on the output if it changed. ``first`` gives its result for the input."""
+    exe, ver, before, err = first()
     if exe is None:
         return report.Verification(False)
     if before is None:
@@ -456,17 +460,19 @@ def fix(
             found = answered.for_file(_sha(file, limits), None)
         except OSError as e:
             _fail(f"cannot read {file}: {e.strerror or e}.")
-    result = _run(passes, file, target, _options(lang, _title_option(title), found), limits, limit)
-    result = settle(result)
-
+    options = _options(lang, _title_option(title), found)
     v = report.Verification(False)
-    if target is not None and not no_verify:
+    if target is None or no_verify:
+        result = settle(_run(passes, file, target, options, limits, limit))
+    else:
         with (
             verapdf.kept_open(),
             isolated.Worker([PdfUaIdPass()]) as declarer,
             isolated.Worker([WherePass()]) as finder,
         ):
-            v = _verify(file, target, result.changed)
+            with Ahead(lambda: _vera(file)) as first:
+                result = settle(_run(passes, file, target, options, limits, limit))
+                v = _verify(first.result, target, result.changed)
             # inside the Worker a SIGTERM raises, so the undeclared copy is removed
             if declaring:
 
@@ -557,62 +563,63 @@ def _fix_one(
     why = _unsafe_destination(out_dir, dst)
     if why is not None:
         return folder.FileOutcome(rel, EXIT_ERROR, error=f"not written, {why}.")
-    made: list[Path] = []
-    try:
-        missing = dst.parent
-        while not missing.exists() and missing != out_dir:
-            made.append(missing)
-            missing = missing.parent
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        options = _options(lang, None, found)
-        new = not os.path.lexists(dst)
-        result = settle(
-            worker.run(
-                src,
-                dst,
-                options=options,
-                limits=limits,
-                timeout=timeout,
-                clobber=clobber,
-                earlier=earlier,
+    with Ahead(lambda: _vera(src), wanted=verify) as first:
+        made: list[Path] = []
+        try:
+            missing = dst.parent
+            while not missing.exists() and missing != out_dir:
+                made.append(missing)
+                missing = missing.parent
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            options = _options(lang, None, found)
+            new = not os.path.lexists(dst)
+            result = settle(
+                worker.run(
+                    src,
+                    dst,
+                    options=options,
+                    limits=limits,
+                    timeout=timeout,
+                    clobber=clobber,
+                    earlier=earlier,
+                )
             )
-        )
-    except BaseException as e:
-        for d in made:  # deepest first; leave no empty folders behind
-            with contextlib.suppress(OSError):
-                d.rmdir()
-        if not isinstance(e, Exception):
-            raise
-        message, code = _classify(e, Path(rel))
-        return folder.FileOutcome(rel, code, error=message)
-    mine = None if clobber else _file_id(dst)
+        except BaseException as e:
+            for d in made:  # deepest first; leave no empty folders behind
+                with contextlib.suppress(OSError):
+                    d.rmdir()
+            if not isinstance(e, Exception):
+                raise
+            message, code = _classify(e, Path(rel))
+            return folder.FileOutcome(rel, code, error=message)
+        mine = None if clobber else _file_id(dst)
 
-    def still_ours() -> bool:
-        return mine is None or _file_id(dst) == mine
+        def still_ours() -> bool:
+            return mine is None or _file_id(dst) == mine
 
-    try:
-        v = _verify(src, dst, result.changed) if verify else report.Verification(False)
-        if not still_ours():
-            return folder.FileOutcome(rel, EXIT_ERROR, error=NAME_TAKEN)
-        if declarer is not None:
-
-            def run(a: Path, b: Path) -> PipelineResult:
-                return declarer.run(a, b, options=Options(), limits=limits, timeout=timeout)
-
-            result, v = _declare(result, v, dst, run, still_ours)
-            # once declared, the file is a new one, written while the old one was still ours
-            if declare.NAME not in result.results and not still_ours():
+        try:
+            v = _verify(first.result, dst, result.changed) if verify else report.Verification(False)
+            if not still_ours():
                 return folder.FileOutcome(rel, EXIT_ERROR, error=NAME_TAKEN)
-        v = _located(v, dst, finder, limits, timeout)
-    except cancel.Cancelled:
-        # a new copy that nobody will be told about does not stay; one that replaced an
-        # earlier copy does, and it is complete
-        if new and mine is not None and still_ours():
-            with contextlib.suppress(OSError):
-                dst.unlink()
-        raise
-    code = EXIT_REMAINS if _remains(result, v) else EXIT_OK
-    return folder.FileOutcome(rel, code, result, v)
+            if declarer is not None:
+
+                def run(a: Path, b: Path) -> PipelineResult:
+                    return declarer.run(a, b, options=Options(), limits=limits, timeout=timeout)
+
+                result, v = _declare(result, v, dst, run, still_ours)
+                # once declared, the file is a new one, written while the old one was still ours
+                if declare.NAME not in result.results and not still_ours():
+                    return folder.FileOutcome(rel, EXIT_ERROR, error=NAME_TAKEN)
+            v = _located(v, dst, finder, limits, timeout)
+        except cancel.Cancelled:
+            # a new copy that nobody will be told about does not stay; one that replaced an
+            # earlier copy does, and it is complete
+            if new and mine is not None and still_ours():
+                with contextlib.suppress(OSError):
+                    dst.unlink()
+            raise
+        code = EXIT_REMAINS if _remains(result, v) else EXIT_OK
+        return folder.FileOutcome(rel, code, result, v)
 
 
 def _write_report(page: Path, text: str, clobber: bool = True) -> None:
