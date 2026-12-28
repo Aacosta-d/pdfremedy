@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
@@ -12,10 +13,11 @@ import pikepdf
 from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes import _mcidtext
 from pdfremedy.fixes._bounds import Bounds, bounds_of
-from pdfremedy.fixes._content import ScanLimit, collect_references
+from pdfremedy.fixes._content import MAX_TREE_NODES, ScanLimit, collect_references
 from pdfremedy.fixes._decorate import (
     Candidate,
     Hold,
+    Mark,
     Tree,
     check_owner,
     mcid_of,
@@ -24,13 +26,23 @@ from pdfremedy.fixes._decorate import (
     slots_of,
     write_pages,
 )
-from pdfremedy.fixes._structtree import TreeUnreadable, plain_int, read_number_tree, types_in
+from pdfremedy.fixes._structtree import (
+    TreeUnreadable,
+    element_role,
+    is_element,
+    kids_of,
+    plain_int,
+    read_number_tree,
+    role_map,
+    types_in,
+)
 from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
 from pdfremedy.fixes.artifacts_graphics import compressed
 
 MAX_INSTRUCTIONS = 2_000_000  # read for the whole document, about 10 seconds
-MAX_FORMS = 10_000
+MAX_FORMS = 200_000  # forms with tags of their own, counted once for each page
 
+_MEANING = ("/Figure", "/Formula", "/Form", "/Link", "/Annot")
 _TEXT = frozenset({"Tj", "TJ", "'", '"'})
 
 _UNREAD = (
@@ -103,7 +115,8 @@ class _Pages:
         self.bounds = bounds
         self.left = MAX_INSTRUCTIONS
         self.known: dict[int, list[_Sequence] | str] = {}
-        self.glyphs: dict[int, _mcidtext.PageGlyphs | None] = {}
+        self.by_mcid: dict[int, dict[int, list[_Sequence]]] = {}
+        self.blank: set[Mark] = set()
 
     def __getitem__(self, number: int) -> list[_Sequence]:
         if number not in self.known:
@@ -124,15 +137,38 @@ class _Pages:
         except Exception:
             return "the page content could not be read"
 
-    def only_spaces(self, number: int, mcid: int) -> bool:
-        """Whether the text of the sequence is known, and nothing but spaces."""
-        if number not in self.glyphs:
-            ask = {number: self.pdf.pages[number].obj.objgen[0]}
-            self.glyphs[number] = _mcidtext.extract(self.source, ask).get(number)
-        page = self.glyphs[number]
-        glyphs = [] if page is None else page.glyphs
-        text = [g.text for g in glyphs if mcid in (g.mcid, g.artifact_mcid)]
-        return bool(text) and not "".join(text).strip()
+    def numbered(self, mark: Mark) -> list[_Sequence]:
+        """The sequences of a page with this MCID: none if the page has no such content, more
+        than one if it comes in pieces."""
+        number, mcid = mark
+        if number not in self.by_mcid:
+            found: dict[int, list[_Sequence]] = {}
+            for seq in self[number]:
+                if seq.mcid is not None:
+                    found.setdefault(seq.mcid, []).append(seq)
+            self.by_mcid[number] = found
+        return self.by_mcid[number].get(mcid, [])
+
+    def find_blank(self, marks: list[Mark]) -> None:
+        """Look up which of ``marks`` show text that is nothing but spaces. All at once: every
+        look at the text opens the file again."""
+        ask: set[int] = set()
+        for mark in marks:
+            with contextlib.suppress(Hold):
+                if mark[0] not in ask and any(seq.text for seq in self.numbered(mark)):
+                    ask.add(mark[0])
+        ids = {number: self.pdf.pages[number].obj.objgen[0] for number in sorted(ask)}
+        try:
+            read = _mcidtext.extract(self.source, ids) if ids else {}
+        except Exception:
+            read = {}
+        for number, page in read.items():
+            spaces: dict[int, bool] = {}
+            for glyph in page.glyphs:
+                mcid = glyph.artifact_mcid if glyph.mcid is None else glyph.mcid
+                if mcid is not None:
+                    spaces[mcid] = spaces.get(mcid, True) and not glyph.text.strip()
+            self.blank |= {(number, mcid) for mcid, blank in spaces.items() if blank}
 
     def form_shows_text(self, number: int, name: str) -> bool:
         """Whether a form of the page holds text, tags or another form, or cannot be read."""
@@ -162,21 +198,32 @@ def _wanted(elem: Any, kids: list[Any]) -> list[Any]:
     return [kid for kid in kids if _is_artifact(kid)]
 
 
+def _means_something(elem: Any, roles: dict[str, str]) -> bool:
+    """Whether the element, or one in it, is of a type that says more than ``Artifact`` does:
+    a picture with no description is a fault to report, not to remove."""
+    stack = [elem]
+    left = MAX_TREE_NODES
+    while stack and left > 0:
+        node = stack.pop()
+        left -= 1
+        if element_role(node, roles) in _MEANING:
+            return True
+        stack.extend(kid for kid in kids_of(node) if is_element(kid))
+    return bool(stack)
+
+
 def _starts(cand: Candidate, tree: Tree, pages: _Pages, slots: dict[int, Any]) -> list[Og]:
     """The page and the first instruction of each sequence of ``cand``, if it can go."""
     out: list[Og] = []
     for mark in cand.marks:
-        number, mcid = mark
+        number = mark[0]
         if tree.uses[mark] != 1:
             raise Hold("its marked content is used more than once")
         check_owner(tree, slots, mark)
-        # none if the page has no such content, more than one if it comes in pieces
-        for seq in pages[number]:
-            if seq.mcid != mcid:
-                continue
+        for seq in pages.numbered(mark):
             if seq.tagged_inside or seq.tagged_outside:
                 raise Hold("its marked content is mixed with other tagged content")
-            if seq.text and not pages.only_spaces(number, mcid):
+            if seq.text and mark not in pages.blank:
                 raise Hold("it holds text")
             if any(pages.form_shows_text(number, name) for name in seq.forms):
                 raise Hold("it draws a form that may hold text")
@@ -195,6 +242,7 @@ class _Leftovers:
         self.users: dict[Og, list[tuple[int, str]]] = {}  # the pages and names of each form
         self.forms: dict[Og, Any] = {}
         looked: dict[Og, list[tuple[str, Any]]] = {}
+        total = 0
         for number, page in enumerate(pdf.pages):
             objects = get(inherited(page.obj, "/Resources"), "/XObject")
             if not is_dict(objects):
@@ -208,6 +256,10 @@ class _Leftovers:
                     and form.objgen != (0, 0)
                     and plain_int(get(form, "/StructParents")) is not None
                 ]
+            total += len(looked[og])
+            if total > MAX_FORMS:  # which pages draw a form is not known in full
+                self.forms = {}
+                return
             for name, form in looked[og]:
                 self.forms[form.objgen] = form
                 self.users.setdefault(form.objgen, []).append((number, name))
@@ -218,7 +270,7 @@ class _Leftovers:
         done: list[tuple[int, bool]] = []
         streams: set[Og | None] | None = None  # the forms the tree lists content of
         entries: dict[int, Any] = {}
-        for og, form in list(self.forms.items())[:MAX_FORMS]:
+        for og, form in self.forms.items():
             users = self.users[og]
             try:
                 if not all(self._decoration(pages[number], name) for number, name in users):
@@ -264,8 +316,10 @@ class _Leftovers:
 
 
 def _untagged(form: Any) -> tuple[bytes | None, bool]:
-    """The content of ``form`` with no MCID, or None if it has none, and whether it shows text."""
+    """The content of ``form`` with no MCID, or None if it has none, and whether it may
+    show text."""
     resources = get(form, "/Resources")
+    objects = get(resources, "/XObject")
     out: list[Any] = []
     changed = text = False
     for instr in pikepdf.parse_content_stream(form):
@@ -277,7 +331,12 @@ def _untagged(form: Any) -> tuple[bytes | None, bool]:
             out.append(pikepdf.ContentStreamInstruction([tag], pikepdf.Operator("BMC")))
             changed = True
         else:
-            text |= str(instr.operator) in _TEXT
+            op = str(instr.operator)
+            # a form in the form can hold text too
+            text |= op in _TEXT or (
+                op == "Do"
+                and get(get(objects, str(instr.operands[0])), "/Subtype") != pikepdf.Name.Image
+            )
             out.append(instr)
     return pikepdf.unparse_content_stream(out) if changed else None, text
 
@@ -337,18 +396,21 @@ class ArtifactTagsPass:
             slots = slots_of(pdf, root)
         except (Hold, TreeUnreadable):
             return ()  # `marked` and the table passes report such a tree
-        ready: list[tuple[Candidate, list[Og]]] = []
+        roles = role_map(root)
+        pages.find_blank([mark for cand in tree.candidates for mark in cand.marks])
+        ready: list[Candidate] = []
+        starts: set[Og] = set()  # an Artifact can be inside another
         for cand in tree.candidates:
             try:
-                ready.append((cand, _starts(cand, tree, pages, slots)))
+                if _means_something(cand.elem, roles):
+                    raise Hold("it is a picture, formula, link or form field, or holds one")
+                starts.update(_starts(cand, tree, pages, slots))
+                ready.append(cand)
             except Hold as hold:
                 tree.held[str(hold)] += 1
-        for cand, starts in ready:
-            for number, start in starts:
-                artifacts = edits.setdefault(number, [])
-                if start not in artifacts:  # an Artifact can be inside another
-                    artifacts.append(start)
-            remove(cand, slots)
+        for number, start in sorted(starts):
+            edits.setdefault(number, []).append(start)
+        remove(ready, slots)
         if ready:
             changes.append(
                 Note(f"Marked {len(ready)} part(s) that the document calls decoration as such.")

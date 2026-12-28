@@ -12,6 +12,7 @@ from pikepdf import Array, Dictionary, Name
 
 from pdfremedy import rules
 from pdfremedy.core.model import Context, Options
+from pdfremedy.fixes import where
 from pdfremedy.fixes.where import WherePass
 from pdfremedy.where import Places, asked, locate, places_of, sentence
 
@@ -84,6 +85,7 @@ def _elements() -> tuple[pikepdf.Pdf, dict[str, Any]]:
     made["lost"] = elem("P", root)
     made["loop"] = elem("P", root)
     made["loop"].K = Array([made["loop"], 4])
+    made["mcr"] = elem("P", root, Pg=pages[0], K=Dictionary(Type=Name.MCR, Pg=pages[2], MCID=0))
     return pdf, made
 
 
@@ -94,7 +96,7 @@ def test_the_page_of_an_element() -> None:
     names = {e.objgen: name for name, e in made.items()}
     assert not result.changes and isinstance(result.data, dict)
     found = {names[og]: page for og, page in result.data.items()}
-    assert found == {"own": 3, "table": 2, "empty": 2}
+    assert found == {"own": 3, "table": 2, "empty": 2, "mcr": 3}
 
 
 def test_what_cannot_be_found_is_said_to_be_more() -> None:
@@ -108,3 +110,27 @@ def test_what_cannot_be_found_is_said_to_be_more() -> None:
 
     assert locate(found, fails)["a"] == Places(frozenset({1}), more=True)
     assert locate({"b": found["b"]}, fails) == {"b": found["b"]}  # not even asked
+
+
+def test_elements_that_share_their_kids_do_not_fill_the_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdf = new_pdf()
+    add_page(pdf, "")
+    kids = pdf.make_indirect(Array())
+    elems = [pdf.make_indirect(Dictionary(S=Name.P, K=kids)) for _ in range(50)]
+    for elem in elems:
+        kids.append(elem)
+    monkeypatch.setattr(where, "MAX_ELEMENTS", 120)
+    looked = 0
+    kids_of = where.kids_of
+
+    def counted(elem: Any) -> Any:
+        nonlocal looked
+        looked += 1
+        return kids_of(elem)
+
+    monkeypatch.setattr(where, "kids_of", counted)
+    options = Options(elements=tuple(e.objgen for e in elems[:10]))
+    assert WherePass().apply(pdf, Context(Path("x"), options)).data == {}
+    assert looked <= 3 + 10

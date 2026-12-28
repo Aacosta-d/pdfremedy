@@ -16,8 +16,9 @@ import pytest
 from builders import add_link, add_page, new_pdf, save, tagged_at, text_at
 from pikepdf import Array, Dictionary, Name
 
+from pdfremedy.core.model import Context
 from pdfremedy.core.pipeline import run_pipeline
-from pdfremedy.fixes import REGISTRY, _artifact_chars, _pages
+from pdfremedy.fixes import REGISTRY, _artifact_chars, _pages, artifacts_graphics
 from pdfremedy.fixes.artifacts_graphics import compressed, set_content
 
 PAGES = _pages.MIN_PAGES + 20
@@ -254,3 +255,28 @@ def test_helpers_end_when_the_process_that_started_them_is_killed(tmp_path: Path
         proc.kill()
         proc.wait()
     assert until(lambda: not any(alive(pid) for pid in pids))
+
+
+def test_a_form_on_every_page_counts_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = new_pdf()
+    inner = pdf.make_stream(b"q Q " * 200, Type=Name.XObject, Subtype=Name.Form, BBox=[0, 0, 9, 9])
+    form = pdf.make_stream(
+        b"q Q " * 300 + b"/I Do",
+        Type=Name.XObject,
+        Subtype=Name.Form,
+        BBox=[0, 0, 9, 9],
+        Resources=Dictionary(XObject=Dictionary(I=inner)),
+    )
+    for _ in range(PAGES):
+        add_page(pdf, "10 10 500 1 re f /F Do").obj.Resources.XObject = Dictionary(F=form)
+    source = save(pdf, tmp_path / "a.pdf")
+    # one process needs 3 a page and 1,001 for the forms
+    for limit in (3 * PAGES + 1001, 3 * PAGES + 1000, 1000):
+        monkeypatch.setattr(artifacts_graphics, "MAX_DOCUMENT_OPERATORS", limit)
+        found: list[Any] = []
+        for count in (1, 2):
+            with pikepdf.open(source) as opened, _pages.helpers(count):
+                pages, skipped = artifacts_graphics.analyse(opened, Context(source))
+                found.append(([(p.index, p.scan, p.decorative) for p in pages], skipped))
+        assert found[0] == found[1]
+        assert bool(found[0][1]) == (limit != 3 * PAGES + 1001)

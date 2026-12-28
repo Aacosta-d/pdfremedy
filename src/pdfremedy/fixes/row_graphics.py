@@ -230,7 +230,7 @@ class RowGraphicsPass:
         for cand in ready:
             for number, mcid in cand.marks:
                 edits.setdefault(number, []).append(pages[number].opened[mcid][0])
-            remove(cand, slots)
+        remove(ready, slots)
         write_pages(pdf, ctx, edits)
         return self._result(len(ready), tree.held)
 

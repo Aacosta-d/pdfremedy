@@ -9,8 +9,8 @@ from typing import Any, ClassVar
 import pikepdf
 
 from pdfremedy.core.model import Context, PassResult
-from pdfremedy.fixes._structtree import items_of
-from pdfremedy.fixes._util import get, is_dict
+from pdfremedy.fixes._structtree import kids_of
+from pdfremedy.fixes._util import MCR, OBJR, get, is_dict
 from pdfremedy.fixes.table_scope import inherited_page
 
 MAX_ELEMENTS = 200_000  # looked at in one file
@@ -34,22 +34,34 @@ class WherePass:
 
 
 def _first_page(elem: Any, numbers: Mapping[tuple[int, int], int], left: list[int]) -> int | None:
-    """The page an element starts on: its own, or that of the first thing in it that has one,
-    or that of the element it is in."""
+    """The page of the first content in an element, which says its own or has the one of the
+    element it is in. An element with no content is on the page it says, or its parents do."""
     if not is_dict(elem):
         return None
-    stack = [elem]
+    above = inherited_page(elem)
+    stack = [(elem, above)]
     seen: set[tuple[int, int]] = set()
-    while stack and left[0] > 0:
-        node = stack.pop()
-        left[0] -= 1
-        if not is_dict(node) or (node.objgen != (0, 0) and node.objgen in seen):
+    while stack:
+        node, page = stack.pop()
+        if isinstance(node, int):  # an MCID
+            if is_dict(page):
+                return numbers.get(page.objgen)
             continue
-        seen.add(node.objgen)
-        page = get(node, "/Pg")
-        if is_dict(page):
-            return numbers.get(page.objgen)
-        kids = get(node, "/K")
-        stack.extend(reversed(items_of(kids)) if isinstance(kids, pikepdf.Array) else [kids])
-    page = inherited_page(elem)
-    return numbers.get(page.objgen) if is_dict(page) else None
+        if not is_dict(node):
+            continue
+        if node.objgen != (0, 0):
+            if node.objgen in seen:
+                continue
+            seen.add(node.objgen)
+        own = get(node, "/Pg")
+        page = own if is_dict(own) else page
+        if get(node, "/Type") in (MCR, OBJR):
+            if is_dict(page):
+                return numbers.get(page.objgen)
+            continue
+        kids = kids_of(node)
+        left[0] -= 1 + len(kids)
+        if left[0] < 0:
+            return None
+        stack.extend((kid, page) for kid in reversed(kids))
+    return numbers.get(above.objgen) if is_dict(above) else None

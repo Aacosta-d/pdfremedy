@@ -38,6 +38,8 @@ MAX_DOCUMENT_OPERATORS = 60_000_000  # per document, about 5 min, so a hostile f
 @dataclass
 class Budget:
     left: int = MAX_OPERATORS  # operators this page may still have read
+    forms: dict[tuple[int, int], int] = field(default_factory=lambda: {})
+    """What each form read for this page took of it, without the forms inside."""
 
 
 _EPS = 1e-3
@@ -495,7 +497,7 @@ def count_form(
     if og != (0, 0) and og in memo:
         return memo[og]
     out = Counts()
-    mc = 0
+    mc = own = 0
     for instr in pikepdf.parse_content_stream(form):
         if not isinstance(instr, pikepdf.ContentStreamInstruction):
             if mc == 0:
@@ -504,6 +506,7 @@ def count_form(
         budget.left -= 1
         if budget.left < 0:
             raise ScanLimit("too many operators")
+        own += 1
         op = str(instr.operator)
         if op in ("BMC", "BDC"):
             mc += 1
@@ -535,6 +538,7 @@ def count_form(
                 out.add(count_form(xobj, inner, active | {sog}, depth + 1, budget, memo))
     if og != (0, 0):
         memo[og] = out
+        budget.forms[og] = own
     return out
 
 

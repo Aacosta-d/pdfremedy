@@ -11,6 +11,7 @@ from builders import add_page, new_pdf, render, save, tagged_at
 from pikepdf import Array, Dictionary, Name
 
 from pdfremedy.core.model import Context, PassResult
+from pdfremedy.fixes import _mcidtext
 from pdfremedy.fixes.artifact_tags import ArtifactTagsPass
 
 LINE = "72 600 300 2 re f"
@@ -211,3 +212,65 @@ def test_a_form_with_its_own_place_in_the_parent_tree_stays(tmp_path: Path) -> N
     nums.append(3)
     nums.append(Array([pdf.Root.StructTreeRoot.K.K[0]]))
     assert run(pdf) == PassResult()
+
+
+@pytest.mark.parametrize("meaning", ["Figure", "Formula", "Form"])
+def test_an_artifact_that_is_mapped_to_something_else_stays(tmp_path: Path, meaning: str) -> None:
+    pdf = doc(tmp_path, f"/Artifact <</MCID 1>> BDC {LINE} EMC")
+    pdf.Root.StructTreeRoot.RoleMap = Dictionary(Artifact=Name(f"/{meaning}"))
+    result = run(pdf)
+    assert not result.changes and "picture" in result.pending[0].message
+    pdf.Root.StructTreeRoot.RoleMap = Dictionary(Artifact=Name.P)  # as Acrobat does
+    assert run(pdf).changes
+
+
+def test_a_picture_inside_an_artifact_stays(tmp_path: Path) -> None:
+    pdf = doc(tmp_path, f"/Artifact <</MCID 1>> BDC {LINE} EMC")
+    outer = pdf.Root.StructTreeRoot.K.K[1]
+    inner = pdf.make_indirect(
+        Dictionary(Type=Name.StructElem, S=Name.Figure, P=outer, Pg=outer.Pg, K=1)
+    )
+    outer.K = inner
+    pdf.Root.StructTreeRoot.ParentTree.Nums[1][1] = inner
+    result = run(pdf)
+    assert not result.changes and result.pending
+
+
+def test_text_in_a_form_inside_the_background_is_reported(tmp_path: Path) -> None:
+    pdf = background(tmp_path, "/P <</MCID 0>> BDC /Words Do EMC", DRAWN)
+    objects = pdf.pages[0].obj.Resources.XObject
+    objects.Bg.Resources.XObject = Dictionary(Words=objects.Words)
+    result = run(pdf)
+    assert result.changes and result.pending
+
+
+def test_the_text_is_read_once_for_all_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = new_pdf()
+    root = pdf.make_indirect(Dictionary(Type=Name.StructTreeRoot))
+    pdf.Root.StructTreeRoot = root
+    kids: list[Any] = []
+    nums: list[Any] = []
+    for number in range(5):
+        page = add_page(pdf, f"/Artifact <</MCID 0>> BDC {SPACES if number else TEXT} EMC")
+        page.obj.StructParents = number
+        kids.append(
+            pdf.make_indirect(
+                Dictionary(Type=Name.StructElem, S=Name.Artifact, P=root, Pg=page.obj, K=0)
+            )
+        )
+        nums += [number, Array([kids[-1]])]
+    root.K = Array(kids)
+    root.ParentTree = pdf.make_indirect(Dictionary(Nums=Array(nums)))
+    asked: list[int] = []
+    extract = _mcidtext.extract
+
+    def counted(source: Any, pages: dict[int, int]) -> Any:
+        asked.append(len(pages))
+        return extract(source, pages)
+
+    monkeypatch.setattr(_mcidtext, "extract", counted)
+    result = run(pikepdf.open(save(pdf, tmp_path / "many.pdf")))
+    assert asked == [5]
+    assert "4 part(s)" in result.changes[0].message and "1 part(s)" in result.pending[0].message

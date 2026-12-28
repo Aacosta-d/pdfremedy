@@ -350,37 +350,40 @@ class Summary:
 class _Scanned:
     """What a helper found on one page, and what it spent of the budgets of the document."""
 
-    scan: PageScan | None  # None: too much content
-    operators: int
+    scan: PageScan
+    operators: int  # without those of ``forms``
+    forms: dict[tuple[int, int], tuple[int, Counts]]
+    """The forms first read for this page. One process reads a form once for the whole
+    document, but every run of pages reads it again."""
     pairs: int
+
+    def spent(self, known: dict[tuple[int, int], Counts]) -> int:
+        """What the page takes when the forms in ``known`` were read before."""
+        return self.operators + sum(n for og, (n, _) in self.forms.items() if og not in known)
 
 
 def _scan_run(
     source: Path, wanted: dict[int, _pages.Contents]
 ) -> Iterator[tuple[int, _Scanned | None]]:
-    """The scan of each page as it is in the file. None for a page that is another one now or
-    that cannot be read, which the caller looks at itself."""
+    """The scan of each page as it is in the file. None for a page that is another one now,
+    cannot be read or has too much content, which the caller looks at itself."""
     memo: dict[tuple[int, int], Counts] = {}
     with _pages.opened(source) as pdf:
         for index, contents in wanted.items():
             budget, pairs = Budget(MAX_OPERATORS), Pairs()
             before = pairs.left
-            scan: PageScan | None = None
-            try:
+            found = None
+            with contextlib.suppress(Exception):
                 page = pdf.pages[index]
                 content = _pages.content_now(pdf, index, contents)
-                if content is None:
-                    yield index, None
-                    continue
-                resources = inherited(page.obj, "/Resources")
-                instructions = list(pikepdf.parse_content_stream(content))
-                scan = scan_page(instructions, resources, budget, memo, pairs, strict=True)
-            except ScanLimit:
-                pass
-            except Exception:
-                yield index, None
-                continue
-            yield index, _Scanned(scan, MAX_OPERATORS - max(budget.left, 0), before - pairs.left)
+                if content is not None:
+                    resources = inherited(page.obj, "/Resources")
+                    instructions = list(pikepdf.parse_content_stream(content))
+                    scan = scan_page(instructions, resources, budget, memo, pairs, strict=True)
+                    forms = {og: (n, memo[og]) for og, n in budget.forms.items()}
+                    own = MAX_OPERATORS - budget.left - sum(budget.forms.values())
+                    found = _Scanned(scan, own, forms, before - pairs.left)
+            yield index, found
 
 
 def _scans(pdf: pikepdf.Pdf, ctx: Context, bounds: Bounds) -> Iterator[tuple[int, _Scanned | None]]:
@@ -418,12 +421,12 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
                 continue
             resources = inherited(page.obj, "/Resources")
             # what a helper found holds if the document's budgets would have allowed it too
-            if done is not None and done.operators <= document_left and done.pairs < pairs.left:
-                document_left -= done.operators
+            spent = 0 if done is None else done.spent(form_memo)
+            if done is not None and spent <= document_left and done.pairs < pairs.left:
+                document_left -= spent
                 pairs.take(done.pairs)
-                if done.scan is None:
-                    raise ScanLimit
                 scan = done.scan
+                form_memo.update({og: counts for og, (_, counts) in done.forms.items()})
             else:
                 # each page has its own budget, cut short when the document's is nearly spent
                 allowed = min(MAX_OPERATORS, document_left)

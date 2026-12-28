@@ -200,11 +200,17 @@ def check_owner(tree: Tree, slots: dict[int, Any], mark: Mark) -> None:
         raise Hold("the /ParentTree does not agree about its marked content")
 
 
-def remove(cand: Candidate, slots: dict[int, Any]) -> None:
-    """Take the element out of the tree, and its marked content out of the /ParentTree."""
-    for number, mcid in cand.marks:
-        if number in slots and mcid < len(slots[number]):
-            slots[number][mcid] = None
-    og = cand.elem.objgen
-    kids = [k for k in kids_of(cand.parent) if not (is_dict(k) and k.objgen == og)]
-    cand.parent.K = pikepdf.Array(kids)
+def remove(cands: list[Candidate], slots: dict[int, Any]) -> None:
+    """Take the elements out of the tree, and their marked content out of the /ParentTree."""
+    gone = {cand.elem.objgen for cand in cands}
+    done: set[tuple[int, int]] = set()
+    for cand in cands:
+        for number, mcid in cand.marks:
+            if number in slots and mcid < len(slots[number]):
+                slots[number][mcid] = None
+        if cand.parent.objgen in done:
+            continue  # with an earlier kid of the same element
+        if cand.parent.objgen != (0, 0):
+            done.add(cand.parent.objgen)
+        kids = [k for k in kids_of(cand.parent) if not (is_dict(k) and k.objgen in gone)]
+        cand.parent.K = pikepdf.Array(kids)
