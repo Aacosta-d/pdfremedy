@@ -211,10 +211,12 @@ def _objgen(obj: Any) -> tuple[int, int] | None:
     return None if og == (0, 0) else og
 
 
-def collect_references(pdf: pikepdf.Pdf) -> frozenset[Ref]:
+def collect_references(pdf: pikepdf.Pdf, inherit: bool = False) -> frozenset[Ref]:
     """Every (page, stream, MCID) the structure tree points at. An integer /K belongs to the
     nearest ancestor /Pg and to the page's own content; an /MCR needs its own /Pg and may name
-    a form with /Stm. Items without a usable page are not references."""
+    a form with /Stm. With ``inherit``, an /MCR with no /Pg takes the one of its element, as the
+    standard says; without it, the caller only trusts what is spelled out. Items without a
+    usable page are not references."""
     root = get(pdf.Root, "/StructTreeRoot")
     if not is_dict(root):
         return frozenset()
@@ -247,7 +249,7 @@ def collect_references(pdf: pikepdf.Pdf) -> frozenset[Ref]:
         kind = get(node, "/Type")
         if kind == pikepdf.Name.MCR:
             mcid = get(node, "/MCID")
-            own = _objgen(get(node, "/Pg"))
+            own = _objgen(get(node, "/Pg")) or (pg if inherit else None)
             if isinstance(mcid, int) and not isinstance(mcid, bool) and mcid >= 0 and own:
                 refs.add((own, _objgen(get(node, "/Stm")), mcid))
             continue

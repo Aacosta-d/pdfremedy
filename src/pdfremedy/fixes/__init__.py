@@ -24,6 +24,7 @@ from pdfremedy.fixes.table_span import TableSpanPass
 from pdfremedy.fixes.tabs_order import TabsOrderPass
 from pdfremedy.fixes.tag_basic import TagBasicPass
 from pdfremedy.fixes.title import TitlePass
+from pdfremedy.fixes.unlisted import UnlistedPass
 
 REGISTRY: dict[str, Callable[[], Pass]] = {
     LangPass.name: LangPass,
@@ -33,6 +34,8 @@ REGISTRY: dict[str, Callable[[], Pass]] = {
     TitlePass.name: TitlePass,
     TagBasicPass.name: TagBasicPass,
     MarkedPass.name: MarkedPass,
+    # only reports
+    UnlistedPass.name: UnlistedPass,
     TabsOrderPass.name: TabsOrderPass,
     CidSetPass.name: CidSetPass,
     LayerNamesPass.name: LayerNamesPass,

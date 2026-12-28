@@ -145,6 +145,53 @@ def title_form(xmp: bytes) -> str:
     return "single" if len(set(texts)) == 1 else "unclear"
 
 
+# RDF's own attributes, which old files write with no namespace
+_RDF_ATTRIBUTES = frozenset({"about", "ID", "resource", "parseType", "bagID", "aboutEach"})
+
+
+def drop_bare_titles(xmp: bytes, title: str | None) -> tuple[bytes | None, bool]:
+    """Some producers (Equidox 7) write ``<title>`` in no namespace next to the properties. XMP
+    does not allow that, and a validator then reads none of the packet. Returns the packet
+    without those elements (None if there is nothing to take out), and whether any property
+    with no namespace is left. An element goes only when it describes the document (not, say,
+    a picture in it) and all it says is ``title``; None takes all of those. Raises on malformed
+    XML."""
+    etree: Any = importlib.import_module("lxml.etree")
+    alt, li = f"{{{_RDF}}}Alt", f"{{{_RDF}}}li"
+    root = _parse(xmp)
+    rdf = root if root.tag == f"{{{_RDF}}}RDF" else root.find(f".//{{{_RDF}}}RDF")
+    if rdf is None:
+        return None, False
+    changed = False
+    for description in rdf.findall(f"{{{_RDF}}}Description"):
+        for el in description.findall("title"):
+            nodes = el.findall(f"{alt}/{li}") if len(el) else [el]
+            plain = len(el) <= 1 and bool(nodes) and not any(len(n) for n in nodes)
+            whole = "".join(n.text or "" for n in nodes)
+            plain = plain and "".join(el.itertext()).split() == whole.split()
+            same = plain and all(normalize_title(n.text or "") == title for n in nodes)
+            if not (same or title is None):
+                continue
+            before = el.getprevious()
+            if el.tail and before is not None:
+                before.tail = (before.tail or "") + el.tail
+            elif el.tail:
+                description.text = (description.text or "") + el.tail
+            description.remove(el)
+            changed = True
+    left = any(
+        isinstance(el.tag, str)
+        and (
+            not el.tag.startswith("{")
+            or any(not k.startswith("{") and k not in _RDF_ATTRIBUTES for k in el.attrib)
+        )
+        for el in rdf.iter()
+    )
+    if not changed:
+        return None, left
+    return etree.tostring(root.getroottree(), encoding="utf-8"), left
+
+
 def _is_file_name(title: str, stem: str) -> bool:
     """``fall_2026-final`` in ``fall_2026-final.pdf`` is a file name, not a title. A title with
     spaces is kept even if the file was named after it."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, ClassVar
 
 import pikepdf
@@ -84,7 +85,10 @@ class TitlePass:
     ``dc:title`` must be a list of alternatives by language (``rdf:Alt``). Some producers write
     plain text, which 7.1-9 rejects; the same title is then written again in the right form,
     unless that would lose other texts.
-    It has one entry per language. If the default entry is a placeholder or missing
+    A ``title`` element in no namespace makes the packet invalid, so it is taken out when it
+    only repeats the title.
+
+    ``dc:title`` has one entry per language. If the default entry is a placeholder or missing
     and an entry for the document's language is good, that one becomes the default; other
     entries are never changed. If only entries in other languages are good, nothing is
     written and the report says so.
@@ -99,6 +103,16 @@ class TitlePass:
     rules: ClassVar[tuple[str, ...]] = ("7.1-8", "7.1-9", "7.1-10")
 
     def apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
+        done = self._apply(pdf, ctx)
+        if not _bare_properties(pdf):
+            return done
+        note = Note(
+            "The XMP metadata has properties with no namespace, which makes it invalid; "
+            "a reader may not find the title."
+        )
+        return replace(done, pending=(*done.pending, note))
+
+    def _apply(self, pdf: pikepdf.Pdf, ctx: Context) -> PassResult:
         stem = ctx.source.stem
         pending: list[Note] = []
         explicit = None if ctx.options.title is None else _title.validate_title(ctx.options.title)
@@ -253,6 +267,8 @@ class TitlePass:
                 changes.append(Note(f"Set dc:title to {title!r} (from {source})."))
             if _form(get(pdf.Root, "/Metadata")) != "ok":
                 pending.append(Note("dc:title is still not in the form XMP asks for."))
+        if _drop_bare_titles(pdf, None if explicit is not None else title):
+            changes.append(Note("Removed copies of the title that made the XMP metadata invalid."))
         if info_raw != title:
             pdf.docinfo["/Title"] = title
             changes.append(Note(f"Set Info /Title to {title!r} (from {source})."))
@@ -260,6 +276,30 @@ class TitlePass:
             _set_display_doc_title(pdf, prefs)
             changes.append(Note("Set DisplayDocTitle to true."))
         return PassResult(tuple(changes), tuple(pending), doubt)
+
+
+def _bare(pdf: pikepdf.Pdf, title: str | None) -> tuple[bytes | None, bool]:
+    """See ``_title.drop_bare_titles``. Nothing for a packet that cannot be read."""
+    metadata = get(pdf.Root, "/Metadata")
+    if not isinstance(metadata, pikepdf.Stream):
+        return None, False
+    try:
+        packet = metadata.read_bytes()
+        return (None, False) if _title.has_dtd(packet) else _title.drop_bare_titles(packet, title)
+    except Exception:
+        return None, False
+
+
+def _drop_bare_titles(pdf: pikepdf.Pdf, title: str | None) -> bool:
+    packet, _ = _bare(pdf, title)
+    if packet is not None:
+        pdf.Root.Metadata.write(packet)
+    return packet is not None
+
+
+def _bare_properties(pdf: pikepdf.Pdf) -> bool:
+    packet, left = _bare(pdf, None)
+    return left or packet is not None
 
 
 def _set_display_doc_title(pdf: pikepdf.Pdf, prefs: Any) -> None:

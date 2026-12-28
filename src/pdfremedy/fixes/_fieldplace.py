@@ -10,6 +10,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 
 from pdfremedy.fixes._linktext import Rect
@@ -372,6 +373,30 @@ def _caption_cut(
     return Caption(mcid, after, cut, chunk.first if not after else chunk.last, across)
 
 
+class _Edges:
+    """The characters of a page by height, to look only at those close above or below."""
+
+    def __init__(self, glyphs: Sequence[Glyph]) -> None:
+        # a box that is not finite has no place, and would break the order of the lists
+        boxes = [
+            (g.box, i)
+            for i, g in enumerate(glyphs)
+            if g.box and not g.artifact and all(map(isfinite, g.box))
+        ]
+        self._tallest = max((b[3] - b[1] for b, _ in boxes), default=0.0)
+        self._low = sorted((b[1], i) for b, i in boxes)
+        self._high = sorted((b[3], i) for b, i in boxes)
+
+    def close(self, field: Rect, above: bool) -> list[int]:
+        """No other character can pass :func:`_near`."""
+        reach, over = CAPTION * self._tallest + 1, 0.5 * self._tallest + 1
+        if above:
+            edges, low, high = self._low, field[3] - over, field[3] + reach
+        else:
+            edges, low, high = self._high, field[1] - reach, field[1] + over
+        return [i for _, i in edges[bisect_left(edges, (low,)) : bisect_right(edges, (high,))]]
+
+
 def captions(fields: dict[Any, Rect], glyphs: Sequence[Glyph]) -> dict[Any, Caption | Hold]:
     """For fields with nothing on their line: the caption each is read at, or why none. A
     field with no text close above or below is not in the result. The fields of one line of
@@ -380,6 +405,7 @@ def captions(fields: dict[Any, Rect], glyphs: Sequence[Glyph]) -> dict[Any, Capt
     for i, g in enumerate(glyphs):
         if g.mcid is not None and not g.artifact:
             runs.setdefault(g.mcid, []).append(i)
+    edges = _Edges(glyphs)
     out: dict[Any, Caption | Hold] = {}
     sides: dict[Any, dict[bool, _Chunk]] = {}
     for key, field in fields.items():
@@ -388,8 +414,8 @@ def captions(fields: dict[Any, Rect], glyphs: Sequence[Glyph]) -> dict[Any, Capt
         for above in (True, False):
             found = [
                 (d, i)
-                for i, g in enumerate(glyphs)
-                if not g.artifact and (d := _near(g, field, above)) is not None
+                for i in edges.close(field, above)
+                if (d := _near(glyphs[i], field, above)) is not None
             ]
             if found:
                 distance, nearest = min(found)
