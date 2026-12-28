@@ -13,11 +13,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from pdfminer.converter import PDFPageAggregator
 from pdfminer.pdffont import PDFUnicodeNotDefined
 from pdfminer.pdfinterp import PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 
+from pdfremedy.fixes._fastdevice import FastAggregator
 from pdfremedy.fixes._mcidtext import (
     _Aggregator,  # pyright: ignore[reportPrivateUsage]
     _Interpreter,  # pyright: ignore[reportPrivateUsage]
@@ -71,7 +71,7 @@ class _Reader(_Aggregator):
         ncs: Any,
         graphicstate: Any,
     ) -> float:
-        advance = PDFPageAggregator.render_char(
+        advance = FastAggregator.render_char(
             self, matrix, font, fontsize, scaling, rise, cid, ncs, graphicstate
         )
         mcids = frozenset(mcid for _, mcid in self.tags if mcid is not None)

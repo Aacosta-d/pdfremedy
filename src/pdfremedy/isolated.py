@@ -36,6 +36,7 @@ from pdfremedy import cancel
 from pdfremedy.core.guards import Limits, check_size
 from pdfremedy.core.model import Options, Pass, Rejected
 from pdfremedy.core.pipeline import PipelineResult, run_pipeline
+from pdfremedy.fixes import _pages
 
 BASE_SECONDS = 120.0
 SECONDS_PER_PAGE = 5.0
@@ -137,7 +138,7 @@ def _child(tasks: Connection, conn: Connection, passes: Sequence[Pass]) -> None:
         try:
             reply: tuple[str, object] = (
                 "ok",
-                run_pipeline(passes, src, out, options=options, limits=limits),
+                _run_with_helpers(passes, src, out, options, limits),
             )
         except BaseException as e:
             try:
@@ -154,6 +155,13 @@ def _child(tasks: Connection, conn: Connection, passes: Sequence[Pass]) -> None:
                 return
         # an error holds its traceback, and that holds the whole file: free it before the next
         del reply
+
+
+def _run_with_helpers(
+    passes: Sequence[Pass], src: Path, out: Path | None, options: Options, limits: Limits
+) -> PipelineResult:
+    with _pages.helpers():
+        return run_pipeline(passes, src, out, options=options, limits=limits)
 
 
 def _exit_with_parent() -> None:

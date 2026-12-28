@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -215,8 +216,19 @@ class LinkStructPass:
                 for link in group:
                     st.report.hold(link, "the page text could not be read")
                 continue
+            shown = sorted(
+                (g for g in glyphs.glyphs if not g.blank and g.cx == g.cx), key=lambda g: g.cx
+            )
+            across = [g.cx for g in shown]
             for link in group:
-                st.add_by_text(link, glyphs)
+                regions = glyphs.regions(link.regions or [])
+                under = [
+                    g
+                    for x0, y0, x1, y1 in regions
+                    for g in shown[bisect_left(across, x0) : bisect_right(across, x1)]
+                    if y0 <= g.cy <= y1
+                ]
+                st.add_by_text(link, {g.mcid for g in under})
 
 
 class _State(ParentTreeEditor):
@@ -290,13 +302,11 @@ class _State(ParentTreeEditor):
 
     # ---- a link that is not in the tree
 
-    def add_by_text(self, link: _Link, page: _mcidtext.PageGlyphs) -> None:
-        regions = page.regions(link.regions or [])
-        under = [g for g in page.glyphs if not g.blank and _mcidtext.inside(g, regions)]
-        if not under:
+    def add_by_text(self, link: _Link, mcids: set[int | None]) -> None:
+        """``mcids`` are those of the text under the link."""
+        if not mcids:
             self.report.hold(link, "no text under it to find its place in the structure")
             return
-        mcids = {g.mcid for g in under}
         if mcids == {None}:
             self.report.hold(link, "the text under it is not tagged")
             return

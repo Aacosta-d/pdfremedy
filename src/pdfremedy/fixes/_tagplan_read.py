@@ -19,13 +19,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pdfminer.converter import PDFPageAggregator
 from pdfminer.layout import LTChar
 from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdftypes import resolve1, stream_value
 
+from pdfremedy.fixes import _pages
 from pdfremedy.fixes._artifact_chars import MAX_CHARS_PER_PAGE
+from pdfremedy.fixes._fastdevice import FastAggregator
 from pdfremedy.fixes._fasttokens import FastInterpreter
 
 MAX_CHARS_PER_DOCUMENT = 3_000_000  # pdfminer needs about 50 us a character
@@ -102,7 +103,7 @@ class PageRead:
     vertical: bool = False
 
 
-class _Recorder(PDFPageAggregator):
+class _Recorder(FastAggregator):
     def __init__(self, rsrcmgr: PDFResourceManager) -> None:
         super().__init__(rsrcmgr, laparams=None)
         self.op = -1
@@ -222,6 +223,21 @@ def read_pages(path: Path, wanted: dict[int, int]) -> Iterator[tuple[int, PageRe
     """Read the pages in ``wanted`` (0-based index -> page object number) in page order. Yields
     the page, or the reason it could not be read. A file pdfminer cannot open at all ends the
     iteration early: the caller treats the pages not yielded as unreadable."""
+    spent = 0
+    for index, got in _pages.read(_read, path, wanted):
+        if spent >= MAX_CHARS_PER_DOCUMENT and got != _OTHER_PAGE:
+            yield index, _TOO_MUCH
+            continue
+        if isinstance(got, PageRead):
+            spent += len(got.chars)
+        yield index, got
+
+
+_OTHER_PAGE = "the page does not match what the text reader found"
+_TOO_MUCH = "too much content"
+
+
+def _read(path: Path, wanted: dict[int, int]) -> Iterator[tuple[int, PageRead | str]]:
     if not wanted:
         return
     rsrc = PDFResourceManager()
@@ -237,10 +253,10 @@ def read_pages(path: Path, wanted: dict[int, int]) -> Iterator[tuple[int, PageRe
                 if index not in wanted:
                     continue
                 if wanted[index] != page.pageid:
-                    yield index, "the page does not match what the text reader found"
+                    yield index, _OTHER_PAGE
                     continue
                 if spent >= MAX_CHARS_PER_DOCUMENT:
-                    yield index, "too much content"
+                    yield index, _TOO_MUCH
                     continue
                 device.read = PageRead([])
                 device.op = -1
@@ -252,7 +268,7 @@ def read_pages(path: Path, wanted: dict[int, int]) -> Iterator[tuple[int, PageRe
                     if len(mb) != 4:
                         raise ValueError("mediabox")
                 except TooMuchText:
-                    yield index, "too much content"
+                    yield index, _TOO_MUCH
                     continue
                 except Exception:
                     yield index, "the page text could not be read"

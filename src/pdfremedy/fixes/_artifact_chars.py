@@ -13,13 +13,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pdfminer.converter import PDFPageAggregator
 from pdfminer.layout import LTChar
 from pdfminer.pdfinterp import PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfminer.psparser import PSLiteral
 
+from pdfremedy.fixes import _pages
 from pdfremedy.fixes._artifact_shapes import over
+from pdfremedy.fixes._fastdevice import FastAggregator
 from pdfremedy.fixes._fasttokens import FastInterpreter
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
 
@@ -53,7 +54,7 @@ class TooMuchText(Exception):
     """The page, or the document, has more characters than the pass will look at."""
 
 
-class _Recorder(PDFPageAggregator):
+class _Recorder(FastAggregator):
     def __init__(self, rsrcmgr: PDFResourceManager) -> None:
         super().__init__(rsrcmgr, laparams=None)
         self.spent = 0  # characters of the pages already read
@@ -189,6 +190,17 @@ def read_chars(path: Path, pages: dict[int, int]) -> dict[int, PageChars]:
 def iter_chars(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageChars]]:
     """Like :func:`read_chars`, one page at a time in page order, so a caller that is done with
     a page can let it go: a few thousand pages of characters take gigabytes."""
+    spent = 0
+    for index, got in _pages.read(_read, path, pages):
+        if spent >= MAX_CHARS_PER_DOCUMENT:
+            break  # the document's share is spent: the remaining pages stay unread
+        spent += got if isinstance(got, int) else len(got.centres)
+        if isinstance(got, PageChars) and spent <= MAX_CHARS_PER_DOCUMENT:
+            yield index, got
+
+
+def _read(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageChars | int]]:
+    """The characters of each page or, if it could not be read, how many were seen."""
     if not pages:
         return
     rsrc = PDFResourceManager()
@@ -203,12 +215,12 @@ def iter_chars(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageCha
                 if pages.get(index) != page.pageid:
                     continue
                 if device.spent + len(device.centres) >= MAX_CHARS_PER_DOCUMENT:
-                    break  # the document's share is spent: the remaining pages stay unread
+                    break
                 try:
                     interp.process_page(page)
                     mb = tuple(float(v) for v in page.mediabox)
                     if len(mb) != 4:
-                        continue
+                        raise ValueError("mediabox")
                     rotate = page.rotate if page.rotate in (90, 180, 270) else 0
                     order_ix = sorted(
                         range(len(device.centres)), key=lambda k: device.centres[k][0]
@@ -224,7 +236,8 @@ def iter_chars(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageCha
                         boxes,
                         blank,
                     )
-                except Exception:  # noqa: S112  (a page pdfminer cannot read stays unread)
+                except Exception:  # a page pdfminer cannot read stays unread
+                    yield index, len(device.centres)
                     continue
                 yield index, chars
     except Exception:  # noqa: S110  (a file pdfminer cannot read: keep what we have)
