@@ -20,11 +20,13 @@ import pickle
 import shutil
 import signal
 import stat
+import sys
 import tempfile
 import threading
 import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
+from multiprocessing import resource_tracker
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
 from pathlib import Path
@@ -204,6 +206,19 @@ def _signals_exit() -> Iterator[None]:
                 signal.signal(num, handler)
 
 
+def _start_tracker() -> None:
+    """Start Python's resource tracker without its warning. It frees what the helpers of a
+    child that was stopped leave behind (``fixes._pages``), and says so on stderr."""
+    if os.name != "posix":
+        return  # there is none
+    quiet = "ignore:resource_tracker"
+    sys.warnoptions.append(quiet)  # it gets the options of this process when it starts
+    try:
+        resource_tracker.ensure_running()
+    finally:
+        sys.warnoptions.remove(quiet)
+
+
 def _stop(proc: BaseProcess) -> None:
     if proc.is_alive():
         proc.terminate()
@@ -267,6 +282,7 @@ class Worker:
             self._discard()
         if self._proc is None or self._conn is None or self._tasks_out is None:
             ctx = multiprocessing.get_context("spawn")
+            _start_tracker()
             # Two one-way pipes (a duplex one is a socket on Linux and macOS).
             task_recv, task_send = ctx.Pipe(duplex=False)
             reply_recv, reply_send = ctx.Pipe(duplex=False)

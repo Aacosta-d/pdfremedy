@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import multiprocessing
 import os
-from collections.abc import Iterator
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -207,3 +210,46 @@ def test_helpers_are_gone_after_the_block() -> None:
         list(_pages.read(_numbers, Path("x"), WANTED))
         assert {p.pid for p in multiprocessing.active_children()} - before
     assert not {p.pid for p in multiprocessing.active_children()} - before
+
+
+def _waits(source: Path, wanted: dict[int, Any]) -> Iterator[tuple[int, Any]]:
+    (source / str(os.getpid())).touch()
+    time.sleep(60)
+    yield from _numbers(source, wanted)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="asks for a process by its number")
+def test_helpers_end_when_the_process_that_started_them_is_killed(tmp_path: Path) -> None:
+    script = (
+        "from pathlib import Path\n"
+        "from pdfremedy.fixes import _pages\n"
+        "import test_pages\n"
+        "if __name__ == '__main__':\n"
+        "    with _pages.helpers(2):\n"
+        f"        list(_pages.read(test_pages._waits, Path({str(tmp_path)!r}), test_pages.WANTED))\n"
+    )
+    main = tmp_path / "main.py"
+    main.write_text(script)
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).parent)}
+    proc = subprocess.Popen([sys.executable, str(main)], env=env, stderr=subprocess.DEVNULL)
+
+    def until(true: Callable[[], bool]) -> bool:
+        end = time.monotonic() + 30
+        while not true() and time.monotonic() < end:
+            time.sleep(0.1)
+        return true()
+
+    def alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    try:
+        assert until(lambda: len([p for p in tmp_path.iterdir() if p.name.isdigit()]) == 2)
+        pids = [int(p.name) for p in tmp_path.iterdir() if p.name.isdigit()]
+    finally:
+        proc.kill()
+        proc.wait()
+    assert until(lambda: not any(alive(pid) for pid in pids))
