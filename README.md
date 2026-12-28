@@ -6,7 +6,7 @@ what can be decided without guessing, and asks a person about the rest in a form
 It targets PDF/UA-1, the ISO standard for accessible PDF. There is no AI and no upload: your files
 stay on your computer.
 
-**91 of 333 real PDFs from 41 US public universities pass every automated PDF/UA-1 check after
+**92 of 333 real PDFs from 41 US public universities pass every automated PDF/UA-1 check after
 `pdfremedy fix` (with veraPDF installed). Before, 2 did.** No text changed or moved out of place. In
 files that did not include their fonts, letter shapes can change slightly.
 
@@ -86,10 +86,10 @@ Run on 333 PDFs with no options given and no answers from a person:
 
 | PDFs | Before | After |
 |---|---|---|
-| **Pass every automated PDF/UA-1 check** | **2** | **91** |
+| **Pass every automated PDF/UA-1 check** | **2** | **92** |
 | Links with no description | 170 | 9 |
 | Text in an unknown language | 71 | 9 |
-| No title in the form the standard asks for | 160 | 81 |
+| No title in the form the standard asks for | 160 | 80 |
 | Content neither tagged nor marked as decoration | 218 | 109 |
 | Font lists (`CIDSet`) that do not match the font | 159 | 0 |
 | Table headers with no scope | 22 | 14 |
@@ -98,11 +98,13 @@ Run on 333 PDFs with no options given and no answers from a person:
 | Form fields missing from the reading order | 25 | 19 |
 | Form fields with no name | 22 | 14 |
 
-302 of the 333 files improved. In no file did the look, the text or the tag structure get worse, and
+303 of the 333 files improved. In no file did the look, the text or the tag structure get worse, and
 no rule failed more often. The look is compared pixel by pixel; where fonts were added, with the
-original plus only those fonts. 72 more files are held back only by a title, picture descriptions
-or field names, which is what the form asks for. The rest mostly need tags, or table and heading repairs that
-pdfremedy does not do.
+original plus only those fonts.
+
+In a test that answered every question of the form, 78 more files passed, 170 in all. It used filler
+text and only files of up to 150 pages, so it shows what the checks accept, not how good the answers
+are. The rest mostly need tags, or table and heading repairs that pdfremedy does not do.
 
 Counting every failed check, the drop is 43.0% without the unknown-language rule, and 27.0% if the
 five longest files are left out too. With that rule it is 90.8%, but one file accounts for 40% of
