@@ -242,7 +242,7 @@ impl Answers {
         })
     }
 
-    /// The hashes of the files that have at least one answer.
+    /// The hashes of the files that have at least one answer, or one that is taken back.
     pub fn answered(&self) -> HashSet<&str> {
         self.files
             .iter()
@@ -252,7 +252,7 @@ impl Answers {
                     || !f.figures.is_empty()
                     || !f.orders.is_empty()
                     || !f.fields.is_empty()
-                    || f.places.iter().any(|p| p.after.is_some())
+                    || !f.places.is_empty()
             })
             .map(|f| f.sha256.as_str())
             .collect()
@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(all.files[0].places[1].after.as_deref(), Some("7-0123abcd"));
         assert!(all.covers(&all.clone()));
         let back = parse(&file(&place(&a, "null"))).unwrap();
-        assert!(back.answered().is_empty() && !all.covers(&back));
+        assert!(back.answered().len() == 1 && !all.covers(&back));
         all.merge(&back);
         assert!(all.covers(&back) && all.files[0].places.len() == 1);
         for bad in [

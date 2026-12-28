@@ -703,6 +703,11 @@ impl State {
                         files: vec![file.clone()],
                         ..Answers::default()
                     });
+                    // and an answer that was taken back is no longer in it
+                    let applied = self.applied.files.iter_mut();
+                    for old in applied.filter(|f| f.sha256 == file.sha256) {
+                        old.places.clone_from(&file.places);
+                    }
                 }
             } else if event.name_taken {
                 // what has that name now is not ours
@@ -1284,6 +1289,28 @@ mod tests {
         run(&mut state, &["1"]);
         assert_eq!(state.before_discard(None), Ok(Step::Go));
         assert_eq!(state.close_requested(), Step::Go);
+    }
+
+    #[test]
+    fn an_answer_that_is_taken_back_leaves_the_copy() {
+        let (_dir, session, docs) = session(&["ask.pdf"]);
+        run(&mut session.lock(), &["1"]);
+        let hash = sha256_of(&docs.join("ask.pdf")).unwrap();
+        let text = |after: &str| {
+            format!(
+                r#"{{"schema_version":1,"files":[{{"sha256":"{hash}","name":"x","places":[{{"id":"{hash}","after":{after}}}]}}]}}"#
+            )
+        };
+        for (after, kept) in [(r#""1-0123abcd""#, 1), ("null", 0)] {
+            let started = session.apply(&text(after), |_| {}, |_, _| Ok(()));
+            assert_eq!(started, Ok(true));
+            let mut state = session.lock();
+            run(&mut state, &["1"]);
+            assert_eq!(state.answers.files[0].places.len(), kept);
+            assert_eq!(state.applied.files[0].places.len(), kept);
+            // the file still has another question
+            state.entries[0].result.as_mut().unwrap().needs_answers = true;
+        }
     }
 
     #[test]
