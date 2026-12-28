@@ -130,7 +130,7 @@ def _read_run(
             found = None
             with contextlib.suppress(Exception):
                 page = pdf.pages[index].obj
-                if _pages.contents_of(page) == contents:
+                if contents.data is None and _pages.contents_of(page) == contents:
                     found = reader.page(page)
             yield index, found
 
@@ -142,11 +142,11 @@ def _same_content(page: Any) -> tuple[Any, ...] | None:
     if contents is None or not is_dict(resources):
         return None
     if resources.objgen != (0, 0):
-        return (*contents[1:], resources.objgen)
+        return (*contents.streams, resources.objgen)
     parts = [get(resources, "/Properties"), get(resources, "/XObject")]
     if any(is_dict(p) and p.objgen == (0, 0) for p in parts):
         return None  # no telling whether the names mean the same
-    return (*contents[1:], *(p.objgen if is_dict(p) else None for p in parts))
+    return (*contents.streams, *(p.objgen if is_dict(p) else None for p in parts))
 
 
 def _painted(pdf: pikepdf.Pdf, ctx: Context) -> Iterator[tuple[int, dict[int, _Paints]]]:

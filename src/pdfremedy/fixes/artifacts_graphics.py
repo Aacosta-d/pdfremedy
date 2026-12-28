@@ -56,6 +56,7 @@ Everything else is left as it is and counted in the report.
 
 from __future__ import annotations
 
+import contextlib
 import zlib
 from collections import Counter
 from collections.abc import Iterator
@@ -165,11 +166,34 @@ def _rewrite(instructions: list[Any], decorative: list[Span]) -> bytes:
     return pikepdf.unparse_content_stream(out)
 
 
+def _rewrite_run(
+    source: Path, wanted: dict[int, tuple[_pages.Contents, list[Span]]]
+) -> Iterator[tuple[int, bytes | None]]:
+    """The new content of each page, compressed. None if it is up to the caller."""
+    with _pages.opened(source) as pdf:
+        for index, (contents, decorative) in wanted.items():
+            data = None
+            with contextlib.suppress(Exception):
+                content = _pages.content_now(pdf, index, contents)
+                if content is not None:
+                    data = _rewritten(content, decorative)
+            yield index, data
+
+
+def _rewritten(content: Any, decorative: list[Span]) -> bytes:
+    return compressed(_rewrite(list(pikepdf.parse_content_stream(content)), decorative))
+
+
+def compressed(data: bytes) -> bytes:
+    return zlib.compress(data, 9)
+
+
 def set_content(pdf: pikepdf.Pdf, index: int, data: bytes) -> None:
-    """Give page ``index`` one new compressed content stream."""
-    stream = pdf.make_stream(zlib.compress(data, 9))
+    """Give page ``index`` one new content stream, already :func:`compressed`."""
+    stream = pdf.make_stream(data)
     stream["/Filter"] = pikepdf.Name.FlateDecode
     pdf.pages[index].obj["/Contents"] = stream
+    _pages.wrote(stream)
 
 
 def _describe(
@@ -237,6 +261,7 @@ class ArtifactsGraphicsPass:
         changes: list[Note] = []
         rects_no_text = rects_untagged = patterns = through_text = near = 0
         rewritten: set[tuple[int, int]] = set()
+        written = self._written(pdf, ctx, pages)
         for p in pages:
             og = pdf.pages[p.index].obj.objgen
             if p.decorative and og in rewritten:
@@ -245,10 +270,7 @@ class ArtifactsGraphicsPass:
                 continue
             rewritten.add(og)
             if p.decorative:
-                # parsed again rather than kept from the analysis: holding every page's
-                # instructions at once takes gigabytes on a document of a few thousand pages
-                instructions = list(pikepdf.parse_content_stream(pdf.pages[p.index]))
-                set_content(pdf, p.index, _rewrite(instructions, p.decorative))
+                set_content(pdf, p.index, next(written)[1])
                 n = len(p.decorative)
                 changes.append(Note(f"Marked {n} decorative path(s) as artifacts.", p.index + 1))
             total.add(p.scan.counts)
@@ -266,6 +288,29 @@ class ArtifactsGraphicsPass:
             pending.append(Note(summary))
         pending.sort(key=lambda n: (n.page is None, n.page or 0))
         return PassResult(tuple(changes), tuple(pending), data=None if summary is None else data)
+
+    @staticmethod
+    def _written(
+        pdf: pikepdf.Pdf, ctx: Context, pages: list[PageAnalysis]
+    ) -> Iterator[tuple[int, bytes]]:
+        """The new content of each page that gets one, in page order.
+
+        Parsed again rather than kept from the analysis: holding every page's instructions at
+        once takes gigabytes on a document of a few thousand pages."""
+        todo: dict[int, list[Span]] = {}
+        seen: set[tuple[int, int]] = set()
+        for p in pages:
+            og = pdf.pages[p.index].obj.objgen
+            if p.decorative and og not in seen:
+                todo[p.index] = p.decorative
+            seen.add(og)
+        wanted: dict[int, tuple[_pages.Contents, list[Span]] | None] = {}
+        for index, spans in todo.items():
+            contents = _pages.contents_of(pdf.pages[index].obj)
+            wanted[index] = None if contents is None else (contents, spans)
+        return _pages.each(
+            _rewrite_run, ctx.source, wanted, lambda i: _rewritten(pdf.pages[i], todo[i])
+        )
 
 
 @dataclass(frozen=True)
@@ -323,11 +368,12 @@ def _scan_run(
             scan: PageScan | None = None
             try:
                 page = pdf.pages[index]
-                if _pages.contents_of(page.obj) != contents:
+                content = _pages.content_now(pdf, index, contents)
+                if content is None:
                     yield index, None
                     continue
                 resources = inherited(page.obj, "/Resources")
-                instructions = list(pikepdf.parse_content_stream(page))
+                instructions = list(pikepdf.parse_content_stream(content))
                 scan = scan_page(instructions, resources, budget, memo, pairs, strict=True)
             except ScanLimit:
                 pass

@@ -8,8 +8,9 @@ character (in pdfminer's page space) and whether a tagged or artifact sequence e
 from __future__ import annotations
 
 import bisect
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +111,25 @@ class PageChars:
     blank: list[bool] = field(default_factory=lambda: [])
     """Whether each character is white space, in the same order as ``centres``."""
 
+    @cached_property
+    def _rows(self) -> tuple[list[float], list[int], float]:
+        """The characters by height: the ``y`` of each centre, its place in ``centres``, and
+        the height of the tallest character."""
+        order = sorted(range(len(self.centres)), key=lambda k: self.centres[k][1])
+        tallest = max((b[3] - b[1] for b in self.boxes), default=0.0)
+        return [self.centres[k][1] for k in order], order, tallest
+
+    def _between(self, lo: int, hi: int, y0: float, y1: float) -> Iterable[int]:
+        """The characters from ``lo`` to ``hi`` whose centre is between ``y0`` and ``y1``, and
+        maybe others: a long line passes over many characters, few of them at its height."""
+        if hi - lo < 64:
+            return range(lo, hi)
+        ys, order, _ = self._rows
+        first, last = bisect.bisect_left(ys, y0), bisect.bisect_right(ys, y1)
+        if last - first >= hi - lo:
+            return range(lo, hi)
+        return [k for k in order[first:last] if lo <= k < hi]
+
     def through_text(self, user_rect: Rect, budget: list[int]) -> bool | None:
         """True if a horizontal line (``user_rect``, default user space) runs through the
         middle of text: a character whose box the line crosses between 30% and 70% of its
@@ -123,7 +143,8 @@ class PageChars:
         budget[0] -= hi - lo
         if budget[0] < 0:
             return None
-        for i in range(lo, hi):
+        near = self._rows[2] if hi - lo >= 64 else 0.0  # nothing it crosses is further
+        for i in self._between(lo, hi, y - near, y + near):
             bx0, by0, bx1, by1 = self.boxes[i]
             width, height = bx1 - bx0, by1 - by0
             if width <= 0 or height <= 0:
@@ -143,7 +164,9 @@ class PageChars:
         budget[0] -= hi - lo
         if budget[0] < 0:
             return None
-        return any(over((x0, y0, x1, y1), self.boxes[i]) for i in range(lo, hi))
+        near = self._rows[2] if hi - lo >= 64 else 0.0
+        found = self._between(lo, hi, y0 - near, y1 + near)
+        return any(over((x0, y0, x1, y1), self.boxes[i]) for i in found)
 
     def words(self, user_rect: Rect, budget: list[int]) -> tuple[int, int] | None:
         """``(characters that show something, untagged characters)`` with their centre inside
@@ -155,7 +178,7 @@ class PageChars:
         if budget[0] < 0:
             return None
         shown = untagged = 0
-        for i in range(lo, hi):
+        for i in self._between(lo, hi, y0, y1):
             _, cy, covered = self.centres[i]
             if y0 <= cy <= y1:
                 shown += bool(self.blank) and not self.blank[i]
@@ -172,7 +195,7 @@ class PageChars:
         if budget[0] < 0:
             return None
         total = untagged = 0
-        for i in range(lo, hi):
+        for i in self._between(lo, hi, y0, y1):
             _, cy, covered = self.centres[i]
             if y0 <= cy <= y1:
                 total += 1

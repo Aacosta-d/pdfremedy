@@ -7,7 +7,8 @@ and the results come back in the same order. The answer is the same as from one 
 
 A helper reads the file the run started with. A pass that asks about the content of a page as
 it is now sends :func:`contents_of` along, and the helper compares it with its own copy: a pass
-that writes content always gives the page a new stream.
+that writes content always gives the page a new stream. A new stream that :func:`wrote` was told
+about goes along too, so that the helper can read that instead.
 
 Only the child of ``isolated`` does this (:func:`helpers`): a new process runs the main module
 again, which a program that uses pdfremedy as a library may not expect. If the processes cannot
@@ -20,13 +21,15 @@ import contextlib
 import multiprocessing
 import os
 import threading
+import zlib
 from collections import deque
 from collections.abc import Callable, Generator, Iterator, Mapping
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import pikepdf
 from pdfminer.pdfpage import PDFPage
@@ -38,6 +41,7 @@ MAX_HELPERS = 4  # each one takes up to 250 MB
 RUN = 24  # pages read at a time by one process
 AHEAD = 2  # runs waiting for each process, so that results do not pile up in memory
 
+Asked = TypeVar("Asked")
 Reader = Callable[[Path, dict[int, Any]], Iterator[tuple[int, Any]]]
 
 
@@ -45,6 +49,7 @@ class _Helpers:
     def __init__(self, count: int) -> None:
         self.count = count
         self.pool: ProcessPoolExecutor | None = None
+        self.written: set[tuple[int, int]] = set()
 
     def start(self) -> ProcessPoolExecutor:
         if self.pool is None:
@@ -155,7 +160,20 @@ def opened(source: Path) -> Generator[pikepdf.Pdf]:
     yield file.pdf
 
 
-Contents = tuple[tuple[int, int], ...]
+@dataclass(frozen=True)
+class Contents:
+    """What tells the content of a page from what it was in the file."""
+
+    page: tuple[int, int]
+    streams: tuple[tuple[int, int], ...]
+    data: bytes | None = None
+    """The content itself, compressed, when a pass wrote it."""
+
+
+def wrote(stream: pikepdf.Stream) -> None:
+    """Remember that a pass made ``stream``, compressed with zlib, the content of a page."""
+    if _helpers is not None:
+        _helpers.written.add(stream.objgen)
 
 
 def contents_of(page: Any) -> Contents | None:
@@ -165,8 +183,24 @@ def contents_of(page: Any) -> Contents | None:
     streams = list(value) if isinstance(value, pikepdf.Array) else [value]
     if not all(isinstance(s, pikepdf.Stream) for s in streams):
         return None
-    ogs = (page.objgen, *(s.objgen for s in streams))
-    return None if (0, 0) in ogs else ogs
+    ogs = tuple(s.objgen for s in streams)
+    if (0, 0) in ogs or page.objgen == (0, 0):
+        return None
+    data = None
+    if _helpers is not None and len(ogs) == 1 and ogs[0] in _helpers.written:
+        data = streams[0].read_raw_bytes()
+    return Contents(page.objgen, ogs, data)
+
+
+def content_now(pdf: pikepdf.Pdf, index: int, contents: Contents) -> Any:
+    """In a helper: what to parse to read the page as it is now, or None if this copy of the
+    file does not have it."""
+    page = pdf.pages[index]
+    if page.obj.objgen != contents.page:
+        return None
+    if contents.data is not None:
+        return pikepdf.Stream(pdf, zlib.decompress(contents.data))
+    return page if contents_of(page.obj) == contents else None
 
 
 def in_parallel(count: int) -> bool:
@@ -217,3 +251,19 @@ def read(reader: Reader, source: Path, wanted: Mapping[int, Any]) -> Iterator[tu
         for _, future in waiting:
             if future is not None:
                 future.cancel()
+
+
+def each(
+    reader: Reader, source: Path, wanted: Mapping[int, Asked | None], here: Callable[[int], Any]
+) -> Iterator[tuple[int, Any]]:
+    """``(index, result)`` for every page in ``wanted``, in page order: what a helper found or,
+    if there is none, ``here(index)``. A helper is not asked about a page that maps to None."""
+    asked = {index: what for index, what in wanted.items() if what is not None}
+    found = read(reader, source, asked) if in_parallel(len(asked)) else iter(())
+    ahead = next(found, None)
+    for index in sorted(wanted):
+        result = None
+        if ahead is not None and ahead[0] == index:
+            result = ahead[1]
+            ahead = next(found, None)
+        yield index, here(index) if result is None else result

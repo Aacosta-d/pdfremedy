@@ -10,7 +10,7 @@ no pass that reads text looks at them. Like ``_fasttokens``, this does not patch
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, cast
 
 from pdfminer.converter import PDFLayoutAnalyzer, PDFPageAggregator, TextConverter
 from pdfminer.layout import LTChar
@@ -117,7 +117,7 @@ class FastText(PDFLayoutAnalyzer):
             try:
                 text = font.to_unichr(cid)
                 if not isinstance(text, str):
-                    raise AssertionError(str(type(text)))
+                    raise AssertionError(str(type(cast(object, text))))
             except PDFUnicodeNotDefined:
                 text = self.handle_undefined_char(font, cid)
             code = known.codes[cid] = (text, font.char_width(cid))
@@ -153,7 +153,7 @@ class FastText(PDFLayoutAnalyzer):
             return super().render_char(
                 matrix, font, fontsize, scaling, rise, cid, ncs, graphicstate
             )
-        item: Any = _new(LTChar)  # pyright: ignore[reportUnknownArgumentType]
+        item: Any = _new(cast("type[Any]", LTChar))
         item._text = text
         item.matrix = matrix
         item.fontname = known.name

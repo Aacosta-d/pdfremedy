@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
+from pdfremedy.fixes import _pages
 from pdfremedy.fixes._artifact_scan import (
     FRAME_MIN,
     MAX_DOCUMENT_OPERATORS,
@@ -29,7 +33,7 @@ from pdfremedy.fixes._structtree import (
 )
 from pdfremedy.fixes._table_rules import scan_paths
 from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
-from pdfremedy.fixes.artifacts_graphics import set_content
+from pdfremedy.fixes.artifacts_graphics import compressed, set_content
 from pdfremedy.fixes.table_scope import Known, inherited_page
 
 _CELLS = ("/TH", "/TD")
@@ -141,7 +145,6 @@ def _read(root: Any, roles: dict[str, str], index: dict[tuple[int, int], int]) -
 
 @dataclass
 class _Page:
-    instructions: list[Any]
     opened: dict[int, list[int]]  # where each MCID begins
     good: set[int]  # the MCIDs whose sequence only draws table lines and shading
     why: dict[int, str]  # why the others do not
@@ -236,7 +239,56 @@ def _read_page(instructions: list[Any], resources: Any, budget: Budget) -> _Page
             why[target] = "it shows more than lines and shading"
     if stack:
         raise _Hold("the page content could not be read")
-    return _Page(instructions, opened, good, why)
+    return _Page(opened, good, why)
+
+
+def _read_run(
+    source: Path, wanted: dict[int, _pages.Contents]
+) -> Iterator[tuple[int, tuple[_Page | str, int] | None]]:
+    with _pages.opened(source) as pdf:
+        for number, contents in wanted.items():
+            found = None
+            with contextlib.suppress(Exception):
+                content = _pages.content_now(pdf, number, contents)
+                if content is not None:
+                    found = _read_content(content, pdf.pages[number], MAX_OPERATORS)
+            yield number, found
+
+
+def _read_content(content: Any, page: pikepdf.Page, allowed: int) -> tuple[_Page | str, int]:
+    """What the page holds, or why it cannot be read, and how many operators were read."""
+    budget = Budget(allowed)
+    found: _Page | str
+    try:
+        instructions = list(pikepdf.parse_content_stream(content))
+        found = _read_page(instructions, inherited(page.obj, "/Resources"), budget)
+    except ScanLimit:
+        found = "the page has too much content to read"
+    except Exception:
+        found = "the page content could not be read"
+    return found, allowed - max(budget.left, 0)
+
+
+def _write_run(
+    source: Path, wanted: dict[int, tuple[_pages.Contents, list[int]]]
+) -> Iterator[tuple[int, bytes | None]]:
+    with _pages.opened(source) as pdf:
+        for number, (contents, starts) in wanted.items():
+            data = None
+            with contextlib.suppress(Exception):
+                content = _pages.content_now(pdf, number, contents)
+                if content is not None:
+                    data = _written(content, starts)
+            yield number, data
+
+
+def _written(content: Any, starts: list[int]) -> bytes:
+    """The content with the sequences that begin at ``starts`` marked as decoration."""
+    instructions = list(pikepdf.parse_content_stream(content))
+    artifact = pikepdf.ContentStreamInstruction([pikepdf.Name.Artifact], pikepdf.Operator("BMC"))
+    for start in starts:
+        instructions[start] = artifact
+    return compressed(pikepdf.unparse_content_stream(instructions))
 
 
 def _slots(pdf: pikepdf.Pdf, root: Any) -> dict[int, Any]:
@@ -334,14 +386,16 @@ class RowGraphicsPass:
                 changed.setdefault(number, []).append(mcid)
                 slots[number][mcid] = None
             _remove(cand.row, cand.elem)
-        artifact = pikepdf.ContentStreamInstruction(
-            [pikepdf.Name.Artifact], pikepdf.Operator("BMC")
+        starts = {n: [pages[n].opened[m][0] for m in mcids] for n, mcids in changed.items()}
+        wanted: dict[int, tuple[_pages.Contents, list[int]] | None] = {}
+        for number, at in starts.items():
+            contents = _pages.contents_of(pdf.pages[number].obj)
+            wanted[number] = None if contents is None else (contents, at)
+        written = _pages.each(
+            _write_run, ctx.source, wanted, lambda n: _written(pdf.pages[n], starts[n])
         )
-        for number, mcids in sorted(changed.items()):
-            page = pages[number]
-            for mcid in mcids:
-                page.instructions[page.opened[mcid][0]] = artifact
-            set_content(pdf, number, pikepdf.unparse_content_stream(page.instructions))
+        for number, data in written:
+            set_content(pdf, number, data)
         return self._result(len(ready), tree.held)
 
     @staticmethod
@@ -352,22 +406,25 @@ class RowGraphicsPass:
         left = MAX_DOCUMENT_OPERATORS
         pages: dict[int, _Page] = {}
         failed: dict[int, str] = {}
+        asked: dict[int, _pages.Contents | None] = {}
         for number in sorted(wanted):
-            if left <= 0 or bounds.problem([number]) is not None:
+            if bounds.problem([number]) is not None:
                 failed[number] = "the page has too much content to read"
-                continue
-            allowed = min(MAX_OPERATORS, left)
-            budget = Budget(allowed)
-            try:
-                page = pdf.pages[number]
-                instructions = list(pikepdf.parse_content_stream(page))
-                resources = inherited(page.obj, "/Resources")
-                pages[number] = _read_page(instructions, resources, budget)
-            except ScanLimit:
-                failed[number] = "the page has too much content to read"
-            except Exception:
-                failed[number] = "the page content could not be read"
-            left -= allowed - max(budget.left, 0)
+            else:
+                asked[number] = _pages.contents_of(pdf.pages[number].obj)
+
+        def here(number: int) -> tuple[_Page | str, int]:
+            page = pdf.pages[number]
+            return _read_content(page, page, min(MAX_OPERATORS, left))
+
+        for number, (found, spent) in _pages.each(_read_run, ctx.source, asked, here):
+            if spent > left:  # the document did not have that much left
+                found, spent = "the page has too much content to read", left
+            left -= spent
+            if isinstance(found, str):
+                failed[number] = found
+            else:
+                pages[number] = found
         return pages, failed
 
     @staticmethod
