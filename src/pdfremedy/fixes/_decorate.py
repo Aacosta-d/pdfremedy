@@ -6,7 +6,7 @@ from __future__ import annotations
 import contextlib
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -134,20 +134,13 @@ def mcid_of(instr: Any, resources: Any) -> int | None:
     return plain_int(get(props, "/MCID"))
 
 
-@dataclass
-class Edit:
-    """What changes in the content of a page: indexes of instructions."""
-
-    artifacts: list[int] = field(default_factory=lambda: [])
-    """Where the sequences begin that become artifacts."""
-    dropped: set[int] = field(default_factory=lambda: set())
-
-
-def write_pages(pdf: pikepdf.Pdf, ctx: Context, edits: Mapping[int, Edit]) -> None:
-    wanted: dict[int, tuple[_pages.Contents, Edit] | None] = {}
-    for number, edit in edits.items():
+def write_pages(pdf: pikepdf.Pdf, ctx: Context, edits: Mapping[int, list[int]]) -> None:
+    """Turn the marked sequences that begin at the instructions ``edits`` lists for each page
+    into artifacts."""
+    wanted: dict[int, tuple[_pages.Contents, list[int]] | None] = {}
+    for number, starts in edits.items():
         contents = _pages.contents_of(pdf.pages[number].obj)
-        wanted[number] = None if contents is None else (contents, edit)
+        wanted[number] = None if contents is None else (contents, starts)
     written = _pages.each(
         _write_run, ctx.source, wanted, lambda n: _written(pdf.pages[n], edits[n])
     )
@@ -156,25 +149,23 @@ def write_pages(pdf: pikepdf.Pdf, ctx: Context, edits: Mapping[int, Edit]) -> No
 
 
 def _write_run(
-    source: Path, wanted: dict[int, tuple[_pages.Contents, Edit]]
+    source: Path, wanted: dict[int, tuple[_pages.Contents, list[int]]]
 ) -> Iterator[tuple[int, bytes | None]]:
     with _pages.opened(source) as pdf:
-        for number, (contents, edit) in wanted.items():
+        for number, (contents, starts) in wanted.items():
             data = None
             with contextlib.suppress(Exception):
                 content = _pages.content_now(pdf, number, contents)
                 if content is not None:
-                    data = _written(content, edit)
+                    data = _written(content, starts)
             yield number, data
 
 
-def _written(content: Any, edit: Edit) -> bytes:
+def _written(content: Any, starts: list[int]) -> bytes:
     instructions = list(pikepdf.parse_content_stream(content))
     artifact = pikepdf.ContentStreamInstruction([pikepdf.Name.Artifact], pikepdf.Operator("BMC"))
-    for start in edit.artifacts:
+    for start in starts:
         instructions[start] = artifact
-    if edit.dropped:
-        instructions = [x for i, x in enumerate(instructions) if i not in edit.dropped]
     return compressed(pikepdf.unparse_content_stream(instructions))
 
 

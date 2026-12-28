@@ -24,7 +24,6 @@ from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._decorate import (
     Candidate,
-    Edit,
     Hold,
     Tree,
     check_owner,
@@ -227,10 +226,10 @@ class RowGraphicsPass:
             except Hold as hold:
                 tree.held[str(hold)] += 1
 
-        edits: dict[int, Edit] = {}
+        edits: dict[int, list[int]] = {}
         for cand in ready:
             for number, mcid in cand.marks:
-                edits.setdefault(number, Edit()).artifacts.append(pages[number].opened[mcid][0])
+                edits.setdefault(number, []).append(pages[number].opened[mcid][0])
             remove(cand, slots)
         write_pages(pdf, ctx, edits)
         return self._result(len(ready), tree.held)

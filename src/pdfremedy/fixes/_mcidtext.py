@@ -41,6 +41,8 @@ class Glyph:
     text: str = ""
     size: float = 0.0
     """Font size, as ``_pdfminer`` measures it."""
+    artifact_mcid: int | None = None
+    """The MCID of the /Artifact sequence around it, which should have none."""
 
 
 class _Aggregator(FastAggregator):
@@ -52,7 +54,7 @@ class _Aggregator(FastAggregator):
         self.tags: list[tuple[bool, int | None]] = []
         self.figures = 0
         self.page_mcids: list[int | None] = []
-        self.page_artifact: list[bool] = []
+        self.page_artifact: list[tuple[bool, int | None]] = []
 
     def begin_tag(self, tag: PSLiteral, props: Any = None) -> None:
         mcid: int | None = None
@@ -77,16 +79,16 @@ class _Aggregator(FastAggregator):
     def render_char(self, *args: Any, **kwargs: Any) -> float:
         if self.figures == 0:
             found: int | None = None
-            in_artifact = False
+            around: tuple[bool, int | None] = (False, None)
             for artifact, mcid in reversed(self.tags):
                 if artifact:
-                    in_artifact = True
+                    around = (True, mcid)
                     break
                 if mcid is not None:
                     found = mcid
                     break
             self.page_mcids.append(found)
-            self.page_artifact.append(in_artifact)
+            self.page_artifact.append(around)
         return super().render_char(*args, **kwargs)
 
 
@@ -130,11 +132,11 @@ def _glyphs(agg: _Aggregator) -> list[Glyph]:
             raise RuntimeError("page layout too large")
         if isinstance(node, LTChar):
             mcid = None
-            artifact = False
+            artifact, own = False, None
             if at_page:
                 at_top += 1
                 mcid = next(top, None)
-                artifact = next(art, False)
+                artifact, own = next(art, (False, None))
             text = node.get_text()
             out.append(
                 Glyph(
@@ -146,6 +148,7 @@ def _glyphs(agg: _Aggregator) -> list[Glyph]:
                     artifact,
                     text,
                     float(node.size),
+                    own,
                 )
             )
         elif isinstance(node, LTFigure):

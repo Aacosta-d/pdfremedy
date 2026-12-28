@@ -4,18 +4,17 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
+from pdfremedy.fixes import _mcidtext
 from pdfremedy.fixes._bounds import Bounds, bounds_of
-from pdfremedy.fixes._content import Ref, ScanLimit, collect_references
+from pdfremedy.fixes._content import ScanLimit, collect_references
 from pdfremedy.fixes._decorate import (
     Candidate,
-    Edit,
     Hold,
     Tree,
     check_owner,
@@ -25,16 +24,19 @@ from pdfremedy.fixes._decorate import (
     slots_of,
     write_pages,
 )
-from pdfremedy.fixes._structtree import TreeUnreadable, plain_int, types_in
+from pdfremedy.fixes._structtree import TreeUnreadable, plain_int, read_number_tree, types_in
 from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
+from pdfremedy.fixes.artifacts_graphics import compressed
 
 MAX_INSTRUCTIONS = 2_000_000  # read for the whole document, about 10 seconds
 MAX_FORMS = 10_000
 
 _TEXT = frozenset({"Tj", "TJ", "'", '"'})
-_PATHS = frozenset("S s f F f* B B* b b* sh".split())  # noqa: SIM905
-# what may stand beside a form in its wrapper: nothing that shows anything
-_SILENT = frozenset("q Q cm gs w J j M d ri i re W W* n".split())  # noqa: SIM905
+
+_UNREAD = (
+    "The background of the page holds text, and a screen reader does not read it. If it says "
+    "something that is nowhere else, add it to the text of the document."
+)
 
 Og = tuple[int, int]
 
@@ -45,26 +47,21 @@ class _Sequence:
     artifact: bool
     mcid: int | None
     depth: int
-    end: int = -1
-    text: bool = False
-    form: bool = False
+    tagged_outside: bool
     tagged_inside: bool = False
-    tagged_outside: bool = False
-    silent: bool = True
-    """It draws nothing but forms."""
+    text: bool = False
     forms: list[str] = field(default_factory=lambda: [])
 
 
 def _sequences(instructions: list[Any], resources: Any) -> list[_Sequence]:
     """The marked sequences of a page. Raises :class:`Hold` if they do not pair up."""
-    out: list[_Sequence] = []
+    outside = _Sequence(-1, False, None, 0, False)  # what is in no sequence
+    out: list[_Sequence] = [outside]
     stack: list[_Sequence] = []
     objects = get(resources, "/XObject")
     for i, instr in enumerate(instructions):
-        if not isinstance(instr, pikepdf.ContentStreamInstruction):  # an inline image
-            for seq in stack:
-                seq.silent = False
-            continue
+        if not isinstance(instr, pikepdf.ContentStreamInstruction):
+            continue  # an inline image
         op = str(instr.operator)
         if op in ("BMC", "BDC"):
             mcid = mcid_of(instr, resources)
@@ -73,28 +70,25 @@ def _sequences(instructions: list[Any], resources: Any) -> list[_Sequence]:
                 bool(instr.operands) and instr.operands[0] == pikepdf.Name.Artifact,
                 mcid,
                 len(stack),
-                tagged_outside=any(s.mcid is not None for s in stack),
+                any(s.mcid is not None for s in stack),
             )
             for outer in stack:
-                outer.silent = False
                 outer.tagged_inside |= mcid is not None
             stack.append(seq)
             out.append(seq)
         elif op == "EMC":
             if not stack:
                 raise Hold("the page content could not be read")
-            stack.pop().end = i
-        elif stack and op == "Do" and len(instr.operands) == 1:
+            stack.pop()
+        elif op == "Do" and len(instr.operands) == 1:
             name = str(instr.operands[0])
             image = get(get(objects, name), "/Subtype") == pikepdf.Name.Image
+            if not image:
+                for seq in stack or [outside]:
+                    seq.forms.append(name)
+        elif op in _TEXT:
             for seq in stack:
-                seq.form |= not image
-                seq.silent &= not image
-                seq.forms.append(name)
-        elif stack and op not in _SILENT:
-            for seq in stack:
-                seq.text |= op in _TEXT
-                seq.silent = False
+                seq.text = True
     if stack:
         raise Hold("the page content could not be read")
     return out
@@ -103,11 +97,13 @@ def _sequences(instructions: list[Any], resources: Any) -> list[_Sequence]:
 class _Pages:
     """The marked sequences of the pages asked about."""
 
-    def __init__(self, pdf: pikepdf.Pdf, bounds: Bounds) -> None:
+    def __init__(self, pdf: pikepdf.Pdf, ctx: Context, bounds: Bounds) -> None:
         self.pdf = pdf
+        self.source = ctx.source
         self.bounds = bounds
         self.left = MAX_INSTRUCTIONS
         self.known: dict[int, list[_Sequence] | str] = {}
+        self.glyphs: dict[int, _mcidtext.PageGlyphs | None] = {}
 
     def __getitem__(self, number: int) -> list[_Sequence]:
         if number not in self.known:
@@ -128,6 +124,34 @@ class _Pages:
         except Exception:
             return "the page content could not be read"
 
+    def only_spaces(self, number: int, mcid: int) -> bool:
+        """Whether the text of the sequence is known, and nothing but spaces."""
+        if number not in self.glyphs:
+            ask = {number: self.pdf.pages[number].obj.objgen[0]}
+            self.glyphs[number] = _mcidtext.extract(self.source, ask).get(number)
+        page = self.glyphs[number]
+        glyphs = [] if page is None else page.glyphs
+        text = [g.text for g in glyphs if mcid in (g.mcid, g.artifact_mcid)]
+        return bool(text) and not "".join(text).strip()
+
+    def form_shows_text(self, number: int, name: str) -> bool:
+        """Whether a form of the page holds text, tags or another form, or cannot be read."""
+        page = self.pdf.pages[number]
+        form = get(get(inherited(page.obj, "/Resources"), "/XObject"), name)
+        if not isinstance(form, pikepdf.Stream) or self.left <= 0:
+            return True
+        objects = get(get(form, "/Resources"), "/XObject")
+        try:
+            instructions = list(pikepdf.parse_content_stream(form, "Tj TJ ' \" BDC Do"))
+        except pikepdf.PdfError:
+            return True
+        self.left -= len(instructions)
+        return any(
+            str(operator) != "Do"
+            or get(get(objects, str(operands[0])), "/Subtype") != pikepdf.Name.Image
+            for operands, operator in instructions
+        )
+
 
 def _is_artifact(elem: Any) -> bool:
     return get(elem, "/S") == pikepdf.Name.Artifact
@@ -143,108 +167,119 @@ def _starts(cand: Candidate, tree: Tree, pages: _Pages, slots: dict[int, Any]) -
     out: list[Og] = []
     for mark in cand.marks:
         number, mcid = mark
-        found = [s for s in pages[number] if s.mcid == mcid]
-        if tree.uses[mark] != 1 or len(found) > 1:
+        if tree.uses[mark] != 1:
             raise Hold("its marked content is used more than once")
         check_owner(tree, slots, mark)
-        if not found:
-            continue  # the page has no such content
-        seq = found[0]
-        if seq.tagged_inside or seq.tagged_outside:
-            raise Hold("its marked content is mixed with other tagged content")
-        if seq.text:
-            raise Hold("it holds text")
-        if seq.form:
-            raise Hold("it draws a form, which may hold text")
-        out.append((number, seq.start))
+        # none if the page has no such content, more than one if it comes in pieces
+        for seq in pages[number]:
+            if seq.mcid != mcid:
+                continue
+            if seq.tagged_inside or seq.tagged_outside:
+                raise Hold("its marked content is mixed with other tagged content")
+            if seq.text and not pages.only_spaces(number, mcid):
+                raise Hold("it holds text")
+            if any(pages.form_shows_text(number, name) for name in seq.forms):
+                raise Hold("it draws a form that may hold text")
+            out.append((number, seq.start))
     return out
 
 
-def _tagged_mcids(form: Any) -> set[int]:
-    """The MCIDs in a form in which everything shown is tagged or an artifact, or nothing."""
-    resources = get(form, "/Resources")
-    objects = get(resources, "/XObject")
-    stack: list[bool] = []  # whether the sequence, or one around it, says what it is
-    mcids: set[int] = set()
-    tagged = [False]
-    for instr in pikepdf.parse_content_stream(form):
-        plain = isinstance(instr, pikepdf.ContentStreamInstruction)
-        op = str(instr.operator) if plain else "BI"
-        if op in ("BMC", "BDC"):
-            mcid = mcid_of(instr, resources)
-            artifact = bool(instr.operands) and instr.operands[0] == pikepdf.Name.Artifact
-            if (mcid is not None and (tagged[-1] or mcid in mcids)) or (artifact and tagged[-1]):
-                return set()  # mixed, the same fault once more
-            if mcid is not None:
-                mcids.add(mcid)
-            stack.append(mcid is not None or artifact or bool(stack and stack[-1]))
-            tagged.append(tagged[-1] or mcid is not None or artifact)
-        elif op == "EMC":
-            if not stack:
-                return set()
-            stack.pop()
-            tagged.pop()
-        elif op == "Do":
-            if get(get(objects, str(instr.operands[0])), "/Subtype") != pikepdf.Name.Image:
-                return set()
-            if not (stack and stack[-1]):
-                return set()
-        elif (op in _TEXT or op in _PATHS or op == "BI") and not (stack and stack[-1]):
-            return set()
-    return set() if stack else mcids
-
-
-class _Wrapped:
-    """Forms with tags of their own that a page draws inside an artifact."""
+class _Leftovers:
+    """Forms with tags that belong to nothing, drawn as decoration. A page that was turned into
+    the background of another one still has the numbers of its old document: they are the same
+    as numbers of the page, and no element lists them for the form."""
 
     def __init__(self, pdf: pikepdf.Pdf, bounds: Bounds) -> None:
         self.pdf = pdf
         self.bounds = bounds
-        self.refs: frozenset[Ref] | None = None
-
-    def pages(self) -> Iterator[tuple[int, dict[str, Any]]]:
-        """The pages that can draw a form with a key in the /ParentTree, and those forms."""
-        listed: dict[Og, dict[str, Any]] = {}
-        users: Counter[Og] = Counter()
-        found: list[tuple[int, dict[str, Any]]] = []
-        for number, page in enumerate(self.pdf.pages):
+        self.users: dict[Og, list[tuple[int, str]]] = {}  # the pages and names of each form
+        self.forms: dict[Og, Any] = {}
+        looked: dict[Og, list[tuple[str, Any]]] = {}
+        for number, page in enumerate(pdf.pages):
             objects = get(inherited(page.obj, "/Resources"), "/XObject")
             if not is_dict(objects):
                 continue
             og = objects.objgen
-            if og not in listed or og == (0, 0):
-                listed[og] = {
-                    str(name): form
+            if og not in looked or og == (0, 0):
+                looked[og] = [
+                    (str(name), form)
                     for name, form in objects.items()
                     if isinstance(form, pikepdf.Stream)
-                    and plain_int(get(form, "/StructParents")) is not None
                     and form.objgen != (0, 0)
-                }
-            forms = listed[og]
-            users.update({form.objgen for form in forms.values()})
-            if sum(users.values()) > MAX_FORMS:
-                return
-            if forms:
-                found.append((number, forms))
-        for number, forms in found:
-            alone = {name: form for name, form in forms.items() if users[form.objgen] == 1}
-            if alone:
-                yield number, alone
+                    and plain_int(get(form, "/StructParents")) is not None
+                ]
+            for name, form in looked[og]:
+                self.forms[form.objgen] = form
+                self.users.setdefault(form.objgen, []).append((number, name))
 
-    def read_out(self, number: int, form: Any) -> bool:
-        """Whether everything in ``form`` is tagged and the structure tree lists all of it."""
-        if self.bounds.problem([number]) is not None:
-            return False
-        try:
-            mcids = _tagged_mcids(form)
-            if not mcids:
-                return False
-            if self.refs is None:
-                self.refs = collect_references(self.pdf, inherit=True)
-        except (ScanLimit, pikepdf.PdfError, ValueError, TypeError):
-            return False
-        page = self.pdf.pages[number].obj.objgen
-        return all((page, form.objgen, mcid) in self.refs for mcid in mcids)
+    def clean(self, root: Any, pages: _Pages) -> list[tuple[int, bool]]:
+        """Take the tags out of such forms. Returns the first page of each form that changed
+        and whether the form shows text."""
+        done: list[tuple[int, bool]] = []
+        streams: set[Og | None] | None = None  # the forms the tree lists content of
+        entries: dict[int, Any] = {}
+        for og, form in list(self.forms.items())[:MAX_FORMS]:
+            users = self.users[og]
+            try:
+                if not all(self._decoration(pages[number], name) for number, name in users):
+                    continue
+                if self.bounds.problem([users[0][0]]) is not None:
+                    continue
+                if streams is None:
+                    found = collect_references(self.pdf, inherit=True)
+                    streams = {stream for _, stream, _ in found}
+                    entries = read_number_tree(get(root, "/ParentTree"))
+                if og in streams or not self._shares_key(form, users, entries):
+                    continue
+                data, text = _untagged(form)
+            except (Hold, ScanLimit, TreeUnreadable, pikepdf.PdfError, ValueError, TypeError):
+                continue
+            if data is None:
+                continue
+            form.write(compressed(data), filter=pikepdf.Name.FlateDecode)
+            del form.StructParents
+            done.append((users[0][0], text))
+        return done
+
+    @staticmethod
+    def _decoration(sequences: list[_Sequence], name: str) -> bool:
+        """Whether the page draws ``name``, and only as decoration."""
+        drawn = [s for s in sequences if name in s.forms]
+        outer = [s for s in drawn if s.depth == 0]
+        return (
+            bool(drawn)
+            and all(s.artifact and s.mcid is None for s in outer)
+            and all(s.mcid is None for s in drawn)
+        )
+
+    def _shares_key(self, form: Any, users: list[tuple[int, str]], entries: dict[int, Any]) -> bool:
+        """Whether the form's place in the /ParentTree is that of a page, or empty."""
+        key = plain_int(get(form, "/StructParents"))
+        if key not in entries:
+            return True
+        return any(
+            plain_int(get(page.obj, "/StructParents")) == key
+            for page in (self.pdf.pages[number] for number, _ in users)
+        )
+
+
+def _untagged(form: Any) -> tuple[bytes | None, bool]:
+    """The content of ``form`` with no MCID, or None if it has none, and whether it shows text."""
+    resources = get(form, "/Resources")
+    out: list[Any] = []
+    changed = text = False
+    for instr in pikepdf.parse_content_stream(form):
+        if (
+            isinstance(instr, pikepdf.ContentStreamInstruction)
+            and mcid_of(instr, resources) is not None
+        ):
+            tag = instr.operands[0]
+            out.append(pikepdf.ContentStreamInstruction([tag], pikepdf.Operator("BMC")))
+            changed = True
+        else:
+            text |= str(instr.operator) in _TEXT
+            out.append(instr)
+    return pikepdf.unparse_content_stream(out) if changed else None, text
 
 
 class ArtifactTagsPass:
@@ -255,9 +290,9 @@ class ArtifactTagsPass:
     its marked content shows no text, the content becomes a real ``/Artifact`` and the element
     is removed. With text, or a form that may hold some, it is left alone and reported.
 
-    A form whose content is all tagged, and listed in the structure tree, can be drawn inside
-    an ``/Artifact`` sequence. A screen reader follows the tree and reads it, so the sequence
-    around it is removed. If the form holds anything that is not tagged, nothing changes.
+    A form that pages draw only as decoration can still have tags inside, left over from
+    another document. When no element lists them for that form, they are taken out: a screen
+    reader has never read them. Text in such a form is reported, since nobody hears it.
 
     No drawing operator changes.
     """
@@ -270,19 +305,27 @@ class ArtifactTagsPass:
         if root is None:
             return PassResult()
         bounds = bounds_of(pdf, ctx)
-        pages = _Pages(pdf, bounds)
-        edits: dict[int, Edit] = {}
+        pages = _Pages(pdf, ctx, bounds)
+        edits: dict[int, list[int]] = {}
         changes: list[Note] = []
         pending: tuple[Note, ...] = ()
         if "/Artifact" in (types_in(root, ctx) or ()):
             pending = self._elements(pdf, root, pages, edits, changes)
-        self._forms(pdf, _Wrapped(pdf, bounds), pages, edits, changes)
         write_pages(pdf, ctx, edits)
+        cleaned = _Leftovers(pdf, bounds).clean(root, pages)
+        if cleaned:
+            changes.append(
+                Note(
+                    f"Removed tags that belong to nothing from {len(cleaned)} background "
+                    "drawing(s)."
+                )
+            )
+        pending += tuple(Note(_UNREAD, number + 1) for number, text in cleaned if text)
         return PassResult(tuple(changes), pending)
 
     @staticmethod
     def _elements(
-        pdf: pikepdf.Pdf, root: Any, pages: _Pages, edits: dict[int, Edit], changes: list[Note]
+        pdf: pikepdf.Pdf, root: Any, pages: _Pages, edits: dict[int, list[int]], changes: list[Note]
     ) -> tuple[Note, ...]:
         ogs = [page.obj.objgen for page in pdf.pages]
         times = Counter(ogs)
@@ -302,7 +345,7 @@ class ArtifactTagsPass:
                 tree.held[str(hold)] += 1
         for cand, starts in ready:
             for number, start in starts:
-                artifacts = edits.setdefault(number, Edit()).artifacts
+                artifacts = edits.setdefault(number, [])
                 if start not in artifacts:  # an Artifact can be inside another
                     artifacts.append(start)
             remove(cand, slots)
@@ -311,38 +354,6 @@ class ArtifactTagsPass:
                 Note(f"Marked {len(ready)} part(s) that the document calls decoration as such.")
             )
         return _held(tree.held)
-
-    @staticmethod
-    def _forms(
-        pdf: pikepdf.Pdf,
-        wrapped: _Wrapped,
-        pages: _Pages,
-        edits: dict[int, Edit],
-        changes: list[Note],
-    ) -> None:
-        del pdf
-        for number, forms in wrapped.pages():
-            try:
-                sequences = pages[number]
-            except Hold:
-                continue
-            for seq in sequences:
-                if (
-                    seq.artifact
-                    and seq.mcid is None
-                    and seq.depth == 0
-                    and seq.silent
-                    and seq.forms
-                    and len(set(seq.forms)) == len(seq.forms)
-                    and all(
-                        name in forms and wrapped.read_out(number, forms[name])
-                        for name in seq.forms
-                    )
-                ):
-                    edits.setdefault(number, Edit()).dropped |= {seq.start, seq.end}
-                    changes.append(
-                        Note("Took tagged content out of a part marked as decoration.", number + 1)
-                    )
 
 
 def _held(held: Counter[str]) -> tuple[Note, ...]:
