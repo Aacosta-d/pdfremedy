@@ -18,7 +18,7 @@ from pdfremedy.fixes._bounds import Bounds
 from pdfremedy.fixes._content import MAX_TREE_NODES, ScanLimit
 from pdfremedy.fixes._structtree import element_role, kids_of, plain_int, role_map
 from pdfremedy.fixes._tagwrite import name_of
-from pdfremedy.fixes._util import MAX_DEPTH, get, inherited, is_dict, struct_root
+from pdfremedy.fixes._util import MAX_DEPTH, OBJR, get, inherited, is_dict, struct_root
 
 Rect = tuple[float, float, float, float]
 
@@ -262,7 +262,7 @@ class _Walk:
             at = page
             if mcid is None and is_dict(item):
                 kind = get(item, "/Type")
-                if kind == pikepdf.Name.OBJR:
+                if kind == OBJR:
                     if here is not None:
                         here.plain = False
                     target = get(item, "/Obj")

@@ -153,7 +153,7 @@ class FastText(PDFLayoutAnalyzer):
             return super().render_char(
                 matrix, font, fontsize, scaling, rise, cid, ncs, graphicstate
             )
-        item: Any = _new(LTChar)
+        item: Any = _new(LTChar)  # pyright: ignore[reportUnknownArgumentType]
         item._text = text
         item.matrix = matrix
         item.fontname = known.name

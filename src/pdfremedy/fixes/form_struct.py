@@ -29,7 +29,7 @@ from pdfremedy.fixes._structtree import (
     refers_to,
     resolve_role,
 )
-from pdfremedy.fixes._util import MAX_DEPTH, get, inherited, is_dict, struct_root
+from pdfremedy.fixes._util import MAX_DEPTH, MCR, OBJR, get, inherited, is_dict, struct_root
 
 MAX_ANNOTS = 200_000  # per document
 MAX_CELL_NODES = 10_000
@@ -154,11 +154,11 @@ def _widgets(pdf: pikepdf.Pdf) -> dict[tuple[int, int], _Widget]:
 
 
 def _is_element(item: Any) -> bool:
-    return is_dict(item) and get(item, "/Type") not in (pikepdf.Name.OBJR, pikepdf.Name.MCR)
+    return is_dict(item) and get(item, "/Type") not in (OBJR, MCR)
 
 
 def _objr_target(item: Any) -> tuple[int, int] | None:
-    if not is_dict(item) or get(item, "/Type") != pikepdf.Name.OBJR:
+    if not is_dict(item) or get(item, "/Type") != OBJR:
         return None
     target = get(item, "/Obj")
     return target.objgen if is_dict(target) else None
@@ -261,7 +261,7 @@ def _marks(root: Any) -> Iterator[tuple[tuple[int, int] | None, int]]:
         item, page = stack.pop()
         nodes += 1
         mcid = plain_int(item)
-        if mcid is None and is_dict(item) and get(item, "/Type") == pikepdf.Name.MCR:
+        if mcid is None and is_dict(item) and get(item, "/Type") == MCR:
             pg = get(item, "/Pg")
             page = pg.objgen if is_dict(pg) and pg.objgen != (0, 0) else page
             mcid = None if get(item, "/Stm") is not None else plain_int(get(item, "/MCID"))
@@ -1286,14 +1286,12 @@ def _parts(form: Any) -> list[tuple[str, list[Any]]]:
     runs."""
     parts: list[tuple[str, list[Any]]] = []
     for item in kids_of(form):
-        if plain_int(item) is not None or (
-            is_dict(item) and get(item, "/Type") == pikepdf.Name.MCR
-        ):
+        if plain_int(item) is not None or (is_dict(item) and get(item, "/Type") == MCR):
             if parts and parts[-1][0] == _CONTENT:
                 parts[-1][1].append(item)
                 continue
             kind = _CONTENT
-        elif is_dict(item) and get(item, "/Type") == pikepdf.Name.OBJR:
+        elif is_dict(item) and get(item, "/Type") == OBJR:
             kind = _FIELD
         elif is_dict(item):
             kind = _ELEMENT

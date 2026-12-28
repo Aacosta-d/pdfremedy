@@ -14,7 +14,7 @@ from typing import Any
 import pikepdf
 
 from pdfremedy.fixes._content import MAX_TREE_NODES, ScanLimit
-from pdfremedy.fixes._util import MAX_DEPTH, get, is_dict
+from pdfremedy.fixes._util import MAX_DEPTH, MCR, OBJR, get, is_dict
 
 MAX_PARENT_NODES = 200_000
 MAX_PARENT_ENTRIES = 5_000_000
@@ -146,11 +146,21 @@ def kids_of(elem: Any) -> list[Any]:
     kids = get(elem, "/K")
     if kids is None:
         return []
-    return list(kids) if isinstance(kids, pikepdf.Array) else [kids]
+    return items_of(kids) if isinstance(kids, pikepdf.Array) else [kids]
+
+
+def items_of(array: Any) -> list[Any]:
+    """``list(array)``, five times sooner."""
+    return list(array.as_list())
+
+
+def is_element(kid: Any) -> bool:
+    """True for a kid of an element that is an element too, not a reference to content."""
+    return is_dict(kid) and get(kid, "/Type") not in (MCR, OBJR)
 
 
 def is_objr_for(item: Any, annot_og: tuple[int, int]) -> bool:
-    if not is_dict(item) or get(item, "/Type") != pikepdf.Name.OBJR:
+    if not is_dict(item) or get(item, "/Type") != OBJR:
         return False
     target = get(item, "/Obj")
     return is_dict(target) and target.objgen == annot_og
@@ -178,7 +188,7 @@ def find_objr_parents(root: Any, wanted: set[tuple[int, int]]) -> dict[tuple[int
             if not is_dict(item):
                 continue
             kind = get(item, "/Type")
-            if kind == pikepdf.Name.OBJR:
+            if kind == OBJR:
                 target = get(item, "/Obj")
                 if is_dict(target) and target.objgen in wanted:
                     found.setdefault(target.objgen, elem)

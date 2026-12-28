@@ -21,6 +21,7 @@ from pdfremedy.fixes._content import MAX_TREE_NODES, ScanLimit
 from pdfremedy.fixes._structtree import (
     TreeUnreadable,
     element_role,
+    is_element,
     kids_of,
     plain_int,
     read_number_tree,
@@ -29,7 +30,7 @@ from pdfremedy.fixes._structtree import (
 from pdfremedy.fixes._table_rules import scan_paths
 from pdfremedy.fixes._util import get, inherited, is_dict, struct_root
 from pdfremedy.fixes.artifacts_graphics import set_content
-from pdfremedy.fixes.table_scope import inherited_page
+from pdfremedy.fixes.table_scope import Known, inherited_page
 
 _CELLS = ("/TH", "/TD")
 # an element with one of these says something that would be lost, or can be referred to
@@ -59,10 +60,6 @@ class _Tree:
     held: Counter[str]
     uses: Counter[_Mark]  # how often the tree points at each marked content
     owners: dict[_Mark, tuple[int, int]]
-
-
-def _is_elem(kid: Any) -> bool:
-    return is_dict(kid) and get(kid, "/Type") not in (pikepdf.Name.MCR, pikepdf.Name.OBJR)
 
 
 def _mark(item: Any, page: Any, index: dict[tuple[int, int], int]) -> _Mark | None:
@@ -96,7 +93,7 @@ def _contents(elem: Any, index: dict[tuple[int, int], int]) -> list[_Mark]:
             raise _Hold("it is too large")
         page = inherited_page(node)
         for kid in kids:
-            if _is_elem(kid):
+            if is_element(kid):
                 stack.append(kid)
                 continue
             mark = _mark(kid, page, index)
@@ -110,6 +107,7 @@ def _read(root: Any, roles: dict[str, str], index: dict[tuple[int, int], int]) -
     tree = _Tree([], Counter(), Counter(), {})
     seen: set[tuple[int, int]] = set()
     stack: list[Any] = [root]
+    known: Known = {}
     budget = MAX_TREE_NODES
     while stack:
         elem = stack.pop()
@@ -118,11 +116,11 @@ def _read(root: Any, roles: dict[str, str], index: dict[tuple[int, int], int]) -
         if budget < 0:
             raise _Hold("the structure tree is too large")
         row = element_role(elem, roles) == "/TR"
-        page = inherited_page(elem)
+        page = inherited_page(elem, known)
         for kid in kids:
             if isinstance(kid, pikepdf.Array):
                 raise _Hold("the structure tree has a list inside a list")
-            if not _is_elem(kid):
+            if not is_element(kid):
                 mark = _mark(kid, page, index)
                 if mark is not None:
                     tree.uses[mark] += 1

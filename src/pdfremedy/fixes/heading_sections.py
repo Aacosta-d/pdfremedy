@@ -11,8 +11,8 @@ import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes._content import MAX_TREE_NODES
-from pdfremedy.fixes._structtree import element_role
-from pdfremedy.fixes._util import struct_root
+from pdfremedy.fixes._structtree import element_role, items_of
+from pdfremedy.fixes._util import MCR, OBJR, get, struct_root
 from pdfremedy.fixes.heading_levels import (
     check_namespaces,
     checked_role_map,
@@ -44,14 +44,11 @@ def _items(elem: Any) -> list[Any]:
     kids = elem.get("/K")
     if kids is None:
         return []
-    return list(kids) if isinstance(kids, pikepdf.Array) else [kids]
+    return items_of(kids) if isinstance(kids, pikepdf.Array) else [kids]
 
 
 def _is_elem(item: Any) -> bool:
-    return isinstance(item, pikepdf.Dictionary) and item.get("/Type") not in (
-        pikepdf.Name.MCR,
-        pikepdf.Name.OBJR,
-    )
+    return isinstance(item, pikepdf.Dictionary) and get(item, "/Type") not in (MCR, OBJR)
 
 
 def _wrapped(node: _Node) -> int | None:

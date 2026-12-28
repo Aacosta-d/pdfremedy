@@ -10,7 +10,7 @@ import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes._content import MAX_TREE_NODES
-from pdfremedy.fixes._structtree import element_role, kids_of, resolve_role, role_map
+from pdfremedy.fixes._structtree import element_role, is_element, kids_of, resolve_role, role_map
 from pdfremedy.fixes._util import get, is_dict, struct_root
 from pdfremedy.fixes.table_scope import inherited_page
 
@@ -44,10 +44,6 @@ class _Plan:
     tail: range  # to the end of the body
 
 
-def _is_elem(kid: Any) -> bool:
-    return is_dict(kid) and get(kid, "/Type") not in (pikepdf.Name.MCR, pikepdf.Name.OBJR)
-
-
 def _list_items(root: Any, roles: dict[str, str]) -> list[Any]:
     """Every LI element, in one bounded walk."""
     found: list[Any] = []
@@ -64,7 +60,7 @@ def _list_items(root: Any, roles: dict[str, str]) -> list[Any]:
         for kid in kids:
             if isinstance(kid, pikepdf.Array):
                 raise _Unreadable("the structure tree has a list inside a list")
-            if not _is_elem(kid):
+            if not is_element(kid):
                 continue
             if kid.objgen != (0, 0):
                 if kid.objgen in seen:
@@ -86,7 +82,7 @@ def _takes_page(elem: Any) -> bool:
             continue
         for kid in kids_of(node):
             budget -= 1
-            if _is_elem(kid):
+            if is_element(kid):
                 stack.append(kid)
             elif get(kid, "/Pg") is None:
                 return True
@@ -98,7 +94,7 @@ def _takes_page(elem: Any) -> bool:
 def _plan(item: Any, roles: dict[str, str]) -> _Plan | None:
     """What has to move in one LI; None if it holds no other element than Lbl and LBody."""
     kids = kids_of(item)
-    types = [element_role(kid, roles) if _is_elem(kid) else "" for kid in kids]
+    types = [element_role(kid, roles) if is_element(kid) else "" for kid in kids]
     others = [i for i, kind in enumerate(types) if kind not in ("", *_PARTS)]
     if not others:
         return None

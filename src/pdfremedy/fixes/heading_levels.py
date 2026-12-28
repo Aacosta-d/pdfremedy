@@ -14,8 +14,8 @@ from pdfremedy.fixes import _mcidtext
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import MAX_TREE_NODES
 from pdfremedy.fixes._heading import text_of
-from pdfremedy.fixes._structtree import MAX_ROLE_STEPS, MAX_ROLES, kids_of, plain_int
-from pdfremedy.fixes._util import get, is_dict, struct_root
+from pdfremedy.fixes._structtree import MAX_ROLE_STEPS, MAX_ROLES, items_of, kids_of, plain_int
+from pdfremedy.fixes._util import MCR, OBJR, get, is_dict, struct_root
 from pdfremedy.fixes.table_scope import inherited_page
 
 # The standard types of PDF 1.7, as veraPDF 1.30.4 lists them for PDF/UA-1.
@@ -122,7 +122,7 @@ def _headings(root: Any, roles: dict[str, str]) -> list[_Heading]:
             once(value)
             if len(value) > budget:
                 raise _Leave
-            items = list(value)
+            items = items_of(value)
             if any(isinstance(item, pikepdf.Array) for item in items):
                 raise _Leave
             return items
@@ -144,8 +144,8 @@ def _headings(root: Any, roles: dict[str, str]) -> list[_Heading]:
             continue
         if not isinstance(item, pikepdf.Dictionary):
             raise _Leave
-        kind = item.get("/Type")
-        if kind in (pikepdf.Name.MCR, pikepdf.Name.OBJR):
+        kind = item.get("/Type") if "/Type" in item else None
+        if kind in (MCR, OBJR):
             continue
         if kind is not None and kind != pikepdf.Name.StructElem:
             raise _Leave
@@ -188,7 +188,7 @@ def _content(elem: Any) -> list[tuple[Any, int]] | None:
             mcid, where = plain_int(item), page
             if is_dict(item):
                 kind = get(item, "/Type")
-                if kind == pikepdf.Name.OBJR:
+                if kind == OBJR:
                     continue  # an annotation draws no text of the page
                 if kind != pikepdf.Name.MCR:
                     stack.append((item, page))
