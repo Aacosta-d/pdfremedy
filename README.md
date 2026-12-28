@@ -6,7 +6,7 @@ what can be decided without guessing, and asks a person about the rest in a form
 It targets PDF/UA-1, the ISO standard for accessible PDF. There is no AI and no upload: your files
 stay on your computer.
 
-**92 of 333 real PDFs from 41 US public universities pass every automated PDF/UA-1 check after
+**93 of 333 real PDFs from 41 US public universities pass every automated PDF/UA-1 check after
 `pdfremedy fix` (with veraPDF installed). Before, 2 did.** No text changed or moved out of place. In
 files that did not include their fonts, letter shapes can change slightly.
 
@@ -58,7 +58,8 @@ pdfremedy fix reports/ -o fixed/ --recursive --answers answers.json
 
 The form asks for missing titles, for languages it could not detect, for a description of each
 picture that has none (you can also mark it as decoration), for the name of each form field that has
-none, and for the reading order of some untagged pages. You can leave questions empty.
+none, for the text a field is read after when the page does not show it, and for the reading order of
+some untagged pages. You can leave questions empty.
 `fixed/pdfremedy-report.html` then lists, file by file, what was fixed and what is left.
 
 ## What it fixes
@@ -70,6 +71,7 @@ none, and for the reading order of some untagged pages. You can leave questions 
 - Table headers that do not say whether they belong to a column or a row
 - Form fields missing from the reading order, when the page shows where they belong, and field names
   stored where a screen reader does not look
+- Footnotes without the identifier the standard asks for
 - List items and headings nested in a way the standard rejects
 - Lines, borders and shading that a screen reader would announce as content
 - Missing standard fonts (Helvetica, Arial, Times, Courier, ZapfDingbats), replaced by free ones
@@ -86,7 +88,7 @@ Run on 333 PDFs with no options given and no answers from a person:
 
 | PDFs | Before | After |
 |---|---|---|
-| **Pass every automated PDF/UA-1 check** | **2** | **92** |
+| **Pass every automated PDF/UA-1 check** | **2** | **93** |
 | Links with no description | 170 | 9 |
 | Text in an unknown language | 71 | 9 |
 | No title in the form the standard asks for | 160 | 80 |
@@ -102,11 +104,12 @@ Run on 333 PDFs with no options given and no answers from a person:
 no rule failed more often. The look is compared pixel by pixel; where fonts were added, with the
 original plus only those fonts.
 
-In a test that answered every question of the form, 78 more files passed, 170 in all. It used filler
+In a test of the version before this one, which passed 92, answering every question of the form made
+78 more files pass, 170 in all. It used filler
 text and only files of up to 150 pages, so it shows what the checks accept, not how good the answers
 are. The rest mostly need tags, or table and heading repairs that pdfremedy does not do.
 
-Counting every failed check, the drop is 43.0% without the unknown-language rule, and 27.0% if the
+Counting every failed check, the drop is 43.1% without the unknown-language rule, and 27.1% if the
 five longest files are left out too. With that rule it is 90.8%, but one file accounts for 40% of
 all failed checks. 11 of the 50 untagged PDFs that contain text get basic tags; the others are left
 alone because their reading order cannot be proven. In 7 of those the form can ask a person for it.

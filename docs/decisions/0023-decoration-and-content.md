@@ -16,7 +16,7 @@ For an element, the file has to be opened to find its page. Only the isolated ch
 
 Acrobat and Office write structure elements of type `Artifact`. In PDF 1.7 there is no such type. The name means nothing in the tree, and what the element lists counts as real content. Often the page marks the same content as `/Artifact` too, so the document says both things at once (7.1-1, 7.1-2, 7.1-5).
 
-A new pass, `artifact-tags`, looked at 11 files with 169 such elements. When the content shows no text, the author has already said what it is, so it becomes a real artifact and the element goes. It stays, and is reported, when it holds text that is not only spaces, a form with text or tags, a description, an identifier, or other tagged content. Four elements in the corpus hold text ("Pull the pin", in instructions for a fire extinguisher). Calling that decoration would hide it.
+A new pass, `artifact-tags`, found 208 such elements in 12 files and marked 176. When the content shows no text, the author has already said what it is, so it becomes a real artifact and the element goes. It stays, and is reported, when it holds text that is not only spaces, a form with text or tags, a description, an identifier, or other tagged content. 18 elements in the corpus hold text ("Pull the pin", in instructions for a fire extinguisher). Calling that decoration would hide it.
 
 ## Leftover tags in a background
 
@@ -29,6 +29,10 @@ These backgrounds hold a phone number and an address. veraPDF no longer finds an
 ## Footnotes
 
 PDF/UA-1 asks every `Note` for an `/ID` that no other element has (7.9-1). It is a name for programs, and no reader shows it. The pass `note-ids` adds `pdfremedy-note-1` and so on, and lists them in the `/IDTree`. An `/ID` that is there stays, even when two notes share it, because something may refer to it.
+
+## Results
+
+`bench/results/2026-12-28-39f7c02-all-declare.json`: 93 of 333 files pass (92 before). 22 outputs differ from the run before (`4dc8db2`), and no rule fails more often in any of them. No file fails 7.9-1 any more (10 before). 7.1-1 fails in 5 files (8 before), 7.1-2 in 5 (10 before) and 7.1-5 in 5 (7 before).
 
 ## Tables that stay irregular
 
