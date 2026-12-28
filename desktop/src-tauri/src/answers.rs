@@ -9,6 +9,8 @@ const MAX_BYTES: usize = 5 * 1024 * 1024;
 const MAX_FILES: usize = 10_000;
 const MAX_FIGURES: usize = 5_000;
 const MAX_FIELDS: usize = 1_000;
+const MAX_PLACES: usize = 1_000;
+const MAX_MCID: u32 = 100_000;
 // the limits of the engine (core/model.py)
 const MAX_ORDER_PAGES: usize = 10;
 const MAX_ORDER_BLOCKS: usize = 40;
@@ -35,6 +37,25 @@ pub struct FileAnswers {
     pub orders: Vec<Order>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<Field>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<Place>,
+}
+
+/// The text one form field is read after (ADR 0017).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    pub id: String,
+    pub after: u32,
+}
+
+/// True when `places` places each field once.
+fn valid_places(places: &[Place]) -> bool {
+    let mut seen = HashSet::new();
+    places.len() <= MAX_PLACES
+        && places
+            .iter()
+            .all(|p| is_hash(&p.id) && seen.insert(&p.id) && p.after <= MAX_MCID)
 }
 
 /// The name of one form field (ADR 0018).
@@ -135,7 +156,8 @@ impl Answers {
                         }
                 })
                 && valid_orders(&file.orders)
-                && valid_fields(&file.fields);
+                && valid_fields(&file.fields)
+                && valid_places(&file.places);
             if !ok {
                 return invalid();
             }
@@ -166,6 +188,9 @@ impl Answers {
             old.fields
                 .retain(|f| !new.fields.iter().any(|n| n.id == f.id));
             old.fields.extend(new.fields.iter().cloned());
+            old.places
+                .retain(|p| !new.places.iter().any(|n| n.id == p.id));
+            old.places.extend(new.places.iter().cloned());
         }
     }
 
@@ -196,6 +221,10 @@ impl Answers {
                     .fields
                     .iter()
                     .all(|f| mine.is_some_and(|m| m.fields.contains(f)))
+                && file
+                    .places
+                    .iter()
+                    .all(|p| mine.is_some_and(|m| m.places.contains(p)))
         })
     }
 
@@ -209,6 +238,7 @@ impl Answers {
                     || !f.figures.is_empty()
                     || !f.orders.is_empty()
                     || !f.fields.is_empty()
+                    || !f.places.is_empty()
             })
             .map(|f| f.sha256.as_str())
             .collect()
@@ -292,6 +322,32 @@ mod tests {
             field(&a, &"x".repeat(301)),
             format!("{},{}", field(&a, "x"), field(&a, "y")),
             format!(r#"{{"id":"{a}","name":"x","page":1}}"#),
+        ] {
+            assert!(parse(&file(&bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn where_a_field_is_read_is_an_answer() {
+        let (a, b) = (hash('a'), hash('b'));
+        let file = |places: &str| format!(r#"{{"sha256":"{a}","name":"x","places":[{places}]}}"#);
+        let place = |id: &str, after: &str| format!(r#"{{"id":"{id}","after":{after}}}"#);
+        let mut all = parse(&file(&place(&a, "0"))).unwrap();
+        assert_eq!(all.answered().len(), 1);
+        assert!(!Answers::default().covers(&all));
+        all.merge(&parse(&file(&place(&b, "3"))).unwrap());
+        all.merge(&parse(&file(&place(&a, "7"))).unwrap());
+        assert_eq!(all.files[0].places.len(), 2);
+        assert_eq!(all.files[0].places[1].after, 7);
+        assert!(all.covers(&all.clone()));
+        for bad in [
+            place("abc", "1"),
+            place(&a, "-1"),
+            place(&a, "true"),
+            place(&a, "1.5"),
+            place(&a, "100001"),
+            format!("{},{}", place(&a, "1"), place(&a, "2")),
+            format!(r#"{{"id":"{a}","after":1,"page":1}}"#),
         ] {
             assert!(parse(&file(&bad)).is_err(), "{bad}");
         }

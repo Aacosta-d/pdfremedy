@@ -219,3 +219,16 @@ def fingerprints(fields: list[Field]) -> list[str]:
         out.append(hashlib.sha256(f"{data}{seen[data]}".encode()).hexdigest())
         seen[data] += 1
     return out
+
+
+def place_ids(fields: list[Field]) -> list[tuple[Field, Widget, str]]:
+    """One id per widget, for the question where it is read: the field's fingerprint, or one
+    made from it for each widget of a field with several (radio buttons)."""
+    out: list[tuple[Field, Widget, str]] = []
+    for item, ident in zip(fields, fingerprints(fields), strict=True):
+        for n, widget in enumerate(item.widgets):
+            one = ident
+            if len(item.widgets) > 1:
+                one = hashlib.sha256(f"{ident}:{n}".encode()).hexdigest()
+            out.append((item, widget, one))
+    return out

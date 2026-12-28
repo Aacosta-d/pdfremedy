@@ -181,8 +181,17 @@
     move(q, li, value - 1, field);
   }
 
+  // The radio button chosen for where a field is read; "I do not know" has no value.
+  function chosen(q) {
+    return q.querySelector("input[type=radio]:checked");
+  }
+
   // What the person answered in one fieldset: {answer}, {bad: field} or {}.
   function read(q) {
+    if (q.dataset.type === "place") {
+      const radio = chosen(q);
+      return radio && radio.value !== "" ? { answer: { after: Number(radio.value) } } : {};
+    }
     if (q.dataset.type === "order") {
       if (!q.querySelector("input.confirm").checked) return {};
       return {
@@ -206,7 +215,7 @@
 
   // Show what the fieldset's state means: hidden parts, disabled field, error message.
   function refresh(q) {
-    if (q.dataset.type === "order") return read(q);
+    if (q.dataset.type === "order" || q.dataset.type === "place") return read(q);
     if (q.dataset.type === "lang") {
       q.querySelector(".other").hidden = q.querySelector("select").value !== "other";
     }
@@ -236,6 +245,9 @@
       } else if (q.dataset.type === "field") {
         file.fields = file.fields || [];
         file.fields.push({ id: q.dataset.id, name: answer.name });
+      } else if (q.dataset.type === "place") {
+        file.places = file.places || [];
+        file.places.push({ id: q.dataset.id, after: answer.after });
       } else if (q.dataset.type === "figure") {
         file.figures = file.figures || [];
         file.figures.push(Object.assign({ ids: q.dataset.ids.split(" ") }, answer));
@@ -285,6 +297,10 @@
     return Array.from(q.querySelectorAll("input, textarea, select"));
   }
 
+  function ticked(field) {
+    return field.type === "checkbox" || field.type === "radio";
+  }
+
   function tell(type) {
     window.parent.postMessage({ type: type, answers: build() }, "*");
   }
@@ -302,7 +318,7 @@
         continue;
       }
       draft[keyOf(q)] = fieldsOf(q).map(function (field) {
-        return field.type === "checkbox" ? field.checked : field.value;
+        return ticked(field) ? field.checked : field.value;
       });
     }
     try {
@@ -328,7 +344,7 @@
       }
       if (!Array.isArray(values)) continue;
       fieldsOf(q).forEach(function (field, i) {
-        if (field.type === "checkbox") field.checked = values[i] === true;
+        if (ticked(field)) field.checked = values[i] === true;
         else if (typeof values[i] === "string") field.value = values[i];
       });
     }
@@ -372,6 +388,9 @@
       for (const field of Array.isArray(file.fields) ? file.fields : []) {
         if (field && typeof field.name === "string") parts.push(["field", field]);
       }
+      for (const at of Array.isArray(file.places) ? file.places : []) {
+        if (at && Number.isInteger(at.after)) parts.push(["place", at]);
+      }
       for (const [type, value] of parts) {
         const found = section ? find(section, type, value) : [];
         if (!found.length) missed += 1;
@@ -383,6 +402,8 @@
             setLang(q, value);
           } else if (type === "field") {
             textField(q).value = value.name;
+          } else if (type === "place") {
+            choice(q, value.after).checked = true;
           } else if (type === "order") {
             arrange(q, value.order);
             q.querySelector("input.confirm").checked = true; // a saved answer was confirmed
@@ -396,11 +417,16 @@
     return [used.size, missed];
   }
 
+  function choice(q, after) {
+    return q.querySelector('input[type=radio][value="' + after + '"]');
+  }
+
   function find(section, type, value) {
     return Array.from(section.querySelectorAll("fieldset.question")).filter(function (q) {
       if (q.dataset.type !== type) return false;
       if (type === "order") return q.dataset.id === value.id && fits(q, value.order);
       if (type === "field") return q.dataset.id === value.id;
+      if (type === "place") return q.dataset.id === value.id && choice(q, value.after) !== null;
       if (type !== "figure") return true;
       return q.dataset.ids.split(" ").some(function (id) {
         return value.ids.includes(id);
@@ -518,6 +544,7 @@
   // The control that answers a question.
   function answerField(q) {
     if (q.dataset.type === "order") return q.querySelector("input.confirm");
+    if (q.dataset.type === "place") return chosen(q) || q.querySelector("input[type=radio]");
     if (q.dataset.type !== "lang") return textField(q);
     const select = q.querySelector("select");
     return select.value === "other" ? textField(q) : select;

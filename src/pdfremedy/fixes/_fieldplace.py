@@ -24,6 +24,15 @@ BELOW = 1.0  # a caption under the field is this close; further down it is the n
 COLUMN_GAP = 1.0  # a wider gap in a caption line starts the next column's caption
 OVERHANG = 0.5  # of the field's width: a caption reaching further out is not its own
 
+# why a field is held that a person can settle by saying which text it is read after
+SEVERAL_LINES = "it is beside several lines of text"
+NO_LINE_TEXT = "there is no text on its line to show where it is read"
+TOO_FAR = "the text on its line is too far away to be its label"
+FIELD_BETWEEN = "another field lies between it and the text beside it"
+SEVERAL_CAPTIONS = "more than one piece of text above or below it could be its caption"
+UNCLEAR_CAPTION = "the text above or below it is not clearly its caption"
+ROW_SIDES = "the fields of its row do not all have a caption on the same side"
+
 
 class Hold(Exception):
     """The page does not show where the field is read. The message says why."""
@@ -156,10 +165,10 @@ def locate(field: Rect, page: PageText, placed: Sequence[Rect]) -> Place:
 
     line = [g for g in level if not g.blank and g.box and same_line(g.box, field)]
     if not line:
-        raise Alone("there is no text on its line to show where it is read")
+        raise Alone(NO_LINE_TEXT)
     tallest = max(g.box[3] - g.box[1] for g in line if g.box)
     if field[3] - field[1] > 2 * tallest and _lines(line) > 1:
-        raise Hold("it is beside several lines of text")
+        raise Hold(SEVERAL_LINES)
     x, _ = _centre(field)
     left = max((g for g in line if g.cx < x), key=lambda g: g.box[2] if g.box else 0, default=None)
     right = min(
@@ -169,13 +178,13 @@ def locate(field: Rect, page: PageText, placed: Sequence[Rect]) -> Place:
     if left and right and _gap(left, field) > ADJACENT and _gap(right, field) <= ADJACENT:
         anchor = right
     if anchor is None:  # line is not empty, so one of the two is there
-        raise Alone("there is no text on its line to show where it is read")
+        raise Alone(NO_LINE_TEXT)
     gap = _gap(anchor, field)
     if gap > MAX_GAP or (gap > ADJACENT and _has_caption(page.glyphs, field, anchor.mcid)):
-        raise Alone("the text on its line is too far away to be its label")
+        raise Alone(TOO_FAR)
     low, high = sorted((anchor.cx, x))
     if any(fields_share_line(o, field) and low < _centre(o)[0] < high for o in placed):
-        raise Hold("another field lies between it and the text beside it")
+        raise Hold(FIELD_BETWEEN)
     if anchor.mcid is None:
         raise Hold("the text beside it is not tagged")
     mcids = frozenset((anchor.mcid,))
@@ -271,6 +280,49 @@ def in_reading_order(fields: dict[Any, Rect]) -> list[Any]:
         else:
             lines.append([key])
     return [key for line in lines for key in sorted(line, key=lambda k: fields[k][0])]
+
+
+# ---- the texts a person can choose from, when the page does not settle the place
+
+
+def _away(box: Rect, field: Rect) -> float:
+    dx = max(field[0] - box[2], box[0] - field[2], 0.0)
+    dy = max(field[1] - box[3], box[1] - field[3], 0.0)
+    return dx * dx + dy * dy
+
+
+def nearest(field: Rect, runs: dict[int, list[Glyph]]) -> list[int]:
+    """The MCIDs of the sequences with words, the one closest to the field first."""
+    found: list[tuple[float, int]] = []
+    for mcid, run in runs.items():
+        boxes = [g.box for g in run if g.box and not g.blank]
+        if boxes and any(c.isalnum() for g in run for c in g.text):
+            found.append((min(_away(b, field) for b in boxes), mcid))
+    return [mcid for _, mcid in sorted(found)]
+
+
+def words(run: Sequence[Glyph]) -> str:
+    """The text of a sequence, with a space where the page leaves a gap or starts a line."""
+    out: list[str] = []
+    last: Glyph | None = None
+    for g in run:
+        if last is not None and last.box and g.box:
+            height = max(last.box[3] - last.box[1], 1.0)
+            gap = g.box[0] - last.box[2]
+            if abs(g.cy - last.cy) > height / 2 or gap > 0.15 * height or gap < -height:
+                out.append(" ")
+        out.append(g.text)
+        last = g
+    return "".join(out)
+
+
+def side_of(field: Rect, run: Sequence[Glyph]) -> str:
+    """Where the sequence is, seen from the field: for two choices with the same text."""
+    boxes = [g.box for g in run if g.box and not g.blank]
+    box = min(boxes, key=lambda b: _away(b, field))
+    if same_line(box, field):
+        return "left of the field" if _centre(box)[0] < _centre(field)[0] else "right of the field"
+    return "above the field" if _centre(box)[1] > _centre(field)[1] else "below the field"
 
 
 # ---- a caption above or below the field
@@ -425,7 +477,7 @@ def captions(fields: dict[Any, Rect], glyphs: Sequence[Glyph]) -> dict[Any, Capt
         if not mcids:
             continue
         if len(mcids) > 1:
-            out[key] = Hold("more than one piece of text above or below it could be its caption")
+            out[key] = Hold(SEVERAL_CAPTIONS)
             continue
         (mcid,) = mcids
         if mcid is None:
@@ -439,7 +491,7 @@ def captions(fields: dict[Any, Rect], glyphs: Sequence[Glyph]) -> dict[Any, Capt
         if chunks:
             sides[key] = chunks
         else:
-            out[key] = Hold("the text above or below it is not clearly its caption")
+            out[key] = Hold(UNCLEAR_CAPTION)
 
     order = in_reading_order(fields)
     rows: list[list[Any]] = []
@@ -464,9 +516,7 @@ def captions(fields: dict[Any, Rect], glyphs: Sequence[Glyph]) -> dict[Any, Capt
             chosen.update(dict.fromkeys(row, common.pop()))
             continue
         reason = (
-            "it has text above and below, and either could be its caption"
-            if common
-            else "the fields of its row do not all have a caption on the same side"
+            "it has text above and below, and either could be its caption" if common else ROW_SIDES
         )
         for key in row:
             if key in sides:

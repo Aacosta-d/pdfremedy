@@ -176,6 +176,18 @@ In `answers.json` a file entry can hold:
 
 A name is at most 300 characters. `id` comes from the field's full name, its type and where its widgets are, so an answer for a field that changed is reported and not applied. A field left unanswered stays in the report and the file gets no PDF/UA identifier.
 
+### Where form fields are read
+
+`fix` leaves a field out of the structure tree when the page does not show which text is its label. `review` then asks "Which text comes just before this field when the page is read aloud?", with a picture of the field and up to 8 pieces of text from the page. "I do not know" writes no answer. Each button of a radio group is asked on its own. A file lists at most 1,000 such fields. Fields held for another reason, such as untagged text under them, are not asked.
+
+In `answers.json` a file entry can hold:
+
+```json
+"places": [{"id": "<64 hexadecimal characters>", "after": 14}]
+```
+
+`after` is the number of the marked content that the field is read after, as the question offered it. An answer that does not fit the file any more is reported and not applied. See [ADR 0017](decisions/0017-form-structure.md).
+
 ### Reading order
 
 Reading order is the order in which a screen reader reads the blocks of text on a page. `tag-basic` refuses a page when it cannot show that the order in the file is right. When that is the only thing wrong, `review` shows the page with numbered blocks and the same blocks as a list. The number of each block is drawn beside it on the page. Move the blocks until the list reads like the page, then tick "I checked this order against the page". Without the tick nothing is saved for that page.

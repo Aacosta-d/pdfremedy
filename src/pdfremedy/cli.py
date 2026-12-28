@@ -822,7 +822,8 @@ def _review_one(
     options = Options(
         lang=lang or previous.lang,
         title=previous.title,
-        answers=previous if previous.orders else None,  # so that tag-basic follows them
+        # so that tag-basic follows the orders; places are asked again, so none is applied
+        answers=replace(previous, places=()) if previous.orders else None,
         ask_order=True,
     )
     crashed = False
@@ -861,6 +862,7 @@ def _review_one(
         figures=found.figures,
         orders=found.orders,
         fields=found.fields,
+        places=found.places,
         notes=notes,
         previous=previous,
     )
@@ -1013,6 +1015,7 @@ def review(
             made.orders, left = review_html.within_budget_orders(made.orders, left)
             made.figures, left = review_html.within_budget(made.figures, left)
             made.fields, left = review_html.within_budget_fields(made.fields, left)
+            made.places, left = review_html.within_budget_fields(made.places, left)
             files.append(made)
             if made.questions or made.notes:
                 code = max(code, EXIT_REMAINS)

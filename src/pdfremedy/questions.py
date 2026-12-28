@@ -13,7 +13,7 @@ from typing import ClassVar
 import pikepdf
 
 from pdfremedy.answers import MAX_FIELDS, MAX_FIGURES
-from pdfremedy.core.model import Context, PassResult
+from pdfremedy.core.model import MAX_PLACES, Context, PassResult
 from pdfremedy.fixes import _fieldlabels, _fields, _figtext, _heading, _loose, _pdfminer, _title
 from pdfremedy.fixes._bounds import Bounds, bounds_of
 from pdfremedy.fixes._content import ScanLimit
@@ -22,6 +22,7 @@ from pdfremedy.fixes._linktext import annotation_rect, to_layout_space
 from pdfremedy.fixes._tagplan_ask import OrderQuestion
 from pdfremedy.fixes._util import get, inherited
 from pdfremedy.fixes.field_names import plan
+from pdfremedy.fixes.form_struct import PLACE_ASKS, Ask
 from pdfremedy.fixes.lang import existing_lang
 from pdfremedy.fixes.tag_basic import ORDER_QUESTIONS
 from pdfremedy.fixes.title import DOUBT
@@ -93,6 +94,22 @@ class FieldQuestion:
 
 
 @dataclass(frozen=True)
+class PlaceQuestion:
+    """Which text a field is read after, when the page does not show it."""
+
+    id: str
+    page: int
+    kind: str
+    where: str
+    choices: tuple[tuple[int, str], ...]
+    """(MCID, text) in reading order."""
+    png: bytes | None = None
+    boxes: tuple[Rect, ...] = ()
+    """The widget in the picture, as fractions of it, y down."""
+    missing: str | None = None
+
+
+@dataclass(frozen=True)
 class Questions:
     has_lang: bool
     suggestion: str | None
@@ -101,6 +118,7 @@ class Questions:
     orders: tuple[OrderQuestion, ...] = ()
     title_doubt: _title.Doubt | None = None
     fields: tuple[FieldQuestion, ...] = ()
+    places: tuple[PlaceQuestion, ...] = ()
 
 
 def _suggestion(pdf: pikepdf.Pdf, ctx: Context) -> str | None:
@@ -497,6 +515,79 @@ def _crop(shown: _Shown, rects: list[Rect]) -> tuple[bytes, tuple[Rect, ...]] | 
     return data, boxes
 
 
+class _Pictures:
+    """The cut-outs with a field outlined, within the limits on pages, pictures and bytes."""
+
+    def __init__(self, pdf: pikepdf.Pdf, ctx: Context, fields: list[_fields.Field]) -> None:
+        try:
+            self.renderer = (
+                Renderer(pdf, bounds_of(pdf, ctx), forms=True) if ctx.options.pictures else None
+            )
+        except Exception:
+            self.renderer = None
+        self.pages = _Pages(self.renderer, fields)
+        self.drawn = self.size = 0
+
+    def cut(
+        self, shown: _Shown | None, page: int, widgets: list[_fields.Widget]
+    ) -> tuple[bytes | None, tuple[Rect, ...], str | None]:
+        """The picture of ``widgets`` on ``page``, their boxes in it, and why there is none."""
+        if shown is None:
+            return None, (), self.pages.why_not(page)
+        if self.drawn >= MAX_FIELD_IMAGES or self.size >= MAX_IMAGE_BYTES:
+            return None, (), "Picture left out to keep this page small."
+        rects = [shown.view.place(w.rect) for w in widgets if w.page == page and w.rect is not None]
+        made = _crop(shown, rects) if rects else None
+        if made is None:
+            return None, (), "The field is not on the visible page."
+        self.drawn += 1
+        self.size += len(made[0])
+        return made[0], made[1], None
+
+    def close(self) -> None:
+        if self.renderer is not None:
+            self.renderer.close()
+
+
+def _place_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PlaceQuestion], list[str]]:
+    """A question for each field that ``form-struct`` held and a person can place."""
+    asks = ctx.cache.get(PLACE_ASKS)
+    if not isinstance(asks, tuple) or not asks:
+        return [], []
+    notes: list[str] = []
+    if len(asks) > MAX_PLACES:
+        notes.append(
+            f"More than {MAX_PLACES} form fields have no clear place to be read. Only the first "
+            f"{MAX_PLACES} are listed."
+        )
+    fields = _fields.find_fields(pdf)
+    found = {w.annot.objgen: (item, w) for item in fields for w in item.widgets}
+    wanted = [a for a in asks[:MAX_PLACES] if isinstance(a, Ask) and a.annot in found]
+
+    def order(ask: Ask) -> tuple[int, float, float]:
+        widget = found[ask.annot][1]
+        rect = widget.rect or (0.0, 0.0, 0.0, 0.0)
+        return widget.page, -rect[3], rect[0]
+
+    pictures = _Pictures(pdf, ctx, fields)
+    out: list[PlaceQuestion] = []
+    try:
+        for ask in sorted(wanted, key=order):
+            item, widget = found[ask.annot]
+            kind = KINDS[_fields.field_type(item.holder)]
+            where = _where(pdf.pages[widget.page], widget.rect)
+            shown = pictures.pages.get(widget.page)
+            png, boxes, missing = pictures.cut(shown, widget.page, [widget])
+            out.append(
+                PlaceQuestion(
+                    ask.id, widget.page + 1, kind, where, ask.choices, png, boxes, missing
+                )
+            )
+    finally:
+        pictures.close()
+    return out, notes
+
+
 def _field_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FieldQuestion], list[str]]:
     """A question for each field that ``field-names`` cannot name by itself."""
     fields = _fields.find_fields(pdf)
@@ -526,13 +617,9 @@ def _field_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FieldQuestion
         asked = asked[:MAX_FIELDS]
     if not asked:
         return [], notes
-    try:
-        renderer = Renderer(pdf, bounds_of(pdf, ctx), forms=True) if ctx.options.pictures else None
-    except Exception:
-        renderer = None
+    pictures = _Pictures(pdf, ctx, fields)
+    pages = pictures.pages
     questions: list[FieldQuestion] = []
-    pages = _Pages(renderer, fields)
-    drawn = size = 0
     try:
         for item, ident in asked:
             kind = _fields.field_type(item.holder)
@@ -549,27 +636,10 @@ def _field_questions(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[FieldQuestion
                 name = _fields.partial_name(item.holder)
                 suggestion = _fieldlabels.from_name(name, shown.phrases)
             made = replace(made, suggestion=suggestion)
-            if shown is None:
-                made = replace(made, missing=pages.why_not(first.page))
-            elif drawn >= MAX_FIELD_IMAGES or size >= MAX_IMAGE_BYTES:
-                made = replace(made, missing="Picture left out to keep this page small.")
-            else:
-                rects = [
-                    shown.view.place(w.rect)
-                    for w in item.counted
-                    if w.page == first.page and w.rect is not None
-                ]
-                cut = _crop(shown, rects) if rects else None
-                if cut is None:
-                    made = replace(made, missing="The field is not on the visible page.")
-                else:
-                    made = replace(made, png=cut[0], boxes=cut[1])
-                    drawn += 1
-                    size += len(cut[0])
-            questions.append(made)
+            png, boxes, missing = pictures.cut(shown, first.page, item.counted)
+            questions.append(replace(made, png=png, boxes=boxes, missing=missing))
     finally:
-        if renderer is not None:
-            renderer.close()
+        pictures.close()
     return questions, notes
 
 
@@ -586,6 +656,11 @@ class CollectPass:
         except Exception:  # the other questions are still asked
             fields, more = [], ["The form fields of this document could not be listed."]
         notes += more
+        try:
+            places, more = _place_questions(pdf, ctx)
+        except Exception:  # the other questions are still asked
+            places, more = [], ["The form fields to place could not be listed."]
+        notes += more
         doubt = ctx.cache.get(DOUBT)
         return PassResult(
             data=Questions(
@@ -596,5 +671,6 @@ class CollectPass:
                 _order_questions(pdf, ctx),
                 doubt if isinstance(doubt, _title.Doubt) else None,
                 tuple(fields),
+                tuple(places),
             )
         )

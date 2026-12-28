@@ -18,10 +18,12 @@ from pdfremedy import report
 from pdfremedy.core.model import (
     MAX_ORDER_BLOCKS,
     MAX_ORDER_PAGES,
+    MAX_PLACES,
     FieldAnswer,
     FigureAnswer,
     FileAnswers,
     OrderAnswer,
+    PlaceAnswer,
 )
 from pdfremedy.fixes._title import validate_title
 from pdfremedy.fixes.lang import is_valid_lang
@@ -34,6 +36,7 @@ MAX_ALT = 2_000
 MAX_FIELDS = 1_000  # per file; review does not list more
 MAX_FIELD_NAME = 300
 MAX_NAME = 1_000
+MAX_MCID = 100_000  # as form-struct
 _HEX = re.compile(r"[0-9a-f]{64}")
 
 
@@ -189,10 +192,26 @@ def _fields(value: Any, where: str) -> tuple[FieldAnswer, ...]:
     return tuple(out)
 
 
+def _places(value: Any, where: str) -> tuple[PlaceAnswer, ...]:
+    out: list[PlaceAnswer] = []
+    seen: set[str] = set()
+    for i, item in enumerate(_list(value, where, MAX_PLACES)):
+        here = f"{where}[{i}]"
+        entry = _object(item, here, {"id", "after"}, set())
+        ident = _hex(entry["id"], f"{here}.id")
+        after = entry["after"]
+        if type(after) is not int or not 0 <= after <= MAX_MCID:
+            raise _fail(f"{here}.after", f"must be a whole number from 0 to {MAX_MCID}")
+        if ident in seen:
+            raise _fail(where, "answers the same field twice")
+        seen.add(ident)
+        out.append(PlaceAnswer(ident, after))
+    return tuple(out)
+
+
 def _file(value: Any, where: str) -> tuple[str, FileAnswers]:
-    entry = _object(
-        value, where, {"sha256", "name"}, {"title", "lang", "figures", "orders", "fields"}
-    )
+    optional = {"title", "lang", "figures", "orders", "fields", "places"}
+    entry = _object(value, where, {"sha256", "name"}, optional)
     sha = _hex(entry["sha256"], f"{where}.sha256")
     name = report.clean(_string(entry["name"], f"{where}.name", MAX_NAME), MAX_NAME)
     title = None
@@ -214,7 +233,8 @@ def _file(value: Any, where: str) -> tuple[str, FileAnswers]:
     figures = _figures(entry.get("figures", []), f"{where}.figures")
     orders = _orders(entry.get("orders", []), f"{where}.orders")
     fields = _fields(entry.get("fields", []), f"{where}.fields")
-    return sha, FileAnswers(name, title, lang, figures, orders=orders, fields=fields)
+    places = _places(entry.get("places", []), f"{where}.places")
+    return sha, FileAnswers(name, title, lang, figures, orders=orders, fields=fields, places=places)
 
 
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

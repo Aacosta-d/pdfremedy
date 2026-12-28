@@ -26,6 +26,16 @@ class FieldAnswer:
     name: str
 
 
+@dataclass(frozen=True)
+class PlaceAnswer:
+    """The text a person said one form field is read after. ``id`` is from
+    ``_fields.place_ids``; ``after`` is the MCID of that text on the field's page."""
+
+    id: str
+    after: int
+
+
+MAX_PLACES = 1_000  # questions about where a field is read, per file
 MAX_ORDER_PAGES = 10  # reading-order questions per file
 MAX_ORDER_BLOCKS = 40  # blocks of a page a person is asked to put in order
 
@@ -52,6 +62,7 @@ class FileAnswers:
     stale: bool = False
     orders: tuple[OrderAnswer, ...] = ()
     fields: tuple[FieldAnswer, ...] = ()
+    places: tuple[PlaceAnswer, ...] = ()
 
 
 @dataclass(frozen=True)

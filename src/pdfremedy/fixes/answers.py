@@ -13,7 +13,7 @@ import re
 import zlib
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import pikepdf
 
@@ -29,6 +29,7 @@ from pdfremedy.fixes._tagwrite import roundtrip_problem
 from pdfremedy.fixes._util import get, is_dict, struct_root
 from pdfremedy.fixes.artifacts_graphics import ArtifactsGraphicsPass, Summary
 from pdfremedy.fixes.field_names import NO_DESCRIPTION, FieldNamesPass
+from pdfremedy.fixes.form_struct import PLACED
 from pdfremedy.fixes.lang import existing_lang
 from pdfremedy.fixes.tag_basic import ORDER_SEEN
 from pdfremedy.render import Renderer
@@ -496,6 +497,16 @@ class AnswersPass:
                 Note(
                     "The reading order in answers.json was not applied: tag-basic did not plan "
                     "this file (it is already tagged, has no language, or the pass was skipped)."
+                )
+            )
+        done = ctx.cache.get(PLACED)
+        placed = cast("set[str]", done) if isinstance(done, set) else set[str]()
+        lost = sum(a.id not in placed for a in answers.places)
+        if lost:
+            run.pending.append(
+                Note(
+                    f"{lost} answer(s) about where a form field is read were not applied. "
+                    "Run review again."
                 )
             )
         unnamed = _name_fields(pdf, answers.fields, run)
