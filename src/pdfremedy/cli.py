@@ -36,6 +36,7 @@ from pdfremedy import (
     review_html,
     setup_verapdf,
     verapdf,
+    where,
 )
 from pdfremedy.core.guards import Limits, check_size
 from pdfremedy.core.model import FileAnswers, Note, Options, Pass, PassResult, Rejected
@@ -44,6 +45,7 @@ from pdfremedy.fixes._title import validate_title
 from pdfremedy.fixes.answers import AnswersPass, settle
 from pdfremedy.fixes.lang import is_valid_lang
 from pdfremedy.fixes.pdfua_id import PdfUaIdPass
+from pdfremedy.fixes.where import WherePass
 from pdfremedy.questions import CollectPass, Questions
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
@@ -285,6 +287,28 @@ def _declare(
     return replace(result, changed=True, results=results), replace(v, after=after)
 
 
+def _located(
+    v: report.Verification,
+    file: Path,
+    finder: isolated.Worker,
+    limits: Limits,
+    timeout: float | None,
+) -> report.Verification:
+    """``v`` with the pages of what still fails in ``file``. ``finder`` runs ``WherePass``."""
+
+    def find(elements: tuple[tuple[int, int], ...]) -> object:
+        options = Options(elements=elements)
+        got = finder.run(file, None, options=options, limits=limits, timeout=timeout)
+        return got.results[WherePass.name].data
+
+    def pages(r: verapdf.VeraResult) -> verapdf.VeraResult:
+        return replace(r, places=where.locate(r.places, find))
+
+    if v.after is not None:
+        return replace(v, after=pages(v.after))
+    return v if v.before is None else replace(v, before=pages(v.before))
+
+
 def _emit(data: dict[str, object]) -> None:
     typer.echo(json.dumps(data, indent=2))  # ensure_ascii: non-ASCII text is escaped
 
@@ -323,6 +347,8 @@ def check(
     )
     exe, ver, before, err = _vera(file)
     v = report.Verification(exe is not None, ver, before, None, err)
+    with isolated.Worker([WherePass()]) as finder:
+        v = _located(v, file, finder, limits, limit)
     fixable = {r for make in fixes.REGISTRY.values() for r in make().rules}
     if json_out:
         _emit(
@@ -435,7 +461,11 @@ def fix(
 
     v = report.Verification(False)
     if target is not None and not no_verify:
-        with verapdf.kept_open(), isolated.Worker([PdfUaIdPass()]) as declarer:
+        with (
+            verapdf.kept_open(),
+            isolated.Worker([PdfUaIdPass()]) as declarer,
+            isolated.Worker([WherePass()]) as finder,
+        ):
             v = _verify(file, target, result.changed)
             # inside the Worker a SIGTERM raises, so the undeclared copy is removed
             if declaring:
@@ -444,6 +474,7 @@ def fix(
                     return declarer.run(src, dst, options=Options(), limits=limits, timeout=limit)
 
                 result, v = _declare(result, v, target, run)
+            v = _located(v, target, finder, limits, limit)
 
     if json_out:
         _emit(
@@ -515,6 +546,7 @@ def _fix_one(
     timeout: float | None,
     verify: bool,
     declarer: isolated.Worker | None,
+    finder: isolated.Worker,
     *,
     clobber: bool = True,
     earlier: isolated.Stamp | None = None,
@@ -571,6 +603,7 @@ def _fix_one(
             # once declared, the file is a new one, written while the old one was still ours
             if declare.NAME not in result.results and not still_ours():
                 return folder.FileOutcome(rel, EXIT_ERROR, error=NAME_TAKEN)
+        v = _located(v, dst, finder, limits, timeout)
     except cancel.Cancelled:
         # a new copy that nobody will be told about does not stay; one that replaced an
         # earlier copy does, and it is complete
@@ -699,6 +732,7 @@ def _fix_folder(
         verapdf.kept_open(),
         isolated.Worker(passes) as worker,
         isolated.Worker([PdfUaIdPass()]) as declarer,
+        isolated.Worker([WherePass()]) as finder,
     ):
         for i, name in enumerate(names, 1):
             o = _fix_one(
@@ -713,6 +747,7 @@ def _fix_folder(
                 timeout,
                 not no_verify,
                 declarer if declaring else None,
+                finder,
             )
             outcomes.append(o)
             status = html_report.status_of(o).label

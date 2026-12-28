@@ -9,10 +9,12 @@ through ``NumberTree`` once the walk has accepted the tree.
 
 from __future__ import annotations
 
-from typing import Any
+import contextlib
+from typing import Any, cast
 
 import pikepdf
 
+from pdfremedy.core.model import Context
 from pdfremedy.fixes._content import MAX_TREE_NODES, ScanLimit
 from pdfremedy.fixes._util import MAX_DEPTH, MCR, OBJR, get, is_dict
 
@@ -21,6 +23,7 @@ MAX_PARENT_ENTRIES = 5_000_000
 MAX_PARENT_DEPTH = 32
 MAX_ROLES = 10_000
 MAX_ROLE_STEPS = 256
+_TYPES = "structure types"  # in Context.cache
 
 
 class TreeUnreadable(Exception):
@@ -294,3 +297,38 @@ def refers_to(
     pg = get(item, "/Pg")
     own = pg.objgen if is_dict(pg) and pg.objgen != (0, 0) else owner_page
     return mcid in mcids and own == page_og
+
+
+def types_in(root: Any, ctx: Context) -> frozenset[str] | None:
+    """The names of the types of all the elements, looked up once per run: most documents have
+    none of what a pass looks for. None if the tree is too large. Only for types that no pass
+    adds."""
+    if _TYPES not in ctx.cache:
+        ctx.cache[_TYPES] = _types_in(root)
+    return cast("frozenset[str] | None", ctx.cache[_TYPES])
+
+
+def _types_in(root: Any) -> frozenset[str] | None:
+    found: set[str] = set()
+    seen: set[tuple[int, int]] = set()
+    stack = [root]
+    left = MAX_TREE_NODES
+    while stack:
+        elem = stack.pop()
+        kind = get(elem, "/S")
+        if isinstance(kind, pikepdf.Name):
+            with contextlib.suppress(UnicodeDecodeError):  # no type a pass knows
+                found.add(str(kind))
+        kids = kids_of(elem)
+        left -= 1 + len(kids)
+        if left < 0:
+            return None
+        for kid in kids:
+            if isinstance(kid, int) or not is_element(kid):
+                continue
+            if kid.objgen != (0, 0):
+                if kid.objgen in seen:
+                    continue
+                seen.add(kid.objgen)
+            stack.append(kid)
+    return frozenset(found)

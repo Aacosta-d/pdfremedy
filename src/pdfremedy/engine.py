@@ -39,6 +39,7 @@ from pdfremedy.core.pipeline import PipelineResult
 from pdfremedy.fixes.answers import STALE, AnswersPass, Outcome
 from pdfremedy.fixes.lang import is_valid_lang
 from pdfremedy.fixes.pdfua_id import PdfUaIdPass
+from pdfremedy.fixes.where import WherePass
 from pdfremedy.questions import CollectPass, Questions
 
 PROTOCOL = 1
@@ -324,7 +325,7 @@ def _left(o: folder.FileOutcome) -> list[str]:
     if v.error is not None:
         extra.append(f"veraPDF could not check this file: {report.clean(v.error, 300)}")
     elif v.after is not None:
-        found = rules.explain(v.after.rules, v.after.descriptions)
+        found = rules.explain(v.after.rules, v.after.descriptions, v.after.places)
         extra += [report.clean(line, 300) for line in found]
     warning = html_report.title_warning(o.result.results)
     if warning is not None:
@@ -403,6 +404,7 @@ def _fix(job: Job, events: _Events) -> None:
         verapdf.kept_open(),
         _TwoTries(passes) as worker,
         isolated.Worker([PdfUaIdPass()]) as declarer,
+        isolated.Worker([WherePass()]) as finder,
     ):
         for index, (f, name) in enumerate(zip(job.files, names, strict=True), 1):
             cancel.check()
@@ -427,6 +429,7 @@ def _fix(job: Job, events: _Events) -> None:
                 timeout,
                 True,
                 declarer,
+                finder,
                 clobber=False,
                 earlier=f.replace,
             )

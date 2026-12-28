@@ -5,6 +5,11 @@ Rules are maps from rule id (``<clause>-<test>``) to the number of failed checks
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
+from pdfremedy import where
+from pdfremedy.where import Places
+
 # Rules that veraPDF cannot evaluate until another rule is fixed. Fixing the masking rule makes
 # the masked one fail for the first time, though the document did not get worse. Each pair needs
 # a written reason; add a pair only with one.
@@ -161,16 +166,23 @@ IDENTIFIER = "5-1"
 """The identifier is only written when nothing else fails, so it is not a problem of its own."""
 
 
-def explain(after: dict[str, int], descriptions: dict[str, str]) -> list[str]:
-    """One sentence per kind of problem left: ours, or veraPDF's when we have none."""
-    said = [
-        PLAIN.get(rule) or f"{descriptions.get(rule, 'A rule of the standard fails')} ({rule})"
-        for rule in sorted(after)
-        if rule != IDENTIFIER
-    ]
+def explain(
+    after: Mapping[str, int],
+    descriptions: Mapping[str, str],
+    places: Mapping[str, Places] | None = None,
+) -> list[str]:
+    """What to say about each kind of problem left: our words, or veraPDF's when we have none,
+    and the pages it is on."""
+    said: dict[str, list[Places | None]] = {}  # two rules can have the same words
+    for rule in sorted(after):
+        if rule != IDENTIFIER:
+            text = PLAIN.get(rule)
+            if text is None:
+                text = f"{descriptions.get(rule, 'A rule of the standard fails')} ({rule})"
+            said.setdefault(text, []).append((places or {}).get(rule))
     if not said and IDENTIFIER in after:
         return ["Only the PDF/UA mark is missing. It is added when nothing is left to check."]
-    return list(dict.fromkeys(said))
+    return [f"{text} {where.sentence(found)}".rstrip() for text, found in said.items()]
 
 
 def unmasked_rules(before: dict[str, int], after: dict[str, int]) -> list[str]:

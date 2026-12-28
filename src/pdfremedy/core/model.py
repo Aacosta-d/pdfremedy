@@ -63,6 +63,8 @@ class Options:
     answers: FileAnswers | None = None
     pictures: bool = True
     """``review`` only: draw the pictures. Off after the renderer crashed on a file."""
+    elements: tuple[tuple[int, int], ...] = ()
+    """``where`` only: the structure elements to find the page of."""
     ask_order: bool = False
     """``review`` only: collect the reading-order questions even before there is a language."""
 

@@ -190,7 +190,7 @@ def _person(results: Mapping[str, PassResult], v: report.Verification) -> str:
     if v.error is not None:
         parts.append(f"<p>veraPDF could not check this file: {_e(v.error)}</p>")
     elif v.after is not None and v.after.rules:
-        said = rules.explain(v.after.rules, v.after.descriptions)
+        said = rules.explain(v.after.rules, v.after.descriptions, v.after.places)
         items = "".join(f"<li>{_e(line, 300)}</li>" for line in said[:SHOWN_RULES])
         more = len(said) - SHOWN_RULES
         if more > 0:
