@@ -178,15 +178,15 @@ A name is at most 300 characters. `id` comes from the field's full name, its typ
 
 ### Where form fields are read
 
-`fix` leaves a field out of the structure tree when the page does not show which text is its label. `review` then asks "Which text comes just before this field when the page is read aloud?", with a picture of the field and up to 8 pieces of text from the page. "I do not know" writes no answer. Each button of a radio group is asked on its own. A file lists at most 1,000 such fields. Fields held for another reason, such as untagged text under them, are not asked.
+`fix` leaves a field out of the structure tree when the page does not show which text is its label. `review` then asks "Which text comes just before this field when the page is read aloud?", with a picture of the field and up to 8 pieces of text from the page. "I do not know" writes no answer, or takes back the one given before. Each button of a radio group is asked on its own. A file lists at most 1,000 such fields. Fields held for another reason, such as untagged text under them, are not asked.
 
 In `answers.json` a file entry can hold:
 
 ```json
-"places": [{"id": "<64 hexadecimal characters>", "after": 14}]
+"places": [{"id": "<64 hexadecimal characters>", "after": "14-1f2e3d4c"}]
 ```
 
-`after` is the number of the marked content that the field is read after, as the question offered it. An answer that does not fit the file any more is reported and not applied. See [ADR 0017](decisions/0017-form-structure.md).
+`after` is the text that the field is read after, as the question offered it: the number of its marked content and a check of its words. `null` takes back an earlier answer. An answer that does not fit the file any more is reported and not applied. See [ADR 0017](decisions/0017-form-structure.md).
 
 ### Reading order
 

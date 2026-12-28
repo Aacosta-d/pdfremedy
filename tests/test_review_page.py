@@ -779,7 +779,9 @@ def test_a_place_is_chosen_saved_and_loaded(page: Any, tmp_path: Path) -> None:
     assert radios.nth(1).is_checked() and "done" in (question.get_attribute("class") or "")
     data = saved(page, lambda: page.click("#save"))
     ident = question.get_attribute("data-id")
-    assert data["files"][0]["places"] == [{"id": ident, "after": 1}]
+    assert data["files"][0]["places"] == [
+        {"id": ident, "after": radios.nth(1).get_attribute("value")}
+    ]
     page.reload()
     assert radios.nth(1).is_checked()  # the draft
     radios.nth(2).check()
@@ -789,3 +791,11 @@ def test_a_place_is_chosen_saved_and_loaded(page: Any, tmp_path: Path) -> None:
     page.set_input_files("#load", str(loaded))
     page.wait_for_function("document.getElementById('status').textContent.startsWith('Loaded')")
     assert radios.nth(1).is_checked()
+    # a page that came with the answer: "I do not know" takes it back
+    again = tmp_path / "again.html"
+    invoke("review", tmp_path / "form.pdf", "-o", again, "--answers", loaded)
+    page.goto(again.as_uri())
+    assert radios.nth(1).is_checked()
+    radios.nth(2).check()
+    data = saved(page, lambda: page.click("#save"))
+    assert data["files"][0]["places"] == [{"id": ident, "after": None}]

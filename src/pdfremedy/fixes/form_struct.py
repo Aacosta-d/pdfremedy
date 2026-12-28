@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import heapq
 import io
 import zlib
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -61,6 +63,9 @@ SEVERAL_OWNERS = "the text there belongs to more than one element"
 OTHER_TEXT = "the page reads other text between its box and its label"
 WRONG_ORDER = "it would be read in the wrong order with another field of its line"
 NOT_APPLIED = "the answer about where it is read could not be applied"
+AGAINST_ANSWER = (
+    "the answer about another field of its line puts them in the wrong order; check that answer"
+)
 # Why a field is held that a person can settle: the page is readable and tagged, but does not
 # show which text is the label. Every other reason is about the structure.
 ASKABLE = frozenset(
@@ -132,8 +137,8 @@ class Ask:
 
     id: str
     annot: tuple[int, int]
-    choices: tuple[tuple[int, str], ...]
-    """(MCID, text) in reading order."""
+    choices: tuple[tuple[str, str], ...]
+    """(value of the answer, text) in reading order."""
 
 
 @dataclass
@@ -435,12 +440,12 @@ class _State(ParentTreeEditor):
         # by page, first row of the table and number of columns: for each column the outermost
         # left and right edges of its text, with their rows
         self.edges: dict[tuple[int, tuple[int, int], int], dict[int, tuple[_Edges, _Edges]]] = {}
-        self.wanted: dict[str, int] = {}  # answer id: the MCID to read the field after
+        self.wanted: dict[str, str] = {}  # answer id: the text to read the field after
         self.applied: set[str] = set()
         self.pinned: set[tuple[int, int]] = set()  # placed by a person
         self.askable: list[_Widget] = []
         self.runs: dict[int, dict[int, list[_mcidtext.Glyph]]] = {}  # by page, after cuts
-        self.orders: dict[tuple[int, int], dict[int, int]] = {}
+        self.rank: dict[tuple[int, int], int] = {}  # of the fields of a page, as it is read
         self._ids: dict[tuple[int, int], str] | None = None
         self.page_keys = {
             page.obj.objgen: key
@@ -611,6 +616,7 @@ class _State(ParentTreeEditor):
             if g.mcid is not None:
                 self.runs.setdefault(number, {}).setdefault(g.mcid, []).append(g)
         order = _fieldplace.in_reading_order(boxes)
+        self.rank.update({og: i for i, og in enumerate(order)})
         ids = self._field_ids() if self.wanted else {}
         answered = {og: ids[og] for og in order if ids.get(og) in self.wanted}
         # a person's answers go first, so that the program places the others around them
@@ -658,69 +664,55 @@ class _State(ParentTreeEditor):
         self._can_take_a_form(owner)
         return owner, items, here[0] + 1
 
-    def _choices(self, widget: _Widget, listed: Any) -> list[int]:
-        """The MCIDs a person can choose for this field, in reading order."""
+    def _add_answered(self, widget: _Widget, after: str, listed: Any) -> _Added:
         page_og = widget.page_obj.objgen
-        if page_og not in self.orders:
-            self.orders[page_og] = _mcid_order(self.root, page_og)
-        order = self.orders[page_og]
-        box = self.boxes[widget.annot.objgen]
-        out: list[int] = []
-        for mcid in _fieldplace.nearest(box, self.runs.get(widget.page, {}))[:MAX_TRIED]:
-            if mcid not in order:
-                continue
-            try:
-                self._slot(mcid, listed, page_og)
-            except _fieldplace.Hold:
-                continue
-            out.append(mcid)
-            if len(out) == MAX_CHOICES:
-                break
-        return sorted(out, key=order.__getitem__)
-
-    def _add_answered(self, widget: _Widget, mcid: int, listed: Any) -> _Added:
-        if mcid not in self._choices(widget, listed):
+        mcid = int(after.partition("-")[0])
+        run = self.runs.get(widget.page, {}).get(mcid)
+        # the number alone could be that of other text, if the file was tagged in another way
+        if not run or _value(mcid, run) != after or mcid not in _mcid_order(self.root, page_og):
             raise _fieldplace.Hold(NOT_APPLIED)
-        owner, items, at = self._slot(mcid, listed, widget.page_obj.objgen)
-        while at < len(items) and self._is_new(items[at]):
-            at += 1
+        owner, items, at = self._slot(mcid, listed, page_og)
+        at = self._past_new(items, at, widget.annot.objgen)
         new = self._fill_empty(owner, items, at, True, widget)
         return self._insert(owner, items, at, widget) if new is None else new
 
     def asks(self) -> tuple[Ask, ...]:
         """The questions for the fields that were held and a person can place."""
-        out: list[Ask] = []
-        ids = self._field_ids() if self.askable else {}
+        by_page: dict[int, list[_Widget]] = {}
         for widget in self.askable:
-            og = widget.annot.objgen
-            key = self.page_keys.get(widget.page_obj.objgen)
-            listed = self.entries.get(key) if key is not None else None
-            if og not in ids or not isinstance(listed, pikepdf.Array):
+            by_page.setdefault(widget.page, []).append(widget)
+        if not by_page:
+            return ()
+        orders: dict[tuple[int, int], dict[int, int]] = {}
+        for page, mcid in _marks(self.root):
+            if page is None:
                 continue
-            choices = self._choices(widget, listed)
-            if choices:
-                out.append(Ask(ids[og], og, self._texts_of(widget, choices)))
-            if len(out) > MAX_PLACES:  # one more than is listed, so that review can say so
-                break
+            order = orders.setdefault(page, {})
+            order.setdefault(mcid, len(order))
+        ids = self._field_ids()
+        out: list[Ask] = []
+        for number, widgets in by_page.items():
+            page_og = widgets[0].page_obj.objgen
+            key = self.page_keys.get(page_og)
+            listed = self.entries.get(key) if key is not None else None
+            if not isinstance(listed, pikepdf.Array):
+                continue
+            order = orders.get(page_og, {})
+            runs = self.runs.get(number, {})
+            near = _fieldplace.Nearest(runs)
+            fits = _Fits(self, listed, page_og)
+            for widget in widgets:
+                og = widget.annot.objgen
+                if og not in ids:
+                    continue
+                box = self.boxes[og]
+                found = (m for m in near.to(box, MAX_TRIED) if m in order and fits(m))
+                choices = sorted(islice(found, MAX_CHOICES), key=order.__getitem__)
+                if choices:
+                    out.append(Ask(ids[og], og, _texts_of(box, {m: runs[m] for m in choices})))
+                if len(out) > MAX_PLACES:  # one more than is listed, so that review can say so
+                    return tuple(out)
         return tuple(out)
-
-    def _texts_of(self, widget: _Widget, mcids: list[int]) -> tuple[tuple[int, str], ...]:
-        runs = self.runs[widget.page]
-        texts: list[str] = []
-        for mcid in mcids:
-            text = text_report.clean(
-                _fieldplace.words(runs[mcid]), 10_000, keep=text_report.JOINERS
-            )
-            if len(text) > MAX_CHOICE_TEXT:  # both ends: the field may follow the last words
-                half = (MAX_CHOICE_TEXT - 5) // 2
-                text = f"{text[:half].rstrip()} ... {text[-half:].lstrip()}"
-            texts.append(text)
-        same = Counter(texts)
-        box = self.boxes[widget.annot.objgen]
-        return tuple(
-            (mcid, f"{t} ({_fieldplace.side_of(box, runs[mcid])})" if same[t] > 1 else t)
-            for mcid, t in zip(mcids, texts, strict=True)
-        )
 
     def _beside(
         self, owner: Any, items: list[Any], here: list[int]
@@ -978,8 +970,8 @@ class _State(ParentTreeEditor):
         else:
             self._can_take_a_form(owner)
             at = here[-1] + 1 if place.after else here[0]
-            while place.after and at < len(items) and self._is_new(items[at]):
-                at += 1
+            if place.after:
+                at = self._past_new(items, at, og)
         new = self._fill_empty(owner, items, at, place.after or cell is not None, widget)
         if new is None:
             new = self._insert(owner, items, at, widget)
@@ -1002,6 +994,18 @@ class _State(ParentTreeEditor):
         worded = {g.mcid for g in glyphs if g.mcid is not None and any(map(str.isalnum, g.text))}
         if any(low < order.get(m, low) < high for m in worded - mcids - {label}):
             raise _fieldplace.Hold(OTHER_TEXT)
+
+    def _past_new(self, items: list[Any], at: int, og: tuple[int, int]) -> int:
+        """The place after the fields already put at ``at``, but before one that a person put
+        there and that is read later than this one."""
+        while at < len(items) and self._is_new(items[at]):
+            fields = [_objr_target(items[at])]
+            if fields == [None]:
+                fields = [_objr_target(k) for k in kids_of(items[at])]
+            if any(f in self.pinned and self.rank[f] > self.rank[og] for f in fields if f):
+                break
+            at += 1
+        return at
 
     def _is_new(self, item: Any) -> bool:
         target = _objr_target(item)
@@ -1230,6 +1234,7 @@ class _State(ParentTreeEditor):
         while added:
             order = _field_order(self.root)
             wrong: set[tuple[int, int]] = set()
+            blamed: set[tuple[int, int]] = set()  # against a field that a person placed
             for og, new in added.items():
                 box = self.boxes[og]
                 for other, widget in self.widgets.items():
@@ -1240,6 +1245,8 @@ class _State(ParentTreeEditor):
                         continue
                     if (box[0] < theirs[0]) != (order[og] < order[other]):
                         wrong.add(og)
+                        if other in self.pinned:
+                            blamed.add(og)
                         if other in added:
                             wrong.add(other)
             wrong -= self.pinned
@@ -1247,7 +1254,7 @@ class _State(ParentTreeEditor):
                 return
             for og in wrong:
                 self._remove(added.pop(og))
-                self._held(self.widgets[og], WRONG_ORDER)
+                self._held(self.widgets[og], AGAINST_ANSWER if og in blamed else WRONG_ORDER)
 
     def _box_of(self, widget: _Widget) -> Rect | None:
         """The box of a field the tree already named, in the layout space of its page."""
@@ -1440,6 +1447,66 @@ class _State(ParentTreeEditor):
                 owner = listed[mcid]
                 if is_dict(owner) and owner.objgen == old.objgen:
                     listed[mcid] = new
+
+
+class _Fits:
+    """Can a Form go right after this marked content? For many fields of one page, while the
+    tree does not change."""
+
+    def __init__(self, state: _State, listed: Any, page_og: tuple[int, int]) -> None:
+        self.state, self.listed, self.page_og = state, listed, page_og
+        self.known: dict[int, bool] = {}
+        self.owners: dict[tuple[int, int], Counter[int | None]] = {}
+
+    def __call__(self, mcid: int) -> bool:
+        if mcid not in self.known:
+            try:
+                self.known[mcid] = self._look(mcid)
+            except _fieldplace.Hold:
+                self.known[mcid] = False
+        return self.known[mcid]
+
+    def _look(self, mcid: int) -> bool:
+        owner = self.state._owner(self.listed, frozenset((mcid,)))  # pyright: ignore[reportPrivateUsage]
+        if owner.objgen not in self.owners:
+            theirs = own_page(owner)
+            self.owners[owner.objgen] = Counter(
+                _marked_on(k, self.page_og, theirs) for k in kids_of(owner)
+            )
+        if self.owners[owner.objgen][mcid] != 1:
+            return False
+        if _only_blank_replacement(owner):
+            self.state._slot(mcid, self.listed, self.page_og)  # pyright: ignore[reportPrivateUsage]
+        else:
+            self.state._can_take_a_form(owner)  # pyright: ignore[reportPrivateUsage]
+        return True
+
+
+def _value(mcid: int, run: Sequence[_mcidtext.Glyph]) -> str:
+    """How an answer names this text: its number, and a check that it is the same text."""
+    return f"{mcid}-{hashlib.sha256(_fieldplace.words(run).encode()).hexdigest()[:8]}"
+
+
+def _texts_of(field: Rect, runs: dict[int, list[_mcidtext.Glyph]]) -> tuple[tuple[str, str], ...]:
+    """What a person reads for each choice. Two with the same text say where they are."""
+    texts: dict[int, str] = {}
+    for mcid, run in runs.items():
+        text = text_report.clean(_fieldplace.words(run), 10_000, keep=text_report.JOINERS)
+        if len(text) > MAX_CHOICE_TEXT:  # both ends: the field may follow the last words
+            half = (MAX_CHOICE_TEXT - 5) // 2
+            text = f"{text[:half].rstrip()} ... {text[-half:].lstrip()}"
+        texts[mcid] = text
+    same = Counter(texts.values())
+    sides = {m: (t, _fieldplace.side_of(field, runs[m])) for m, t in texts.items() if same[t] > 1}
+    alike: dict[tuple[str, str], list[int]] = {}
+    for mcid in _fieldplace.Nearest(runs).to(field, len(runs)):
+        if mcid in sides:
+            alike.setdefault(sides[mcid], []).append(mcid)
+    for (text, side), mcids in alike.items():
+        for i, mcid in enumerate(mcids, 1):
+            count = f", number {i} counting from the field" if len(mcids) > 1 else ""
+            texts[mcid] = f"{text} ({side}{count})"
+    return tuple((_value(m, runs[m]), t) for m, t in texts.items())
 
 
 def _parts(form: Any) -> list[tuple[str, list[Any]]]:

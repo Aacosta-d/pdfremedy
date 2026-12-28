@@ -101,8 +101,8 @@ class PlaceQuestion:
     page: int
     kind: str
     where: str
-    choices: tuple[tuple[int, str], ...]
-    """(MCID, text) in reading order."""
+    choices: tuple[tuple[str, str], ...]
+    """(value of the answer, text) in reading order."""
     png: bytes | None = None
     boxes: tuple[Rect, ...] = ()
     """The widget in the picture, as fractions of it, y down."""

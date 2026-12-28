@@ -29,10 +29,11 @@ class FieldAnswer:
 @dataclass(frozen=True)
 class PlaceAnswer:
     """The text a person said one form field is read after. ``id`` is from
-    ``_fields.place_ids``; ``after`` is the MCID of that text on the field's page."""
+    ``_fields.place_ids``; ``after`` is the MCID of that text on the field's page and a check
+    of its words, as in ``14-1f2e3d4c``."""
 
     id: str
-    after: int
+    after: str
 
 
 MAX_PLACES = 1_000  # questions about where a field is read, per file

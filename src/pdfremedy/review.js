@@ -181,6 +181,13 @@
     move(q, li, value - 1, field);
   }
 
+  // "I do not know" where the page came with an earlier answer: that answer is taken back.
+  function takenBack(q) {
+    if (q.dataset.type !== "place") return false;
+    const radio = chosen(q);
+    return radio !== null && radio.value === "" && q.querySelector("input[checked]") !== null;
+  }
+
   // The radio button chosen for where a field is read; "I do not know" has no value.
   function chosen(q) {
     return q.querySelector("input[type=radio]:checked");
@@ -190,7 +197,7 @@
   function read(q) {
     if (q.dataset.type === "place") {
       const radio = chosen(q);
-      return radio && radio.value !== "" ? { answer: { after: Number(radio.value) } } : {};
+      return radio && radio.value !== "" ? { answer: { after: radio.value } } : {};
     }
     if (q.dataset.type === "order") {
       if (!q.querySelector("input.confirm").checked) return {};
@@ -233,7 +240,7 @@
   function build() {
     const files = new Map();
     for (const q of questions) {
-      const answer = read(q).answer;
+      const answer = takenBack(q) ? { after: null } : read(q).answer;
       if (!answer) continue;
       const section = q.closest("section.file");
       const sha = section.dataset.sha;
@@ -389,7 +396,7 @@
         if (field && typeof field.name === "string") parts.push(["field", field]);
       }
       for (const at of Array.isArray(file.places) ? file.places : []) {
-        if (at && Number.isInteger(at.after)) parts.push(["place", at]);
+        if (at && /^\d+-[0-9a-f]{8}$/.test(at.after)) parts.push(["place", at]);
       }
       for (const [type, value] of parts) {
         const found = section ? find(section, type, value) : [];

@@ -386,10 +386,10 @@ def _place_question(i: int, n: int, number: int, f: ReviewFile, q: PlaceQuestion
     before = next((a.after for a in f.previous.places if a.id == q.id), None)
     ident = f"f{i}-w{n}"
     choices = "".join(
-        f'<label class="check"><input type="radio" name="{ident}" value="{mcid}"'
-        f"{' checked' if mcid == before else ''}> <span>{_e(text, 200, report.JOINERS)}</span>"
+        f'<label class="check"><input type="radio" name="{ident}" value="{value}"'
+        f"{' checked' if value == before else ''}> <span>{_e(text, 200, report.JOINERS)}</span>"
         "</label>"
-        for mcid, text in q.choices
+        for value, text in q.choices
     )
     return (
         f'<fieldset class="question" data-type="place" data-id="{_e(q.id, 64)}">'

@@ -7,7 +7,7 @@ Boxes are in pdfminer's layout space: ``(x0, y0, x1, y1)`` with y going up.
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from math import isfinite
@@ -291,14 +291,35 @@ def _away(box: Rect, field: Rect) -> float:
     return dx * dx + dy * dy
 
 
-def nearest(field: Rect, runs: dict[int, list[Glyph]]) -> list[int]:
-    """The MCIDs of the sequences with words, the one closest to the field first."""
-    found: list[tuple[float, int]] = []
-    for mcid, run in runs.items():
-        boxes = [g.box for g in run if g.box and not g.blank]
-        if boxes and any(c.isalnum() for g in run for c in g.text):
-            found.append((min(_away(b, field) for b in boxes), mcid))
-    return [mcid for _, mcid in sorted(found)]
+class Nearest:
+    """The sequences of a page that have words, looked up by their distance to a field."""
+
+    def __init__(self, runs: dict[int, list[Glyph]]) -> None:
+        self.boxes: dict[int, list[Rect]] = {}
+        self.around: dict[int, Rect] = {}
+        for mcid, run in runs.items():
+            boxes = [g.box for g in run if g.box and not g.blank]
+            if not boxes or not any(c.isalnum() for g in run for c in g.text):
+                continue
+            self.boxes[mcid] = boxes
+            self.around[mcid] = (
+                min(b[0] for b in boxes),
+                min(b[1] for b in boxes),
+                max(b[2] for b in boxes),
+                max(b[3] for b in boxes),
+            )
+
+    def to(self, field: Rect, count: int) -> list[int]:
+        """The MCIDs of the ``count`` closest ones, the closest first."""
+        # the box around a sequence is never further away than its characters, so most
+        # sequences need not be measured character by character
+        best: list[tuple[float, int]] = []
+        for least, mcid in sorted((_away(box, field), m) for m, box in self.around.items()):
+            if len(best) == count and least > best[-1][0]:
+                break
+            insort(best, (min(_away(b, field) for b in self.boxes[mcid]), mcid))
+            del best[count:]
+        return [mcid for _, mcid in best]
 
 
 def words(run: Sequence[Glyph]) -> str:

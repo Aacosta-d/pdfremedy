@@ -36,8 +36,8 @@ MAX_ALT = 2_000
 MAX_FIELDS = 1_000  # per file; review does not list more
 MAX_FIELD_NAME = 300
 MAX_NAME = 1_000
-MAX_MCID = 100_000  # as form-struct
 _HEX = re.compile(r"[0-9a-f]{64}")
+_AFTER = re.compile(r"(?:0|[1-9][0-9]{0,5})-[0-9a-f]{8}")  # marked content, check of its words
 
 
 class AnswersError(ValueError):
@@ -200,12 +200,13 @@ def _places(value: Any, where: str) -> tuple[PlaceAnswer, ...]:
         entry = _object(item, here, {"id", "after"}, set())
         ident = _hex(entry["id"], f"{here}.id")
         after = entry["after"]
-        if type(after) is not int or not 0 <= after <= MAX_MCID:
-            raise _fail(f"{here}.after", f"must be a whole number from 0 to {MAX_MCID}")
+        if after is not None and not (isinstance(after, str) and _AFTER.fullmatch(after)):
+            raise _fail(f"{here}.after", "must be a value that review offered, or null")
         if ident in seen:
             raise _fail(where, "answers the same field twice")
         seen.add(ident)
-        out.append(PlaceAnswer(ident, after))
+        if after is not None:  # null takes back an earlier answer
+            out.append(PlaceAnswer(ident, after))
     return tuple(out)
 
 
