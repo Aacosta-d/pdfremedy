@@ -31,8 +31,11 @@ JAVA_MODULES = (
 
 ENTRY = """\
 import multiprocessing
+import warnings
 
 if __name__ == "__main__":
+    # freeze_support runs Python's resource tracker here; see isolated._start_tracker
+    warnings.filterwarnings("ignore", message="resource_tracker")
     multiprocessing.freeze_support()
     from pdfremedy.cli import app
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -101,7 +102,8 @@ def test_decoration_becomes_an_artifact(tmp_path: Path, content: str) -> None:
     found = marks(pdf.pages[0])
     assert found[0] == ("BDC", "/P") and found[-1] == ("BMC", "/Artifact")
     pdf.save(tmp_path / "out.pdf")
-    assert render(tmp_path / "out.pdf") == render(tmp_path / "in.pdf")
+    if shutil.which("pdftoppm"):  # the Windows CI has none
+        assert render(tmp_path / "out.pdf") == render(tmp_path / "in.pdf")
     assert run(pdf) == PassResult()
 
 
@@ -178,7 +180,8 @@ def test_leftover_tags_in_a_background_go(tmp_path: Path, key: int) -> None:
     assert marks(bg(pdf)) == [("BMC", "/Figure")] and "/StructParents" not in bg(pdf)
     assert marks(pdf.pages[0])[1] == ("BDC", "/Artifact")
     pdf.save(tmp_path / "out.pdf")
-    assert render(tmp_path / "out.pdf") == render(tmp_path / "bg.pdf")
+    if shutil.which("pdftoppm"):  # the Windows CI has none
+        assert render(tmp_path / "out.pdf") == render(tmp_path / "bg.pdf")
     assert run(pdf) == PassResult()
 
 

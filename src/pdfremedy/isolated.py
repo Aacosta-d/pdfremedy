@@ -211,6 +211,11 @@ def _start_tracker() -> None:
     child that was stopped leave behind (``fixes._pages``), and says so on stderr."""
     if os.name != "posix":
         return  # there is none
+    if getattr(sys, "frozen", False):
+        # the desktop engine only knows the tracker by the options it always has, and is quiet
+        # by itself (tools/build_bundle.py)
+        resource_tracker.ensure_running()
+        return
     quiet = "ignore:resource_tracker"
     sys.warnoptions.append(quiet)  # it gets the options of this process when it starts
     try:

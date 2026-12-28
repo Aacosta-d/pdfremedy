@@ -45,9 +45,13 @@ def main(bundle: Path | None) -> int:
             "report": str(Path(tmp) / "out" / "report.html"),
         }
         pipe = subprocess.PIPE
-        with subprocess.Popen(  # noqa: S603
-            [command, "engine"], stdin=pipe, stdout=pipe, env=env
-        ) as proc:
+        errors = Path(tmp) / "errors.txt"
+        with (
+            errors.open("wb") as stderr,
+            subprocess.Popen(  # noqa: S603
+                [command, "engine"], stdin=pipe, stdout=pipe, stderr=stderr, env=env
+            ) as proc,
+        ):
             assert proc.stdin is not None and proc.stdout is not None  # noqa: S101
             proc.stdin.write(json.dumps(job).encode() + b"\n")
             proc.stdin.flush()
@@ -59,8 +63,12 @@ def main(bundle: Path | None) -> int:
                     break
             proc.stdin.close()
             code = proc.wait(timeout=60)
+        said = errors.read_text("utf-8", "replace").strip()
+        if said:
+            print(said)
         names = [e["event"] for e in events]
         ok = names == ["hello", "start", "file", "done"] and code == 0 and out.is_file()
+        ok = ok and not said
         ok = ok and events[2]["status"] not in (
             ("failed",) if bundle is None else ("failed", "unchecked")
         )
