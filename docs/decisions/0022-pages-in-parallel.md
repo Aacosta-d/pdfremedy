@@ -16,6 +16,14 @@ The two largest catalogs in the corpus (2,663 and 2,008 pages) took over 20 minu
 
 The limits per page and per document count the same as before.
 
+## veraPDF at the same time
+
+veraPDF looks at the input and at the output. The passes only read the input, so its check now runs beside them in a second thread (`ahead.py`). The check of the output has to wait for the output.
+
+- It is done on machines with at least 4 processors and 7 GB of memory. Others take turns as before.
+- When the file cannot be fixed, the check gets 3 more seconds and is then stopped. It ends alone: the rest of the job goes on.
+- Java uses its parallel garbage collector. On a file with 1.5 million failed checks veraPDF took 72 s and not 89 s. On a small one it took 4.7 s and not 5.1 s.
+
 ## Results
 
 Same output, byte for byte, for all 333 files of the corpus as in the run before (`4dc8db2`).
@@ -30,9 +38,10 @@ Same output, byte for byte, for all 333 files of the corpus as in the run before
 
 Measured on a laptop with 8 processors, without veraPDF. `f449afe8` is short: there the gain is decision 1 and fewer lookups in the structure tree.
 
-Each helper takes up to 250 MB. The main process needs no more than before (1.2 GB for the largest file).
+`pdfremedy fix` on `ce146166`, with both veraPDF checks, went from 402 s to 172 s, with the benchmark still running beside it. The output is the same.
+
+Each helper takes up to 250 MB. The check beside the passes adds up to 2 GB. The main process needs no more than before (1.2 GB for the largest file).
 
 ## Not done
 
 - Files of a folder are still fixed one at a time. Two large files at once would need twice the memory.
-- veraPDF is a program of its own and takes the time it took.

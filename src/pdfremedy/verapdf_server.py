@@ -103,7 +103,7 @@ class Server:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             creationflags=self._flags,
-            start_new_session=cancel.armed and os.name == "posix",
+            start_new_session=cancel.can_stop() and os.name == "posix",
         )
 
         def read() -> None:
