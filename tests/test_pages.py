@@ -226,7 +226,8 @@ def test_helpers_end_when_the_process_that_started_them_is_killed(tmp_path: Path
         "import test_pages\n"
         "if __name__ == '__main__':\n"
         "    with _pages.helpers(2):\n"
-        f"        list(_pages.read(test_pages._waits, Path({str(tmp_path)!r}), test_pages.WANTED))\n"
+        f"        here = Path({str(tmp_path)!r})\n"
+        "        list(_pages.read(test_pages._waits, here, test_pages.WANTED))\n"
     )
     main = tmp_path / "main.py"
     main.write_text(script)
