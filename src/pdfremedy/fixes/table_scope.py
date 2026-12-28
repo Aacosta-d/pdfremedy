@@ -12,8 +12,8 @@ from pdfremedy.core.model import Context, Note, PassResult
 from pdfremedy.fixes import _mcidtext
 from pdfremedy.fixes._bounds import bounds_of
 from pdfremedy.fixes._content import MAX_TREE_NODES, ScanLimit
-from pdfremedy.fixes._structtree import element_role, kids_of, plain_int, role_map
-from pdfremedy.fixes._util import MAX_DEPTH, get, is_dict, struct_root
+from pdfremedy.fixes._structtree import element_role, is_element, kids_of, plain_int, role_map
+from pdfremedy.fixes._util import MAX_DEPTH, OBJR, get, is_dict, struct_root
 
 MAX_SPAN = 1_000
 MAX_GRID = 2_000_000  # grid slots in one document
@@ -90,7 +90,7 @@ class Tree:
         out: list[Any] = []
         for item in kids_of(elem):
             self.spend()
-            if is_dict(item) and get(item, "/Type") not in (pikepdf.Name.MCR, pikepdf.Name.OBJR):
+            if is_element(item):
                 out.append(item)
         return out
 
@@ -204,7 +204,7 @@ class Tree:
                 mcid, where = plain_int(item), page
                 if is_dict(item):
                     kind = get(item, "/Type")
-                    if kind == pikepdf.Name.OBJR:
+                    if kind == OBJR:
                         continue
                     if kind != pikepdf.Name.MCR:
                         stack.append((item, page))
@@ -364,14 +364,35 @@ def _scopes(rows: list[list[Cell]]) -> list[tuple[Cell, str]]:
     return out
 
 
-def inherited_page(elem: Any) -> Any:
+Known = dict[tuple[int, int], tuple[Any, int]]
+
+
+def inherited_page(elem: Any, known: Known | None = None) -> Any:
+    """The /Pg of an element, or of the nearest element above it that has one. ``known`` keeps
+    the pages found and how many steps up they were, for a caller that asks about a whole tree
+    and does not change it meanwhile."""
     node = elem
-    for _ in range(MAX_DEPTH):
+    passed: list[tuple[int, int]] = []
+    page: Any = None
+    far = MAX_DEPTH  # steps from elem to the page
+    for step in range(MAX_DEPTH):
+        if known is not None:
+            og = node.objgen if is_dict(node) else (0, 0)
+            if og in known:
+                page, more = known[og]
+                far = step + more
+                break
+            passed.append(og)
         pg = get(node, "/Pg")
         if is_dict(pg):
-            return pg
+            page, far = pg, step
+            break
         node = get(node, "/P")
-    return None
+    if known is not None and page is not None:
+        for step, og in enumerate(passed):
+            if og != (0, 0):
+                known[og] = (page, far - step)
+    return page if far < MAX_DEPTH else None
 
 
 class Pages:

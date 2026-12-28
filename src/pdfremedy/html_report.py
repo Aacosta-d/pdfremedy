@@ -40,6 +40,8 @@ FIXED = {
     "link-struct": "Placed links in the document structure",
     "field-names": "Gave form fields the description their widgets carried",
     "list-items": "Put list item content inside the body of the item",
+    "note-ids": "Gave footnotes the identifier the standard asks for",
+    "artifact-tags": "Settled content that was marked as decoration and as content at once",
     "row-graphics": "Marked table lines and shading inside rows as decoration",
     "form-struct": "Placed form fields in the document structure",
     "artifacts-graphics": "Marked lines and shapes as decoration",
@@ -64,6 +66,8 @@ PERSON = {
     "link-struct": "Links outside the document structure",
     "field-names": "Form fields without a description",
     "list-items": "List items",
+    "note-ids": "Footnotes",
+    "artifact-tags": "Content marked as decoration",
     "row-graphics": "Extra parts of table rows",
     "form-struct": "Form fields that are not tagged",
     "artifacts-graphics": "Graphics that were left alone",
@@ -190,7 +194,7 @@ def _person(results: Mapping[str, PassResult], v: report.Verification) -> str:
     if v.error is not None:
         parts.append(f"<p>veraPDF could not check this file: {_e(v.error)}</p>")
     elif v.after is not None and v.after.rules:
-        said = rules.explain(v.after.rules, v.after.descriptions)
+        said = rules.explain(v.after.rules, v.after.descriptions, v.after.places)
         items = "".join(f"<li>{_e(line, 300)}</li>" for line in said[:SHOWN_RULES])
         more = len(said) - SHOWN_RULES
         if more > 0:

@@ -14,8 +14,8 @@ import pikepdf
 
 from pdfremedy.core.model import Context
 from pdfremedy.fixes import _mcidtext, _title
-from pdfremedy.fixes._structtree import element_role, plain_int, role_map
-from pdfremedy.fixes._util import get, has_machine_tags, is_dict, struct_root
+from pdfremedy.fixes._structtree import element_role, is_element, plain_int, role_map
+from pdfremedy.fixes._util import OBJR, get, has_machine_tags, is_dict, struct_root
 
 MAX_TREE_ITEMS = 200_000  # elements, arrays and content references looked at
 _HEADINGS = ("/H1", "/Title")
@@ -72,7 +72,7 @@ def _headings(root: Any) -> list[tuple[Any, Any]]:
         item, page = walk.pop()
         if isinstance(item, pikepdf.Array):
             walk.push(item, page)
-        elif is_dict(item) and get(item, "/Type") not in (pikepdf.Name.MCR, pikepdf.Name.OBJR):
+        elif is_element(item):
             walk.see(item)
             if element_role(item, roles) in _HEADINGS:
                 found.append((item, page))
@@ -100,7 +100,7 @@ def _mcids(elem: Any, page: Any, page_one: tuple[int, int]) -> set[int]:
             if not is_dict(item):
                 raise _Unclear("an unknown kind of content")
             kind = get(item, "/Type")
-            if kind == pikepdf.Name.OBJR:
+            if kind == OBJR:
                 continue  # an annotation draws no text of the page
             page = _page_of(item, page)
             if kind != pikepdf.Name.MCR:

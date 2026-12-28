@@ -8,18 +8,19 @@ character (in pdfminer's page space) and whether a tagged or artifact sequence e
 from __future__ import annotations
 
 import bisect
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from pdfminer.converter import PDFPageAggregator
 from pdfminer.layout import LTChar
 from pdfminer.pdfinterp import PDFResourceManager
-from pdfminer.pdfpage import PDFPage
 from pdfminer.psparser import PSLiteral
 
+from pdfremedy.fixes import _pages
 from pdfremedy.fixes._artifact_shapes import over
+from pdfremedy.fixes._fastdevice import FastAggregator
 from pdfremedy.fixes._fasttokens import FastInterpreter
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
 
@@ -53,7 +54,7 @@ class TooMuchText(Exception):
     """The page, or the document, has more characters than the pass will look at."""
 
 
-class _Recorder(PDFPageAggregator):
+class _Recorder(FastAggregator):
     def __init__(self, rsrcmgr: PDFResourceManager) -> None:
         super().__init__(rsrcmgr, laparams=None)
         self.spent = 0  # characters of the pages already read
@@ -110,6 +111,25 @@ class PageChars:
     blank: list[bool] = field(default_factory=lambda: [])
     """Whether each character is white space, in the same order as ``centres``."""
 
+    @cached_property
+    def _rows(self) -> tuple[list[float], list[int], float]:
+        """The characters by height: the ``y`` of each centre, its place in ``centres``, and
+        the height of the tallest character."""
+        order = sorted(range(len(self.centres)), key=lambda k: self.centres[k][1])
+        tallest = max((b[3] - b[1] for b in self.boxes), default=0.0)
+        return [self.centres[k][1] for k in order], order, tallest
+
+    def _between(self, lo: int, hi: int, y0: float, y1: float) -> Iterable[int]:
+        """The characters from ``lo`` to ``hi`` whose centre is between ``y0`` and ``y1``, and
+        maybe others: a long line passes over many characters, few of them at its height."""
+        if hi - lo < 64:
+            return range(lo, hi)
+        ys, order, _ = self._rows
+        first, last = bisect.bisect_left(ys, y0), bisect.bisect_right(ys, y1)
+        if last - first >= hi - lo:
+            return range(lo, hi)
+        return [k for k in order[first:last] if lo <= k < hi]
+
     def through_text(self, user_rect: Rect, budget: list[int]) -> bool | None:
         """True if a horizontal line (``user_rect``, default user space) runs through the
         middle of text: a character whose box the line crosses between 30% and 70% of its
@@ -123,7 +143,8 @@ class PageChars:
         budget[0] -= hi - lo
         if budget[0] < 0:
             return None
-        for i in range(lo, hi):
+        near = self._rows[2] if hi - lo >= 64 else 0.0  # nothing it crosses is further
+        for i in self._between(lo, hi, y - near, y + near):
             bx0, by0, bx1, by1 = self.boxes[i]
             width, height = bx1 - bx0, by1 - by0
             if width <= 0 or height <= 0:
@@ -143,7 +164,9 @@ class PageChars:
         budget[0] -= hi - lo
         if budget[0] < 0:
             return None
-        return any(over((x0, y0, x1, y1), self.boxes[i]) for i in range(lo, hi))
+        near = self._rows[2] if hi - lo >= 64 else 0.0
+        found = self._between(lo, hi, y0 - near, y1 + near)
+        return any(over((x0, y0, x1, y1), self.boxes[i]) for i in found)
 
     def words(self, user_rect: Rect, budget: list[int]) -> tuple[int, int] | None:
         """``(characters that show something, untagged characters)`` with their centre inside
@@ -155,7 +178,7 @@ class PageChars:
         if budget[0] < 0:
             return None
         shown = untagged = 0
-        for i in range(lo, hi):
+        for i in self._between(lo, hi, y0, y1):
             _, cy, covered = self.centres[i]
             if y0 <= cy <= y1:
                 shown += bool(self.blank) and not self.blank[i]
@@ -172,7 +195,7 @@ class PageChars:
         if budget[0] < 0:
             return None
         total = untagged = 0
-        for i in range(lo, hi):
+        for i in self._between(lo, hi, y0, y1):
             _, cy, covered = self.centres[i]
             if y0 <= cy <= y1:
                 total += 1
@@ -189,6 +212,17 @@ def read_chars(path: Path, pages: dict[int, int]) -> dict[int, PageChars]:
 def iter_chars(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageChars]]:
     """Like :func:`read_chars`, one page at a time in page order, so a caller that is done with
     a page can let it go: a few thousand pages of characters take gigabytes."""
+    spent = 0
+    for index, got in _pages.read(_read, path, pages):
+        if spent >= MAX_CHARS_PER_DOCUMENT:
+            break  # the document's share is spent: the remaining pages stay unread
+        spent += got if isinstance(got, int) else len(got.centres)
+        if isinstance(got, PageChars) and spent <= MAX_CHARS_PER_DOCUMENT:
+            yield index, got
+
+
+def _read(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageChars | int]]:
+    """The characters of each page or, if it could not be read, how many were seen."""
     if not pages:
         return
     rsrc = PDFResourceManager()
@@ -196,37 +230,35 @@ def iter_chars(path: Path, pages: dict[int, int]) -> Iterator[tuple[int, PageCha
     interp = FastInterpreter(rsrc, device)
     last = max(pages)
     try:
-        with path.open("rb") as fh:
-            for index, page in enumerate(PDFPage.get_pages(fh, check_extractable=False)):
-                if index > last:
-                    break
-                if pages.get(index) != page.pageid:
-                    continue
-                if device.spent + len(device.centres) >= MAX_CHARS_PER_DOCUMENT:
-                    break  # the document's share is spent: the remaining pages stay unread
-                try:
-                    interp.process_page(page)
-                    mb = tuple(float(v) for v in page.mediabox)
-                    if len(mb) != 4:
-                        continue
-                    rotate = page.rotate if page.rotate in (90, 180, 270) else 0
-                    order_ix = sorted(
-                        range(len(device.centres)), key=lambda k: device.centres[k][0]
-                    )
-                    order = [device.centres[k] for k in order_ix]
-                    boxes = [device.boxes[k] for k in order_ix]
-                    blank = [device.blank[k] for k in order_ix]
-                    chars = PageChars(
-                        (mb[0], mb[1], mb[2], mb[3]),
-                        rotate,
-                        [c[0] for c in order],
-                        order,
-                        boxes,
-                        blank,
-                    )
-                except Exception:  # noqa: S112  (a page pdfminer cannot read stays unread)
-                    continue
-                yield index, chars
+        for index, page in enumerate(_pages.miner_pages(path)):
+            if index > last:
+                break
+            if pages.get(index) != page.pageid:
+                continue
+            if device.spent + len(device.centres) >= MAX_CHARS_PER_DOCUMENT:
+                break
+            try:
+                interp.process_page(page)
+                mb = tuple(float(v) for v in page.mediabox)
+                if len(mb) != 4:
+                    raise ValueError("mediabox")
+                rotate = page.rotate if page.rotate in (90, 180, 270) else 0
+                order_ix = sorted(range(len(device.centres)), key=lambda k: device.centres[k][0])
+                order = [device.centres[k] for k in order_ix]
+                boxes = [device.boxes[k] for k in order_ix]
+                blank = [device.blank[k] for k in order_ix]
+                chars = PageChars(
+                    (mb[0], mb[1], mb[2], mb[3]),
+                    rotate,
+                    [c[0] for c in order],
+                    order,
+                    boxes,
+                    blank,
+                )
+            except Exception:  # a page pdfminer cannot read stays unread
+                yield index, len(device.centres)
+                continue
+            yield index, chars
     except Exception:  # noqa: S110  (a file pdfminer cannot read: keep what we have)
         pass
 

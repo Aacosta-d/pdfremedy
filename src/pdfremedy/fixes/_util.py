@@ -7,19 +7,24 @@ from typing import Any
 import pikepdf
 
 MAX_DEPTH = 64
+# Kinds of kid of a structure element.
+# made once: a loop over a large tree feels the time it takes to make them
+MCR, OBJR = pikepdf.Name.MCR, pikepdf.Name.OBJR
+_DICTIONARIES = (pikepdf.Dictionary, pikepdf.Stream)
 
 
 def is_dict(obj: Any) -> bool:
     """True for a dictionary or a stream (which has a dictionary)."""
-    return isinstance(obj, pikepdf.Dictionary | pikepdf.Stream)
+    return isinstance(obj, _DICTIONARIES)
 
 
 def get(obj: Any, key: str) -> Any:
     """``obj[key]`` or None if ``obj`` is not a dictionary, the key is absent or reading fails."""
-    if not is_dict(obj):
+    if not isinstance(obj, _DICTIONARIES):
         return None
     try:
-        return obj.get(key)
+        # asking first: pikepdf takes six times as long to miss a key as to find it
+        return obj.get(key) if key in obj else None
     except Exception:
         return None
 

@@ -14,7 +14,17 @@ from typing import Any
 
 import pikepdf
 import pytest
-from builders import EN, StructDoc, add_page, new_pdf, paragraph, save, text_at, text_ops
+from builders import (
+    EN,
+    StructDoc,
+    add_page,
+    new_pdf,
+    paragraph,
+    save,
+    tagged_at,
+    text_at,
+    text_ops,
+)
 from forms import Form
 from pikepdf import Array, Dictionary, Name, String
 from test_review import draw, figure_doc, image, invoke
@@ -734,3 +744,58 @@ def test_a_field_name_is_used_saved_and_loaded(page: Any, tmp_path: Path) -> Non
     zoom = page.locator("button.zoom").first
     zoom.click()
     assert zoom.get_attribute("aria-pressed") == "true"
+
+
+def test_a_place_is_chosen_saved_and_loaded(page: Any, tmp_path: Path) -> None:
+    content = tagged_at(0, 40, 700, "Name") + tagged_at(1, 40, 666, "Date")
+    doc = StructDoc(content, [0, 1])
+    doc.page.obj.Annots = Array(
+        [
+            doc.pdf.make_indirect(
+                Dictionary(
+                    Type=Name.Annot,
+                    Subtype=Name.Widget,
+                    FT=Name.Tx,
+                    T=String("Text1"),
+                    Rect=Array([40, 678, 300, 690]),
+                )
+            )
+        ]
+    )
+    doc.pdf.Root.AcroForm = Dictionary(Fields=Array(list(doc.page.obj.Annots)))
+    doc.pdf.Root.Lang = String("en")
+    doc.save(tmp_path / "form.pdf")
+    invoke("review", tmp_path / "form.pdf", "-o", tmp_path / "form.html")
+    page.goto((tmp_path / "form.html").as_uri())
+    question = page.locator("fieldset[data-type=place]")
+    radios = question.get_by_role("radio")
+    assert radios.count() == 3 and page.get_by_role("radiogroup").count() == 1
+    before = page.locator("#count").inner_text()
+    question.get_by_label("I do not know").check()
+    assert page.locator("#count").inner_text() == before
+    radios.first.focus()
+    page.keyboard.press("Space")
+    page.keyboard.press("ArrowDown")  # the keyboard moves the choice
+    assert radios.nth(1).is_checked() and "done" in (question.get_attribute("class") or "")
+    data = saved(page, lambda: page.click("#save"))
+    ident = question.get_attribute("data-id")
+    assert data["files"][0]["places"] == [
+        {"id": ident, "after": radios.nth(1).get_attribute("value")}
+    ]
+    page.reload()
+    assert radios.nth(1).is_checked()  # the draft
+    radios.nth(2).check()
+    assert "done" not in (question.get_attribute("class") or "")
+    loaded = tmp_path / "answers.json"
+    loaded.write_text(json.dumps(data), encoding="utf-8")
+    page.set_input_files("#load", str(loaded))
+    page.wait_for_function("document.getElementById('status').textContent.startsWith('Loaded')")
+    assert radios.nth(1).is_checked()
+    # a page that came with the answer: "I do not know" takes it back
+    again = tmp_path / "again.html"
+    invoke("review", tmp_path / "form.pdf", "-o", again, "--answers", loaded)
+    page.goto(again.as_uri())
+    assert radios.nth(1).is_checked()
+    radios.nth(2).check()
+    data = saved(page, lambda: page.click("#save"))
+    assert data["files"][0]["places"] == [{"id": ident, "after": None}]

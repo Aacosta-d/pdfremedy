@@ -6,19 +6,19 @@ marked content belongs to the form's own stream and not to the page's ``/ParentT
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from pdfminer.converter import PDFPageAggregator
 from pdfminer.layout import LTChar, LTFigure
 from pdfminer.pdfinterp import PDFResourceManager
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdftypes import resolve1
 from pdfminer.psparser import PSLiteral
 
+from pdfremedy.fixes import _pages
+from pdfremedy.fixes._fastdevice import FastAggregator
 from pdfremedy.fixes._fasttokens import FastInterpreter
 from pdfremedy.fixes._linktext import Rect, to_layout_space
 
@@ -41,9 +41,11 @@ class Glyph:
     text: str = ""
     size: float = 0.0
     """Font size, as ``_pdfminer`` measures it."""
+    artifact_mcid: int | None = None
+    """The MCID of the /Artifact sequence around it, which should have none."""
 
 
-class _Aggregator(PDFPageAggregator):
+class _Aggregator(FastAggregator):
     """Records, for each character drawn on the page itself, the innermost marked content."""
 
     def __init__(self, rsrcmgr: PDFResourceManager) -> None:
@@ -52,7 +54,7 @@ class _Aggregator(PDFPageAggregator):
         self.tags: list[tuple[bool, int | None]] = []
         self.figures = 0
         self.page_mcids: list[int | None] = []
-        self.page_artifact: list[bool] = []
+        self.page_artifact: list[tuple[bool, int | None]] = []
 
     def begin_tag(self, tag: PSLiteral, props: Any = None) -> None:
         mcid: int | None = None
@@ -77,16 +79,16 @@ class _Aggregator(PDFPageAggregator):
     def render_char(self, *args: Any, **kwargs: Any) -> float:
         if self.figures == 0:
             found: int | None = None
-            in_artifact = False
+            around: tuple[bool, int | None] = (False, None)
             for artifact, mcid in reversed(self.tags):
                 if artifact:
-                    in_artifact = True
+                    around = (True, mcid)
                     break
                 if mcid is not None:
                     found = mcid
                     break
             self.page_mcids.append(found)
-            self.page_artifact.append(in_artifact)
+            self.page_artifact.append(around)
         return super().render_char(*args, **kwargs)
 
 
@@ -130,11 +132,11 @@ def _glyphs(agg: _Aggregator) -> list[Glyph]:
             raise RuntimeError("page layout too large")
         if isinstance(node, LTChar):
             mcid = None
-            artifact = False
+            artifact, own = False, None
             if at_page:
                 at_top += 1
                 mcid = next(top, None)
-                artifact = next(art, False)
+                artifact, own = next(art, (False, None))
             text = node.get_text()
             out.append(
                 Glyph(
@@ -146,6 +148,7 @@ def _glyphs(agg: _Aggregator) -> list[Glyph]:
                     artifact,
                     text,
                     float(node.size),
+                    own,
                 )
             )
         elif isinstance(node, LTFigure):
@@ -158,35 +161,42 @@ def _glyphs(agg: _Aggregator) -> list[Glyph]:
 def extract(source: Path | BinaryIO, pages: dict[int, int]) -> dict[int, PageGlyphs]:
     """Glyphs of each page in ``pages`` (index -> page object number), keyed by index. A page
     that pdfminer cannot read, or that does not match, is missing from the result."""
-    out: dict[int, PageGlyphs] = {}
+    if not isinstance(source, Path):
+        return dict(_read(source, pages))
+    return dict(_pages.read(_read, source, pages))
+
+
+def _read(source: Path | BinaryIO, pages: dict[int, int]) -> Iterator[tuple[int, PageGlyphs]]:
     if not pages:
-        return out
+        return
     rsrc = PDFResourceManager()
     device = _Aggregator(rsrc)
     interp = _Interpreter(rsrc, device)
-    with source.open("rb") if isinstance(source, Path) else contextlib.nullcontext(source) as fh:
-        fh.seek(0)
-        try:
-            for index, page in enumerate(PDFPage.get_pages(fh, check_extractable=False)):
-                if index > max(pages):
-                    break
-                if pages.get(index) != page.pageid:
-                    continue
-                device.tags = []
-                device.figures = 0
-                device.page_mcids = []
-                device.page_artifact = []
-                try:
-                    interp.process_page(page)
-                    glyphs = _glyphs(device)
-                    x0, y0, x1, y1 = (float(v) for v in page.mediabox)
-                    rotate = page.rotate if page.rotate in (90, 180, 270) else 0
-                except Exception:  # noqa: S112  (a page pdfminer cannot read)
-                    continue
-                out[index] = PageGlyphs(glyphs, (x0, y0, x1, y1), rotate)
-        except Exception:  # noqa: S110  (a file pdfminer cannot read: keep what we have)
-            pass
-    return out
+    if isinstance(source, Path):
+        found = _pages.miner_pages(source)
+    else:
+        source.seek(0)
+        found = PDFPage.get_pages(source, check_extractable=False)
+    try:
+        for index, page in enumerate(found):
+            if index > max(pages):
+                break
+            if pages.get(index) != page.pageid:
+                continue
+            device.tags = []
+            device.figures = 0
+            device.page_mcids = []
+            device.page_artifact = []
+            try:
+                interp.process_page(page)
+                glyphs = _glyphs(device)
+                x0, y0, x1, y1 = (float(v) for v in page.mediabox)
+                rotate = page.rotate if page.rotate in (90, 180, 270) else 0
+            except Exception:  # noqa: S112  (a page pdfminer cannot read)
+                continue
+            yield index, PageGlyphs(glyphs, (x0, y0, x1, y1), rotate)
+    except Exception:  # noqa: S110  (a file pdfminer cannot read: keep what we have)
+        pass
 
 
 def inside(glyph: Glyph, regions: Sequence[Rect]) -> bool:

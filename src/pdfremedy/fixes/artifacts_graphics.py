@@ -56,14 +56,18 @@ Everything else is left as it is and counted in the report.
 
 from __future__ import annotations
 
+import contextlib
 import zlib
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pikepdf
 
 from pdfremedy.core.model import Context, Note, PassResult
+from pdfremedy.fixes import _pages
 from pdfremedy.fixes._artifact_chars import MAX_CHECKS, PageChars, iter_chars, same_box
 from pdfremedy.fixes._artifact_near import near_graphics
 from pdfremedy.fixes._artifact_patterns import dense_groups
@@ -78,7 +82,7 @@ from pdfremedy.fixes._artifact_scan import (
     scan_page,
 )
 from pdfremedy.fixes._artifact_shapes import Pairs, corners, grown
-from pdfremedy.fixes._bounds import bounds_of
+from pdfremedy.fixes._bounds import Bounds, bounds_of
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect
 from pdfremedy.fixes._util import inherited, struct_root
@@ -162,11 +166,34 @@ def _rewrite(instructions: list[Any], decorative: list[Span]) -> bytes:
     return pikepdf.unparse_content_stream(out)
 
 
+def _rewrite_run(
+    source: Path, wanted: dict[int, tuple[_pages.Contents, list[Span]]]
+) -> Iterator[tuple[int, bytes | None]]:
+    """The new content of each page, compressed. None if it is up to the caller."""
+    with _pages.opened(source) as pdf:
+        for index, (contents, decorative) in wanted.items():
+            data = None
+            with contextlib.suppress(Exception):
+                content = _pages.content_now(pdf, index, contents)
+                if content is not None:
+                    data = _rewritten(content, decorative)
+            yield index, data
+
+
+def _rewritten(content: Any, decorative: list[Span]) -> bytes:
+    return compressed(_rewrite(list(pikepdf.parse_content_stream(content)), decorative))
+
+
+def compressed(data: bytes) -> bytes:
+    return zlib.compress(data, 9)
+
+
 def set_content(pdf: pikepdf.Pdf, index: int, data: bytes) -> None:
-    """Give page ``index`` one new compressed content stream."""
-    stream = pdf.make_stream(zlib.compress(data, 9))
+    """Give page ``index`` one new content stream, already :func:`compressed`."""
+    stream = pdf.make_stream(data)
     stream["/Filter"] = pikepdf.Name.FlateDecode
     pdf.pages[index].obj["/Contents"] = stream
+    _pages.wrote(stream)
 
 
 def _describe(
@@ -234,6 +261,7 @@ class ArtifactsGraphicsPass:
         changes: list[Note] = []
         rects_no_text = rects_untagged = patterns = through_text = near = 0
         rewritten: set[tuple[int, int]] = set()
+        written = self._written(pdf, ctx, pages)
         for p in pages:
             og = pdf.pages[p.index].obj.objgen
             if p.decorative and og in rewritten:
@@ -242,10 +270,7 @@ class ArtifactsGraphicsPass:
                 continue
             rewritten.add(og)
             if p.decorative:
-                # parsed again rather than kept from the analysis: holding every page's
-                # instructions at once takes gigabytes on a document of a few thousand pages
-                instructions = list(pikepdf.parse_content_stream(pdf.pages[p.index]))
-                set_content(pdf, p.index, _rewrite(instructions, p.decorative))
+                set_content(pdf, p.index, next(written)[1])
                 n = len(p.decorative)
                 changes.append(Note(f"Marked {n} decorative path(s) as artifacts.", p.index + 1))
             total.add(p.scan.counts)
@@ -263,6 +288,29 @@ class ArtifactsGraphicsPass:
             pending.append(Note(summary))
         pending.sort(key=lambda n: (n.page is None, n.page or 0))
         return PassResult(tuple(changes), tuple(pending), data=None if summary is None else data)
+
+    @staticmethod
+    def _written(
+        pdf: pikepdf.Pdf, ctx: Context, pages: list[PageAnalysis]
+    ) -> Iterator[tuple[int, bytes]]:
+        """The new content of each page that gets one, in page order.
+
+        Parsed again rather than kept from the analysis: holding every page's instructions at
+        once takes gigabytes on a document of a few thousand pages."""
+        todo: dict[int, list[Span]] = {}
+        seen: set[tuple[int, int]] = set()
+        for p in pages:
+            og = pdf.pages[p.index].obj.objgen
+            if p.decorative and og not in seen:
+                todo[p.index] = p.decorative
+            seen.add(og)
+        wanted: dict[int, tuple[_pages.Contents, list[Span]] | None] = {}
+        for index, spans in todo.items():
+            contents = _pages.contents_of(pdf.pages[index].obj)
+            wanted[index] = None if contents is None else (contents, spans)
+        return _pages.each(
+            _rewrite_run, ctx.source, wanted, lambda i: _rewritten(pdf.pages[i], todo[i])
+        )
 
 
 @dataclass(frozen=True)
@@ -298,6 +346,58 @@ class Summary:
         )
 
 
+@dataclass
+class _Scanned:
+    """What a helper found on one page, and what it spent of the budgets of the document."""
+
+    scan: PageScan
+    operators: int  # without those of ``forms``
+    forms: dict[tuple[int, int], tuple[int, Counts]]
+    """The forms first read for this page. One process reads a form once for the whole
+    document, but every run of pages reads it again."""
+    pairs: int
+
+    def spent(self, known: dict[tuple[int, int], Counts]) -> int:
+        """What the page takes when the forms in ``known`` were read before."""
+        return self.operators + sum(n for og, (n, _) in self.forms.items() if og not in known)
+
+
+def _scan_run(
+    source: Path, wanted: dict[int, _pages.Contents]
+) -> Iterator[tuple[int, _Scanned | None]]:
+    """The scan of each page as it is in the file. None for a page that is another one now,
+    cannot be read or has too much content, which the caller looks at itself."""
+    memo: dict[tuple[int, int], Counts] = {}
+    with _pages.opened(source) as pdf:
+        for index, contents in wanted.items():
+            budget, pairs = Budget(MAX_OPERATORS), Pairs()
+            before = pairs.left
+            found = None
+            with contextlib.suppress(Exception):
+                page = pdf.pages[index]
+                content = _pages.content_now(pdf, index, contents)
+                if content is not None:
+                    resources = inherited(page.obj, "/Resources")
+                    instructions = list(pikepdf.parse_content_stream(content))
+                    scan = scan_page(instructions, resources, budget, memo, pairs, strict=True)
+                    forms = {og: (n, memo[og]) for og, n in budget.forms.items()}
+                    own = MAX_OPERATORS - budget.left - sum(budget.forms.values())
+                    found = _Scanned(scan, own, forms, before - pairs.left)
+            yield index, found
+
+
+def _scans(pdf: pikepdf.Pdf, ctx: Context, bounds: Bounds) -> Iterator[tuple[int, _Scanned | None]]:
+    """The pages other processes can scan, in page order."""
+    if not _pages.in_parallel(len(pdf.pages)):
+        return
+    wanted: dict[int, _pages.Contents] = {}
+    for index, page in enumerate(pdf.pages):
+        contents = _pages.contents_of(page.obj)
+        if contents is not None and bounds.problem([index]) is None:
+            wanted[index] = contents
+    yield from _pages.read(_scan_run, ctx.source, wanted)
+
+
 def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[Note]]:
     """Find what each readable page holds. Returns the pages that can be rewritten and a note
     for every page that was left alone. Nothing in ``pdf`` changes."""
@@ -307,21 +407,35 @@ def analyse(pdf: pikepdf.Pdf, ctx: Context) -> tuple[list[PageAnalysis], list[No
     pairs = Pairs()
     pages: list[PageAnalysis] = []
     skipped: list[Note] = []
+    scans = _scans(pdf, ctx, bounds)
+    ahead = next(scans, None)
     for index, page in enumerate(pdf.pages):
         number = index + 1
+        done = None
+        if ahead is not None and ahead[0] == index:
+            done = ahead[1]
+            ahead = next(scans, None)
         try:
             if bounds.problem([index]) is not None:
                 skipped.append(Note(_TOO_MUCH, number))
                 continue
             resources = inherited(page.obj, "/Resources")
-            # each page has its own budget, cut short when the document's is nearly spent
-            allowed = min(MAX_OPERATORS, document_left)
-            budget = Budget(allowed)
-            instructions = list(pikepdf.parse_content_stream(page))
-            try:
-                scan = scan_page(instructions, resources, budget, form_memo, pairs, strict=True)
-            finally:
-                document_left -= allowed - max(budget.left, 0)
+            # what a helper found holds if the document's budgets would have allowed it too
+            spent = 0 if done is None else done.spent(form_memo)
+            if done is not None and spent <= document_left and done.pairs < pairs.left:
+                document_left -= spent
+                pairs.take(done.pairs)
+                scan = done.scan
+                form_memo.update({og: counts for og, (_, counts) in done.forms.items()})
+            else:
+                # each page has its own budget, cut short when the document's is nearly spent
+                allowed = min(MAX_OPERATORS, document_left)
+                budget = Budget(allowed)
+                instructions = list(pikepdf.parse_content_stream(page))
+                try:
+                    scan = scan_page(instructions, resources, budget, form_memo, pairs, strict=True)
+                finally:
+                    document_left -= allowed - max(budget.left, 0)
         except ScanLimit:
             if document_left > 0:
                 skipped.append(Note(_TOO_MUCH, number))

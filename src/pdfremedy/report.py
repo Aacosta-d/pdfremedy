@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from pdfremedy import __version__
+from pdfremedy import __version__, where
 from pdfremedy.core.model import Note, PassResult
 from pdfremedy.rules import increased_rules, unmasked_rules
 from pdfremedy.verapdf import VeraResult
@@ -81,7 +81,15 @@ class Verification:
 def _vera_json(r: VeraResult | None) -> dict[str, Any] | None:
     if r is None:
         return None
-    return {"failed_checks": r.failed_checks, "failed_rules": len(r.rules), "rules": r.rules}
+    return {
+        "failed_checks": r.failed_checks,
+        "failed_rules": len(r.rules),
+        "rules": r.rules,
+        "pages": {
+            rule: {"pages": sorted(p.pages), "complete": not (p.more or p.elements)}
+            for rule, p in sorted(r.places.items())
+        },
+    }
 
 
 def to_json(
@@ -157,13 +165,16 @@ def render_passes(results: Mapping[str, PassResult], *, dry: bool) -> list[str]:
     return lines
 
 
-def _rule_lines(rules: Mapping[str, int], descriptions: Mapping[str, str], title: str) -> list[str]:
+def _rule_lines(rules: Mapping[str, int], result: VeraResult, title: str) -> list[str]:
     if not rules:
         return []
     lines = [f"  {title}:"]
     for rule, count in sorted(rules.items())[:SHOWN_RULES]:
-        desc = clean(descriptions.get(rule, ""), 110)
+        desc = clean(result.descriptions.get(rule, ""), 110)
         lines.append(f"    {rule}  x{count}  {desc}".rstrip())
+        found = where.sentence([result.places.get(rule)])
+        if found:
+            lines.append(f"      {found}")
     if len(rules) > SHOWN_RULES:
         lines.append(f"    ... and {len(rules) - SHOWN_RULES} more (see --json)")
     return lines
@@ -185,8 +196,8 @@ def render_check_rules(v: Verification, fixable: Iterable[str]) -> list[str]:
     ]
     mine = {r: n for r, n in before.rules.items() if r in fix}
     rest = {r: n for r, n in before.rules.items() if r not in fix}
-    lines += _rule_lines(mine, before.descriptions, "pdfremedy can fix")
-    lines += _rule_lines(rest, before.descriptions, "needs a person or is not covered yet")
+    lines += _rule_lines(mine, before, "pdfremedy can fix")
+    lines += _rule_lines(rest, before, "needs a person or is not covered yet")
     return lines
 
 
@@ -203,7 +214,7 @@ def render_verification(v: Verification) -> list[str]:
         f"veraPDF {clean(v.version or '')}: failed checks {v.before.failed_checks} -> "
         f"{after.failed_checks}, failed rules {len(v.before.rules)} -> {len(after.rules)}"
     ]
-    lines += _rule_lines(after.rules, after.descriptions, "still failing")
+    lines += _rule_lines(after.rules, after, "still failing")
     if v.worse:
         lines.append("WARNING: more failed checks after the fix in these rules:")
         for rule in v.worse:

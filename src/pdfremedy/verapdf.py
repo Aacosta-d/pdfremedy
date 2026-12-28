@@ -27,6 +27,7 @@ from typing import Any, cast
 
 from pdfremedy import cancel
 from pdfremedy.verapdf_server import Server, ServerTimeout
+from pdfremedy.where import Places, places_of
 
 FLAVOUR = "ua1"
 DEFAULT_XMX = "2g"
@@ -56,13 +57,14 @@ class VeraError(Exception):
 class VeraResult:
     """Validation outcome for one file: failed rules as ``<clause>-<test>`` -> failedChecks.
 
-    ``descriptions`` maps the same rule ids to veraPDF's wording. It is not part of equality
-    or of the JSON form.
+    ``descriptions`` maps the same rule ids to veraPDF's wording, and ``places`` to where the
+    failed checks are. They are not part of equality or of the JSON form.
     """
 
     compliant: bool
     rules: dict[str, int]
     descriptions: dict[str, str] = field(default_factory=lambda: {}, compare=False)
+    places: dict[str, Places] = field(default_factory=lambda: {}, compare=False)
 
     @property
     def failed_checks(self) -> int:
@@ -90,13 +92,16 @@ def parse_report(text: str) -> dict[str, VeraResult | str]:
         vr = results[0]
         rules: dict[str, int] = {}
         descriptions: dict[str, str] = {}
+        places: dict[str, Places] = {}
         for rs in vr.get("details", {}).get("ruleSummaries", []):
             if rs.get("status") == "failed":
                 rule = f"{rs['clause']}-{rs['testNumber']}"
                 rules[rule] = int(rs["failedChecks"])
                 if isinstance(rs.get("description"), str):
                     descriptions[rule] = rs["description"]
-        out[name] = VeraResult(bool(vr["compliant"]), rules, descriptions)
+                checks = cast("list[dict[str, Any]]", rs.get("checks") or [])
+                places[rule] = places_of([c.get("context") for c in checks], rules[rule])
+        out[name] = VeraResult(bool(vr["compliant"]), rules, descriptions, places)
     return out
 
 

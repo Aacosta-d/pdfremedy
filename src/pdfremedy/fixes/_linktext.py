@@ -24,8 +24,9 @@ from typing import Any
 import pikepdf
 from pdfminer.layout import LAParams, LTChar, LTTextLine
 from pdfminer.pdfinterp import PDFResourceManager
-from pdfminer.pdfpage import PDFPage
 
+from pdfremedy.fixes import _pages
+from pdfremedy.fixes._fastdevice import FastAggregator
 from pdfremedy.fixes._fasttokens import FastInterpreter
 from pdfremedy.fixes._util import get
 
@@ -419,41 +420,45 @@ def extract(path: Path, requests: Sequence[Request]) -> dict[tuple[int, int], li
     """Text for each requested link, keyed by ``(page_index, i)``.
 
     A missing key means the page could not be read (pdfminer failed or the page did not match).
-    An empty list means no text is under the link. Only the requested pages are interpreted, in
-    one pass over the file.
+    An empty list means no text is under the link. Only the requested pages are interpreted.
     """
-    from pdfminer.converter import PDFPageAggregator
-
     wanted = {r.page_index: r for r in requests}
-    out: dict[tuple[int, int], list[Row]] = {}
+    return {
+        (index, i): rows
+        for index, links in _pages.read(_read, path, wanted)
+        for i, rows in enumerate(links)
+    }
+
+
+def _read(path: Path, wanted: dict[int, Request]) -> Iterator[tuple[int, list[list[Row]]]]:
     if not wanted:
-        return out
+        return
     rsrc = PDFResourceManager()
-    device = PDFPageAggregator(rsrc, laparams=_LAPARAMS)
+    device = FastAggregator(rsrc, laparams=_LAPARAMS)
     interp = FastInterpreter(rsrc, device)
-    with path.open("rb") as fh:
-        try:
-            for index, page in enumerate(PDFPage.get_pages(fh, check_extractable=False)):
-                req = wanted.get(index)
-                if req is None:
-                    if index >= max(wanted):
-                        break
-                    continue
-                if page.pageid != req.page_objid:
-                    continue
-                try:
-                    interp.process_page(page)
-                    lines = placed(_text_lines(device.get_result()))
-                    rotate = page.rotate if page.rotate in (90, 180, 270) else 0
-                    mediabox = page.mediabox
-                    for i, regions in enumerate(req.regions):
-                        moved = [to_layout_space(r, mediabox, rotate) for r in regions]
-                        out[(index, i)] = rows_in_regions(lines, moved)
-                except Exception:  # noqa: S112  (a page pdfminer cannot read: no text for it)
-                    continue
-        except Exception:  # noqa: S110  (a file pdfminer cannot read: keep what we have)
-            pass
-    return out
+    try:
+        for index, page in enumerate(_pages.miner_pages(path)):
+            req = wanted.get(index)
+            if req is None:
+                if index >= max(wanted):
+                    break
+                continue
+            if page.pageid != req.page_objid:
+                continue
+            try:
+                interp.process_page(page)
+                lines = placed(_text_lines(device.get_result()))
+                rotate = page.rotate if page.rotate in (90, 180, 270) else 0
+                mediabox = page.mediabox
+                links = [
+                    rows_in_regions(lines, [to_layout_space(r, mediabox, rotate) for r in regions])
+                    for regions in req.regions
+                ]
+            except Exception:  # noqa: S112  (a page pdfminer cannot read: no text for it)
+                continue
+            yield index, links
+    except Exception:  # noqa: S110  (a file pdfminer cannot read: keep what we have)
+        pass
 
 
 def uri_of(annot: Any) -> str | None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from pdfremedy.core.model import Pass
+from pdfremedy.fixes.artifact_tags import ArtifactTagsPass
 from pdfremedy.fixes.artifacts_graphics import ArtifactsGraphicsPass
 from pdfremedy.fixes.cidset import CidSetPass
 from pdfremedy.fixes.field_names import FieldNamesPass
@@ -18,6 +19,7 @@ from pdfremedy.fixes.link_contents import LinkContentsPass
 from pdfremedy.fixes.link_struct import LinkStructPass
 from pdfremedy.fixes.list_items import ListItemsPass
 from pdfremedy.fixes.marked import MarkedPass
+from pdfremedy.fixes.note_ids import NoteIdsPass
 from pdfremedy.fixes.row_graphics import RowGraphicsPass
 from pdfremedy.fixes.table_scope import TableScopePass
 from pdfremedy.fixes.table_span import TableSpanPass
@@ -44,6 +46,8 @@ REGISTRY: dict[str, Callable[[], Pass]] = {
     FormStructPass.name: FormStructPass,
     FieldNamesPass.name: FieldNamesPass,
     ListItemsPass.name: ListItemsPass,
+    NoteIdsPass.name: NoteIdsPass,
+    ArtifactTagsPass.name: ArtifactTagsPass,
     # before table-span, which leaves a table with something else in a row alone
     RowGraphicsPass.name: RowGraphicsPass,
     TableSpanPass.name: TableSpanPass,

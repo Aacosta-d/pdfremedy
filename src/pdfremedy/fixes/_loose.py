@@ -35,7 +35,7 @@ from pdfremedy.fixes._content import MAX_FORM_DEPTH, MAX_TREE_NODES, ScanLimit
 from pdfremedy.fixes._figures import PageContent, read_page
 from pdfremedy.fixes._linktext import annotation_rect, number, to_layout_space
 from pdfremedy.fixes._tagwrite import name_of, roundtrip_problem
-from pdfremedy.fixes._util import MAX_DEPTH, get, inherited, is_dict, struct_root
+from pdfremedy.fixes._util import MAX_DEPTH, MCR, OBJR, get, inherited, is_dict, struct_root
 from pdfremedy.render import Renderer
 
 MAX_SPOTS = 20_000  # per document
@@ -914,7 +914,7 @@ class Places:
                 for kid in _structtree.kids_of(node):
                     at = at_page
                     if is_dict(kid):
-                        if get(kid, "/Type") not in (pikepdf.Name.MCR, pikepdf.Name.OBJR):
+                        if get(kid, "/Type") not in (MCR, OBJR):
                             todo.append((kid, at_page))
                             continue
                         at = get(kid, "/Pg") if is_dict(get(kid, "/Pg")) else at_page

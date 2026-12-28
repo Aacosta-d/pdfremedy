@@ -24,6 +24,8 @@ this order.
 | `form-struct` | Puts each visible form field alone in a `Form` element (7.18.4-1, 7.18.4-2), in tagged documents with a `/ParentTree`. A `Form` shared by several fields is split, and text inside a `Form` moves beside it in the same order. A field missing from the tree is added next to the text under it or on its line, or else at the one caption above or below it. In a table, it goes into the empty cell beside that text only if the other rows show that it stands in that column. When the page does not show where it is read, it is reported and left out. When the field stands in the middle of one run of text, the run is cut in two in the page content; the page draws and reads as before. Empty `Form` elements are removed once every field is tagged. See [ADR 0017](decisions/0017-form-structure.md). |
 | `field-names` | Gives form fields the name their widgets already carry (7.18.1-3). A screen reader reads `/TU` from the field, so a `/TU` that sits only on a widget below it is not heard. When the widgets that have a text agree, it is copied to the field. A group whose buttons carry different texts gets each as the `/Alt` of the `Form` element of its button, only if every button can. Needs a language. It makes no text up. Hidden widgets and widgets outside the crop box need no name. See [ADR 0018](decisions/0018-field-names.md). |
 | `list-items` | Moves what a list item holds besides its `Lbl` and `LBody` into the `LBody` (7.2-20), or wraps it in a new one, without changing the order of the content. A list item is left alone and reported if that would take something across a label or marked content, or if it holds another `LI`, an unknown type, two bodies or a body with replacement text. See [ADR 0019](decisions/0019-nesting.md). |
+| `note-ids` | Gives every footnote (`Note`) without an `/ID` one of its own (7.9-1) and lists it in the `/IDTree`. The identifier is a name for programs, and no reader shows it. An `/ID` that is already there is kept. See [ADR 0023](decisions/0023-decoration-and-content.md). |
+| `artifact-tags` | Settles content that the document calls decoration and real content at once (7.1-1, 7.1-2, 7.1-5). PDF 1.7 has no element type `Artifact`, so what such an element lists counts as content. If it shows no text, the content becomes a real `/Artifact` and the element is removed. If it holds text, tags or a description, it is left alone and reported. In a background that the pages draw only as decoration, it takes out tags left over from another document, which no element lists. If that background holds text, the page is reported, because a screen reader does not read it. See [ADR 0023](decisions/0023-decoration-and-content.md). |
 | `row-graphics` | Takes table lines and cell shading out of table rows in the structure tree (7.2-10): an element directly in a `TR` that is not a `TH` or `TD`, and holds only marked content that draws thin lines, borders, filled cell rectangles or nothing. That content becomes `/Artifact`, and the element is removed. The page looks the same. It leaves alone and reports anything with text, images, forms, shadings, patterns or other shapes, and elements with a description, replacement text, an identifier or an object reference. See [ADR 0019](decisions/0019-nesting.md). |
 | `table-span` | Sets `/ColSpan` where the page shows it (7.2-42, 7.2-43). On a cell that is alone in its row, so that a title or divider row covers the whole table. It does this only if every other row covers the same two or more columns, there are at least two of those rows and they are half the table or more, and the table is then a full grid. A lone number is left alone, because it belongs to one column, and so is a lone cell that holds a form field or content inside a form, or a picture with no words beside it. So is one whose text starts inside the table without being centred or wider than its column, such as the second line of a wrapped title. A table nested with another is left alone too. In other irregular tables it uses the vertical ruling lines: every row with text must have one space between lines for each cell, with the text of each inside its own, and no cell may have a `/RowSpan` or another `/ColSpan`. It also removes a `TR` with nothing in it, which nothing else refers to, when the table is then regular and at least two rows are left, with no `/RowSpan` and no row of one cell with an unproven `/ColSpan`. Otherwise the table is reported. A table is also left alone if widening it would make it fail 7.5-1 and `table-scope` could not fix that. See [ADR 0011](decisions/0011-table-scope-and-layer-names.md). |
 | `table-scope` | Sets `/Scope` on table header cells (7.5-1): `/Column` in the rows of headers at the top, `/Row` for a header that starts a row of data. It changes a table only if the tags form a full grid with no nesting, `/Headers` or cell IDs, and the text on the page is laid out the same way. It leaves alone tables that look like something else, such as a list of labels and values or a table split by section rows. Never changes `TH` or `TD` or replaces a `/Scope`. |
@@ -80,6 +82,10 @@ veraPDF 1.30.4: failed checks 9 -> 1, failed rules 3 -> 1
     5-1  x1  The PDF/UA version and conformance level of a file shall be specified using ...
 Automated checks do not cover everything. Alt text, reading order and table structure still need a person.
 ```
+
+Under each rule that still fails, a line such as `Where: pages 1, 3 and 7.` says where. veraPDF
+lists the place of up to 100 failed checks of a rule; when some have no known page, the line ends
+in "and others". With `--json` the same is in `pages`, by rule, with `complete` false in that case.
 
 When veraPDF finds no failed checks and nothing is left for a person, the report says the file
 passes the automated PDF/UA-1 checks. That is not a statement that the file is accessible.
@@ -169,6 +175,18 @@ In `answers.json` a file entry can hold:
 ```
 
 A name is at most 300 characters. `id` comes from the field's full name, its type and where its widgets are, so an answer for a field that changed is reported and not applied. A field left unanswered stays in the report and the file gets no PDF/UA identifier.
+
+### Where form fields are read
+
+`fix` leaves a field out of the structure tree when the page does not show which text is its label. `review` then asks "Which text comes just before this field when the page is read aloud?", with a picture of the field and up to 8 pieces of text from the page. "I do not know" writes no answer, or takes back the one given before. Each button of a radio group is asked on its own. A file lists at most 1,000 such fields. Fields held for another reason, such as untagged text under them, are not asked.
+
+In `answers.json` a file entry can hold:
+
+```json
+"places": [{"id": "<64 hexadecimal characters>", "after": "14-1f2e3d4c"}]
+```
+
+`after` is the text that the field is read after, as the question offered it: the number of its marked content and a check of its words. `null` takes back an earlier answer. An answer that does not fit the file any more is reported and not applied. See [ADR 0017](decisions/0017-form-structure.md).
 
 ### Reading order
 

@@ -18,6 +18,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from importlib import resources
+from typing import TypeVar
 
 from pdfremedy import html_report, report
 from pdfremedy.answers import MAX_ALT, MAX_FIELD_NAME, MAX_NAME
@@ -26,7 +27,7 @@ from pdfremedy.fixes._tagplan_ask import OrderQuestion
 from pdfremedy.fixes._title import MAX_LENGTH as MAX_TITLE
 from pdfremedy.fixes._title import Doubt
 from pdfremedy.fixes.lang import LANG_PATTERN
-from pdfremedy.questions import FieldQuestion, FigureQuestion
+from pdfremedy.questions import FieldQuestion, FigureQuestion, PlaceQuestion
 
 MAX_HTML_IMAGE_BYTES = 40 * 1024 * 1024  # of PNG in the whole page
 SHOWN_PAGES = 30
@@ -58,6 +59,7 @@ class ReviewFile:
     figures: tuple[FigureQuestion, ...] = ()
     orders: tuple[OrderQuestion, ...] = ()
     fields: tuple[FieldQuestion, ...] = ()
+    places: tuple[PlaceQuestion, ...] = ()
     notes: tuple[str, ...] = ()
     previous: FileAnswers = field(default_factory=FileAnswers)
     error: str | None = None
@@ -67,7 +69,7 @@ class ReviewFile:
 
     @property
     def questions(self) -> int:
-        asked = len(self.figures) + len(self.orders) + len(self.fields)
+        asked = len(self.figures) + len(self.orders) + len(self.fields) + len(self.places)
         return self.ask_title + self.ask_lang + asked
 
 
@@ -301,14 +303,14 @@ def _figure_question(i: int, n: int, f: ReviewFile, q: FigureQuestion, others: i
     )
 
 
-def _field_picture(q: FieldQuestion) -> str:
+def _field_picture(q: FieldQuestion | PlaceQuestion, page: int) -> str:
     """A cut-out of the page with the field outlined: a heavy line with a white rim, which is
     seen without its colour."""
     if q.png is None:
         why = q.missing or "Open the PDF to see it."
         return (
             f'<p class="hint">No picture here. {_e(why)} The field is {_e(q.where)} on page '
-            f"{q.pages[0]}.</p>"
+            f"{page}.</p>"
         )
     data = base64.b64encode(q.png).decode()
     width, height = struct.unpack(">II", q.png[16:24])
@@ -323,7 +325,7 @@ def _field_picture(q: FieldQuestion) -> str:
         '<button type="button" class="zoom" aria-pressed="false">Larger picture</button>'
         f'<div class="sheet crop" tabindex="0" role="group" aria-label="Picture of the field">'
         '<div class="page">'
-        f'<img src="data:image/png;base64,{data}" alt="Part of page {q.pages[0]}, with the '
+        f'<img src="data:image/png;base64,{data}" alt="Part of page {page}, with the '
         'field this question is about outlined" loading="lazy">'
         f'<svg viewBox="0 0 {width} {height}" aria-hidden="true">{"".join(shapes)}</svg>'
         "</div></div>"
@@ -351,7 +353,7 @@ def _field_question(i: int, n: int, f: ReviewFile, q: FieldQuestion) -> str:
     return (
         f'<fieldset class="question" data-type="field" data-id="{_e(q.id, 64)}">'
         f"<legend>Field {n}, page {page}: {_e(q.kind.lower())}</legend>"
-        f"{_field_picture(q)}{several}"
+        f"{_field_picture(q, page)}{several}"
         f'<label for="{field_id}">Name of this field</label>'
         f'<input type="text" id="{field_id}" maxlength="{MAX_FIELD_NAME}" '
         f'value="{_e(before, MAX_FIELD_NAME, report.JOINERS)}" autocomplete="off" '
@@ -379,11 +381,55 @@ def _field_questions(i: int, f: ReviewFile) -> str:
     )
 
 
+def _place_question(i: int, n: int, number: int, f: ReviewFile, q: PlaceQuestion) -> str:
+    """``n`` makes its ids unique; ``number`` is the one in its legend."""
+    before = next((a.after for a in f.previous.places if a.id == q.id), None)
+    ident = f"f{i}-w{n}"
+    choices = "".join(
+        f'<label class="check"><input type="radio" name="{ident}" value="{value}"'
+        f"{' checked' if value == before else ''}> <span>{_e(text, 200, report.JOINERS)}</span>"
+        "</label>"
+        for value, text in q.choices
+    )
+    return (
+        f'<fieldset class="question" data-type="place" data-id="{_e(q.id, 64)}">'
+        f"<legend>Field {number}, page {q.page}: {_e(q.kind.lower())}</legend>"
+        f"{_field_picture(q, q.page)}"
+        f'<p class="ask" id="{ident}-ask">Which text comes just before this field when the '
+        "page is read aloud?</p>"
+        f'<div class="choices" role="radiogroup" aria-labelledby="{ident}-ask">{choices}'
+        f'<label class="check"><input type="radio" name="{ident}" value=""> '
+        "<span>I do not know</span></label></div></fieldset>"
+    )
+
+
+def _place_questions(i: int, f: ReviewFile) -> str:
+    if not f.places:
+        return ""
+    # a field that is also asked for a name keeps its number
+    named = {q.id: n for n, q in enumerate(f.fields, 1)}
+    number = len(f.fields)
+    items: list[str] = []
+    for n, q in enumerate(f.places, 1):
+        if q.id not in named:
+            number += 1
+        items.append(_place_question(i, n, named.get(q.id, number), f, q))
+    return (
+        "<h3>Where form fields are read</h3>"
+        '<p class="note">A screen reader reads a page in order. The page does not show which '
+        "text goes with these fields. The field is outlined in each picture.</p>"
+        f"{''.join(items)}"
+    )
+
+
+_Pictured = TypeVar("_Pictured", FieldQuestion, PlaceQuestion)
+
+
 def within_budget_fields(
-    fields: Sequence[FieldQuestion], left: int
-) -> tuple[tuple[FieldQuestion, ...], int]:
+    fields: Sequence[_Pictured], left: int
+) -> tuple[tuple[_Pictured, ...], int]:
     """Like :func:`within_budget`, for the pictures of the form fields."""
-    out: list[FieldQuestion] = []
+    out: list[_Pictured] = []
     for q in fields:
         if q.png is not None:
             if len(q.png) > left:
@@ -593,6 +639,7 @@ def _sections(files: Sequence[ReviewFile]) -> str:
         body += [_order_question(i, f, q) for q in f.orders]
         body.append(_figures(i, f, files_with))
         body.append(_field_questions(i, f))
+        body.append(_place_questions(i, f))
         out.append(
             f'<section class="file" data-sha="{_e(f.sha, 64)}" '
             f'data-name="{_e(f.name, MAX_NAME)}">{"".join(body)}</section>'
@@ -630,7 +677,8 @@ def render(
     total = sum(f.questions for f in files)
     ids = "".join(
         f"{f.sha}:{f.ask_title}{f.ask_lang}{[q.ids for q in f.figures]}"
-        f"{[q.id for q in f.orders]}{[q.id for q in f.fields]}{f.previous};"
+        f"{[q.id for q in f.orders]}{[q.id for q in f.fields]}"
+        f"{[(q.id, q.choices) for q in f.places]}{f.previous};"
         for f in files
     )
     key = hashlib.sha256(ids.encode()).hexdigest()[:32]

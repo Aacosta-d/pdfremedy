@@ -108,3 +108,17 @@ In the corpus 11 fields are placed this way, 7 of them in one form where one seq
 
 - A document with more than 10,000 fields, or more than 20 million field-by-character comparisons, has its loose fields reported.
 - The reading order around a placed field is that of the source's own tags. Some sources order their tags unlike the page, and the field follows its text.
+
+## Asking a person (2026-12-27)
+
+Some held fields are obvious to a person looking at the page. `review` asks about them: "Which text comes just before this field when the page is read aloud?"
+
+A field is asked when it is held because the page does not show which text is its label: two pieces of text above or below could be its caption, the text there is not clearly a caption, the fields of its row have captions on different sides, there is no text on its line or it is too far away, the field is beside several lines, another field lies between it and the text, the text there belongs to two elements, the tree reads other text between a box and its label, or the field would be read in the wrong order with a neighbour. A field held for the structure itself (untagged text under it, replacement text that would hide it, marked content listed twice, no `/ParentTree` array) is not asked.
+
+The choices are at most 8 tagged sequences of the page with words, the nearest to the field first picked, then listed in the order of the tags. A sequence is offered only if a `Form` can go right after it: one element owns it and lists it once, and the checks of the automatic placement pass. Two choices with the same text also say on which side of the field they are and, on the same side, which is closer.
+
+An answer is the field's id and the text: its MCID and the first 8 hexadecimal digits of the SHA-256 of its words. The number alone could mean other text if another version of pdfremedy tags or cuts the file in another way. When the words do not match, the answer is not applied. The id is the field's fingerprint; a field with several widgets, such as a radio group, has one id per widget, because each button has its own label. The MCID is counted after the runs of text have been cut. The cuts do not depend on the answers, and an answers file belongs to one exact input, so `review` and `fix` see the same numbers.
+
+`fix` places the answered fields first and then the others. A field that the program places after the same text goes before an answered field that is read later on the page, as in `Name [first] [last]`. A person's placement is not undone when it reads in the wrong order with another field of the line; an automatically placed neighbour is taken out instead, and the report says to check the answer. An answer that no longer fits is not guessed at: the field is held and reported.
+
+On four corpus files (15 questions), answers chosen from the page pictures took 7.18.4-1 from 7 to 0, 3 to 0, 3 to 1 and 4 to 1 failed checks, with no other rule worse. In one of them, an answer that named a sequence which the tags read after the next label pushed two automatically placed neighbours out: the choice is about reading order, and the tags of the source can disagree with the page.

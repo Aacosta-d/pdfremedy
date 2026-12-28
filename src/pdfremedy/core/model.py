@@ -26,6 +26,17 @@ class FieldAnswer:
     name: str
 
 
+@dataclass(frozen=True)
+class PlaceAnswer:
+    """The text a person said one form field is read after. ``id`` is from
+    ``_fields.place_ids``; ``after`` is the MCID of that text on the field's page and a check
+    of its words, as in ``14-1f2e3d4c``."""
+
+    id: str
+    after: str
+
+
+MAX_PLACES = 1_000  # questions about where a field is read, per file
 MAX_ORDER_PAGES = 10  # reading-order questions per file
 MAX_ORDER_BLOCKS = 40  # blocks of a page a person is asked to put in order
 
@@ -52,6 +63,7 @@ class FileAnswers:
     stale: bool = False
     orders: tuple[OrderAnswer, ...] = ()
     fields: tuple[FieldAnswer, ...] = ()
+    places: tuple[PlaceAnswer, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -63,6 +75,8 @@ class Options:
     answers: FileAnswers | None = None
     pictures: bool = True
     """``review`` only: draw the pictures. Off after the renderer crashed on a file."""
+    elements: tuple[tuple[int, int], ...] = ()
+    """``where`` only: the structure elements to find the page of."""
     ask_order: bool = False
     """``review`` only: collect the reading-order questions even before there is a language."""
 

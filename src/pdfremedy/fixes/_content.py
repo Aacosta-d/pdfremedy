@@ -7,7 +7,7 @@ from typing import Any
 
 import pikepdf
 
-from pdfremedy.fixes._util import MAX_DEPTH, get, inherited, is_dict
+from pdfremedy.fixes._util import MAX_DEPTH, MCR, OBJR, get, inherited, is_dict
 
 MAX_FORM_DEPTH = 8
 MAX_OPERATORS = 5_000_000  # per document
@@ -247,13 +247,13 @@ def collect_references(pdf: pikepdf.Pdf, inherit: bool = False) -> frozenset[Ref
                 continue
             visited.add((og, pg))
         kind = get(node, "/Type")
-        if kind == pikepdf.Name.MCR:
+        if kind == MCR:
             mcid = get(node, "/MCID")
             own = _objgen(get(node, "/Pg")) or (pg if inherit else None)
             if isinstance(mcid, int) and not isinstance(mcid, bool) and mcid >= 0 and own:
                 refs.add((own, _objgen(get(node, "/Stm")), mcid))
             continue
-        if kind == pikepdf.Name.OBJR:
+        if kind == OBJR:
             continue
         own_pg = _objgen(get(node, "/Pg"))
         kids = get(node, "/K")

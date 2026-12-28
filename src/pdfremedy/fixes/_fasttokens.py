@@ -250,15 +250,59 @@ class FastInterpreter(PDFPageInterpreter):
                 self.push(obj)
 
     def run_operator(self, name: str) -> None:
-        method = "do_" + name.replace("*", "_a").replace('"', "_w").replace("'", "_q")
-        if hasattr(self, method):
-            func = getattr(self, method)
-            nargs = func.__code__.co_argcount - 1
-            if nargs:
-                args = self.pop(nargs)
-                if len(args) == nargs:
-                    func(*args)
-            else:
-                func()
-        elif settings.STRICT:
-            raise PDFInterpreterError(f"Unknown operator: {name!r}")
+        operators = _OPERATORS.setdefault(type(self), {})
+        known = operators.get(name)
+        if known is None:
+            method = "do_" + name.replace("*", "_a").replace('"', "_w").replace("'", "_q")
+            func = getattr(type(self), method, None)
+            if func is None:
+                if settings.STRICT:
+                    raise PDFInterpreterError(f"Unknown operator: {name!r}")
+                return
+            known = (func, func.__code__.co_argcount - 1, name in _PATHS)
+            operators[name] = known
+        func, count, ignored = known
+        if count:
+            stack = self.argstack
+            args = stack[-count:]
+            del stack[-count:]
+            if len(args) == count and not ignored:
+                func(self, *args)
+        elif not ignored:
+            func(self)
+
+    def do_TJ(self, seq: Any) -> None:
+        # as in pdfminer, without a copy of the graphics state for each string: no pass reads it
+        if self.textstate.font is None:
+            if settings.STRICT:
+                raise PDFInterpreterError("No font specified!")
+            return
+        self.device.render_string(self.textstate, seq, self.graphicstate.ncs, self.graphicstate)
+
+
+# (method, number of operands, whether it only draws lines and shapes), by class and operator
+_OPERATORS: dict[type, dict[str, tuple[Any, int, bool]]] = {}
+# Lines and shapes: the devices that use this interpreter only read text
+_PATHS = frozenset(
+    [
+        "m",
+        "l",
+        "c",
+        "v",
+        "y",
+        "h",
+        "re",
+        "S",
+        "s",
+        "f",
+        "F",
+        "f*",
+        "B",
+        "B*",
+        "b",
+        "b*",
+        "n",
+        "W",
+        "W*",
+    ]
+)

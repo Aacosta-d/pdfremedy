@@ -17,7 +17,7 @@ from pdfremedy.fixes._content import MAX_TREE_NODES, ScanLimit
 from pdfremedy.fixes._linktext import Rect
 from pdfremedy.fixes._structtree import kids_of, plain_int
 from pdfremedy.fixes._table_rules import Unproven, column_spans, read_pages
-from pdfremedy.fixes._util import get, is_dict, struct_root
+from pdfremedy.fixes._util import MCR, OBJR, get, is_dict, struct_root
 from pdfremedy.fixes.table_scope import (
     MAX_SPAN,
     STANDARD_ROLES,
@@ -45,7 +45,7 @@ class _SpanTree(Tree):
         for item in kids_of(row):
             self.spend()
             kind = get(item, "/Type")
-            if not is_dict(item) or kind in (pikepdf.Name.MCR, pikepdf.Name.OBJR):
+            if not is_dict(item) or kind in (MCR, OBJR):
                 raise Held("a row has content outside its cells")
         return super().cells(row, group, in_head=in_head)
 
@@ -97,7 +97,7 @@ class _SpanTree(Tree):
                 self.spend()
                 mcid, where = plain_int(item), page
                 if is_dict(item):
-                    if links and get(item, "/Type") == pikepdf.Name.OBJR:
+                    if links and get(item, "/Type") == OBJR:
                         continue
                     if get(item, "/Type") != pikepdf.Name.MCR:
                         if not isinstance(get(item, "/S"), pikepdf.Name):

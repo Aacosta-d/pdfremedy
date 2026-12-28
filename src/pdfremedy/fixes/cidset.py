@@ -38,7 +38,7 @@ def font_descriptors_with_cidset(pdf: pikepdf.Pdf) -> list[Any]:
     while stack:
         node = stack.pop()
         if isinstance(node, pikepdf.Array):
-            stack.extend(node)
+            stack.extend(node.as_list())
             continue
         if not is_dict(node):
             continue

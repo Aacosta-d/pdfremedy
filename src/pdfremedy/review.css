@@ -35,6 +35,13 @@ input[type=checkbox]:checked{background:var(--link);border-color:var(--link)}
 input[type=checkbox]:checked::after{content:"";width:.4rem;height:.75rem;margin-top:-.15rem;
 border:solid var(--on-link);border-width:0 .18rem .18rem 0;transform:rotate(45deg)}
 @media (forced-colors:active){input[type=checkbox]{appearance:auto;-webkit-appearance:auto}}
+.ask{margin:.5rem 0 .25rem;font-weight:600}
+input[type=radio]{appearance:none;-webkit-appearance:none;background:var(--bg);
+border:2px solid var(--control);border-radius:50%;cursor:pointer}
+input[type=radio]:checked{border:.45rem solid var(--link)}
+.choices .check{cursor:pointer;padding:.2rem 0}
+.choices span{min-width:0;overflow-wrap:anywhere}
+@media (forced-colors:active){input[type=radio]{appearance:auto;-webkit-appearance:auto}}
 .picture{margin:.25rem 0 .5rem}
 .picture img{display:block;max-width:100%;height:auto;border:1px solid var(--line);
 background:#fff}

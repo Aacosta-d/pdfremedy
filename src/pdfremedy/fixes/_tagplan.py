@@ -18,12 +18,15 @@ count.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pikepdf
 
 from pdfremedy.core.model import Context
+from pdfremedy.fixes import _pages
 from pdfremedy.fixes._artifact_chars import PageChars
 from pdfremedy.fixes._artifact_scan import (
     IDENTITY,
@@ -37,9 +40,9 @@ from pdfremedy.fixes._artifact_scan import (
     scan_page,
 )
 from pdfremedy.fixes._bounds import (
-    _page_streams,  # pyright: ignore[reportPrivateUsage]
     bounds_of,
     decoded_size,
+    page_streams,  # pyright: ignore[reportPrivateUsage]
 )
 from pdfremedy.fixes._content import ScanLimit
 from pdfremedy.fixes._linktext import Rect, number, to_layout_space
@@ -65,7 +68,14 @@ from pdfremedy.fixes._tagplan_paths import (
     resolve_lines,
     split,
 )
-from pdfremedy.fixes._tagplan_read import Ch, PageRead, read_pages
+from pdfremedy.fixes._tagplan_read import (
+    MAX_CHARS_PER_DOCUMENT,
+    OTHER_PAGE,
+    TOO_MUCH,
+    Ch,
+    PageRead,
+    read_pages,
+)
 from pdfremedy.fixes._tagplan_running import in_margin, mark_running, mid_in_margin
 from pdfremedy.fixes._tagplan_struct import find_headings, find_lists
 from pdfremedy.fixes._tagplan_units import attach_fragments, build_units, mark_candidates
@@ -87,7 +97,6 @@ MAX_ROTATED_CHARS = 120  # letters of the one rotated line that may sit in a sid
 _SHOWING = frozenset({"Tj", "TJ", "'", '"'})
 _PAINT = frozenset({"f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "sh"})
 
-TOO_MUCH = "too much content"
 MARGIN_ORDER = "text in the top or bottom margin is drawn out of order"
 FORM_SPLIT = "text of a form falls into more than one block"
 FORM_MORE = "a form draws more than text"
@@ -678,6 +687,21 @@ def _check_form_roles(doc: DocumentPlan) -> None:
                     doc.pages[index].refused = FORM_ROLE
 
 
+def _plan_run(source: Path, wanted: dict[int, int]) -> Iterator[tuple[int, tuple[int, PagePlan]]]:
+    """The plan of each page, and how many characters it has."""
+    memo: dict[tuple[int, int], Counts] = {}
+    forms_memo: dict[tuple[int, int], bool] = {}
+    with _pages.opened(source) as pdf:
+        for index, got in read_pages(source, wanted):
+            plan = PagePlan(index)
+            if isinstance(got, str):
+                plan.refused = got
+                yield index, (0, plan)
+            else:
+                _plan_page(pdf, plan, got, memo, forms_memo)
+                yield index, (len(got.chars), plan)
+
+
 def plan_document(pdf: pikepdf.Pdf, ctx: Context) -> DocumentPlan:
     """What ``tag-basic`` would do to ``pdf``, which must be the file at ``ctx.source``."""
     doc = DocumentPlan()
@@ -691,7 +715,7 @@ def plan_document(pdf: pikepdf.Pdf, ctx: Context) -> DocumentPlan:
     wanted: dict[int, int] = {}
     for plan in doc.pages:
         obj = pdf.pages[plan.index].obj
-        total = sum(decoded_size(s, MAX_PAGE_CONTENT_BYTES) for s in _page_streams(obj))
+        total = sum(decoded_size(s, MAX_PAGE_CONTENT_BYTES) for s in page_streams(obj))
         if bounds.problem([plan.index]) is not None or total > MAX_PAGE_CONTENT_BYTES:
             plan.refused = TOO_MUCH
         else:
@@ -699,13 +723,23 @@ def plan_document(pdf: pikepdf.Pdf, ctx: Context) -> DocumentPlan:
     memo: dict[tuple[int, int], Counts] = {}
     forms_memo: dict[tuple[int, int], bool] = {}
     seen: set[int] = set()
-    for index, got in read_pages(ctx.source, wanted):
-        seen.add(index)
-        plan = doc.pages[index]
-        if isinstance(got, str):
-            plan.refused = got
-        else:
-            _plan_page(pdf, plan, got, memo, forms_memo)
+    if _pages.in_parallel(len(wanted)):
+        spent = 0
+        for index, (chars, plan) in _pages.read(_plan_run, ctx.source, wanted):
+            seen.add(index)
+            if spent >= MAX_CHARS_PER_DOCUMENT:
+                doc.pages[index].refused = plan.refused if plan.refused == OTHER_PAGE else TOO_MUCH
+                continue
+            spent += chars
+            doc.pages[index] = plan
+    else:
+        for index, got in read_pages(ctx.source, wanted):
+            seen.add(index)
+            plan = doc.pages[index]
+            if isinstance(got, str):
+                plan.refused = got
+            else:
+                _plan_page(pdf, plan, got, memo, forms_memo)
     for index in wanted:
         if index not in seen:
             doc.pages[index].refused = "the page text could not be read"
